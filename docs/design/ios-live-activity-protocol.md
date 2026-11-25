@@ -135,6 +135,7 @@ apns-collapse-id: 9f1c…       # 可选，同 runRef 折叠
     "timestamp": 1700000000,
     "event": "update",
     "content-state": {
+      "runRef": "9f1c…",
       "state": "running",
       "revision": 1,
       "occurredAt": 1700000000123
@@ -151,6 +152,7 @@ apns-collapse-id: 9f1c…       # 可选，同 runRef 折叠
     "timestamp": 1700000060,
     "event": "end",
     "content-state": {
+      "runRef": "9f1c…",
       "state": "done",
       "revision": 4,
       "occurredAt": 1700000060000
@@ -166,11 +168,12 @@ apns-collapse-id: 9f1c…       # 可选，同 runRef 折叠
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
+| `runRef` | string | 本轮不透明标识，与不可变 ActivityAttributes 中的 runRef 相同 |
 | `state` | string | 7 态枚举之一；iOS 对未知 state 按 running 样式兜底 |
 | `revision` | number | 单调递增，iOS 丢弃更小 revision 的更新（乱序防护） |
 | `occurredAt` | number | 本次状态变化时间，Unix 毫秒 |
 
-> `runRef` 不在 content-state 里——它放进不可变的 ActivityAttributes（活动创建时设定，更新推送不再发送）。Server 编码与 iOS 解码的 JSON 样例以本四字段为准，runRef 由 ActivityAttributes 承载，两端通过 activity 归属关联，不在可变载荷里重复。
+> `runRef` 在两处同时出现：不可变的 ActivityAttributes（活动创建时设定，作 taskKey 与拼 widgetURL，更新推送不再发送）和可变的 ContentState（随 update/end 推送）。ContentState 里的 runRef 供 App 核对这条推送是否属于当前活动，两者不一致时丢弃该推送。Server 编码与 iOS 解码的 JSON 样例统一以本四字段为准。
 
 - 会话标题、命令、路径、问题和回答不进推送，只走加密业务通道。
 - 按 runRef 串行发送；合并过时事件；重试前再次比对 revision，覆盖同秒连续转换。

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createHash, randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { z } from 'zod'
-import { deviceRegistrationRequestSchema, deviceRefreshRequestSchema, parseWireJson } from '@dsh-remote/protocol'
+import { deviceRegistrationRequestSchema, deviceRefreshRequestSchema, liveActivityStateReportSchema, parseWireJson } from '@dsh-remote/protocol'
 import { ApiError, Store, equal, hash, secret } from './store.js'
 import { IdentitySessions, XcodexProvider, type IdentityProvider } from './xcodex-auth.js'
 import { DeviceLogins, ExchangeValidationError } from './device-login.js'
@@ -430,6 +430,14 @@ export function createRemoteServer(config: Config) {
       if (source.descriptor.role === target.descriptor.role) throw new ApiError('MEMBERSHIP_REQUIRED', 403)
       const d = descriptor(target)
       json(res, 200, match[2] ? { deviceId: d.deviceId, online: d.online, lastSeenAt: d.lastSeenAt } : d); return
+    }
+    if (method === 'POST' && path === '/api/v1/host/liveActivity/state') {
+      const host = await deviceAuth(req)
+      if (host.descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const data = await body(req)
+      const report = liveActivityStateReportSchema.parse(data)
+      const { stored } = store.reportLiveActivity(host.descriptor.deviceId, report)
+      json(res, 200, { stored }); return
     }
     throw new ApiError('METHOD_NOT_FOUND', 404)
   }

@@ -960,6 +960,25 @@ export const deviceRefreshRequestSchema: z.ZodType<DeviceRefreshRequest> = z.obj
   refreshToken: authTokenSchema,
 }).strict()
 
+/** Live Activity push states shared by Host, Server and iOS. The seven values mirror the frozen protocol. */
+export const LIVE_ACTIVITY_STATES = ['running', 'waiting_approval', 'waiting_input', 'done', 'failed', 'stopped', 'ended'] as const
+export type LiveActivityState = typeof LIVE_ACTIVITY_STATES[number]
+export const liveActivityStateSchema = z.enum(LIVE_ACTIVITY_STATES)
+
+/** Host -> Server turn state report (protocol section 3.2). runRef is opaque; revision is monotonic per turn. */
+export interface LiveActivityStateReport {
+  runRef: string
+  revision: number
+  state: LiveActivityState
+  occurredAt: number
+}
+export const liveActivityStateReportSchema: z.ZodType<LiveActivityStateReport> = z.object({
+  runRef: boundedUtf8Schema(1, 64),
+  revision: z.number().int().positive().safe(),
+  state: liveActivityStateSchema,
+  occurredAt: z.number().int().positive().safe(),
+}).strict()
+
 export const deviceTokenPairSchema: z.ZodType<DeviceTokenPair> = z.object({
   accessToken: authTokenSchema,
   accessTokenExpiresAt: expiresAtSchema,

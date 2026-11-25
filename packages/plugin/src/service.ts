@@ -4,7 +4,7 @@ import { WorkspaceUploadHost } from './workspace-upload.js'
 import { workspaceUploadRootResolver } from './workspace-upload-authority.js'
 import { LoopbackHost } from './loopback-host.js'
 import { TerminalPolicy } from './terminal-policy.js'
-import { createEvent, type RemoteWorkspaceTypeDescription } from '@dsh-remote/protocol'
+import { createEvent, type LiveActivityStateReport, type RemoteWorkspaceTypeDescription } from '@dsh-remote/protocol'
 import { ConnectionController } from './connection-controller.js'
 import type { ResolvedConfig } from './config.js'
 import type { HostIdentity, IdentityStore } from './identity-store.js'
@@ -248,6 +248,13 @@ export class HostPluginRuntime {
       accountRequired: error === 'ACCOUNT_AUTH_REQUIRED' || error === 'AUTH_REQUIRED' || error === 'AUTH_INVALID' || error === 'TOKEN_EXPIRED' || error === 'DEVICE_REVOKED' || error === 'DEVICE_OWNERSHIP_REQUIRED',
       connectedClients: this.listConnectedClients(),
     }
+  }
+
+  /** Report a managed-agent turn state to the authenticated Server (protocol section 3.2).
+   * No-op when the Host is unconfigured or unauthorized; the backend keeps capturing either way. */
+  reportLiveActivity(report: LiveActivityStateReport): void {
+    if (this.serverApi === undefined) return
+    void this.serverApi.reportLiveActivity(report).catch(() => undefined)
   }
 
   private initializePairing(): void {

@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { copyFileSync, constants, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { accountDeviceDescriptorSchema, type AccountDeviceDescriptor } from '@dsh-remote/protocol'
+import { accountDeviceDescriptorSchema, liveActivityStateReportSchema, liveActivityStateSchema, type AccountDeviceDescriptor } from '@dsh-remote/protocol'
 import { z } from 'zod'
 
 export class ApiError extends Error {
@@ -15,10 +15,12 @@ const tokenSchema = z.object({
   recovery: z.object({ nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/), accessExpires: z.number().int().positive() }).optional(),
 })
 const savedDeviceSchema = z.object({ ownerId: z.string(), descriptor: accountDeviceDescriptorSchema, revoked: z.boolean(), lastSeenAt: z.number() })
+const liveActivityRecordSchema = z.object({ hostDeviceId: z.string(), revision: z.number().int().positive().safe(), state: liveActivityStateSchema, occurredAt: z.number().int().positive().safe() })
 const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex']), grant: z.string().optional() })
-const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema) })
+const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}) })
 type SavedDevice = z.infer<typeof savedDeviceSchema>
 type SavedToken = z.infer<typeof tokenSchema>
+type LiveActivityRecord = z.infer<typeof liveActivityRecordSchema>
 
 // Domain-separated HMACs keyed by the presented bearer, NOT its stored digest.
 // The nonce alone cannot recover credentials from a copy of state.json.
@@ -51,7 +53,7 @@ export class Store {
     if (previous) for (const d of Object.values(previous.devices)) if (!Object.hasOwn(previous.users, d.ownerId)) throw new Error('Invalid device owner')
     const salt = previous?.salt ?? secret()
     const verifier = scryptSync(password, salt, 32).toString('hex')
-    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {} }
+    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {} }
     const oldOwner = 'legacy:' + hash(this.state.account)
     if (this.state.account !== account || !equal(this.state.verifier, verifier)) {
       for (const [key, token] of Object.entries(this.state.tokens)) if (this.state.devices[token.deviceId]?.ownerId === oldOwner) delete this.state.tokens[key]
@@ -185,5 +187,22 @@ export class Store {
     if (clientVersion) d.descriptor.clientVersion = clientVersion.slice(0, 64)
     if (d.descriptor.role === 'host' && harnessVersion) d.descriptor.harnessVersion = harnessVersion.slice(0, 64)
     this.save()
+  }
+  /** Host -> Server turn state report (protocol section 3.2). The authenticated Host atomically
+   * claims ownership of a new runRef and stores the latest state. A revision that does not
+   * advance is dropped. A runRef already owned by a different Host is rejected; the caller
+   * must hold that Host's credential. */
+  reportLiveActivity(hostDeviceId: string, report: unknown): { stored: boolean } {
+    const parsed = liveActivityStateReportSchema.parse(report)
+    const record = this.state.liveActivity[parsed.runRef]
+    if (record && record.hostDeviceId !== hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
+    if (record && record.revision >= parsed.revision) return { stored: false }
+    const before = this.state.liveActivity
+    this.state.liveActivity = {
+      ...before,
+      [parsed.runRef]: { hostDeviceId, revision: parsed.revision, state: parsed.state, occurredAt: parsed.occurredAt },
+    }
+    try { this.save() } catch (error) { this.state.liveActivity = before; throw error }
+    return { stored: true }
   }
 }

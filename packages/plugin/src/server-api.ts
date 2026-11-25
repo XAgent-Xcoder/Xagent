@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import type { PairingCredentials } from './pairing-contract.js'
 import { platform } from 'node:os'
 import { fromBase64Url, toBase64Url } from '@dsh-remote/crypto'
-import { deviceTokenPairSchema, type DeviceTokenPair as TokenPair } from '@dsh-remote/protocol'
+import { deviceTokenPairSchema, type DeviceTokenPair as TokenPair, type LiveActivityStateReport } from '@dsh-remote/protocol'
 import type { RtcIceServer } from '@dsh-remote/webrtc'
 import type { HostIdentity } from './identity-store.js'
 import { ServerCredentialsBusyError, ServerCredentialsLockUnsupportedError, type ServerCredentialStore, type ServerCredentials } from './server-credentials.js'
@@ -134,6 +134,11 @@ export class HostServerApi {
       method: this.credentials.authorizationMethod,
       ...(this.credentials.account === undefined ? {} : { account: this.credentials.account }),
     }
+  }
+
+  /** Report a managed-agent turn state to the Server (protocol section 3.2). The Server keeps the latest revision per runRef; a dropped or rejected report is the caller's to reconcile. */
+  async reportLiveActivity(report: LiveActivityStateReport): Promise<void> {
+    await this.request('/api/v1/host/liveActivity/state', { method: 'POST', body: JSON.stringify(report) })
   }
 
   /** Check the persisted device credential without issuing or refreshing one. */

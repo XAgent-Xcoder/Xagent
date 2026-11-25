@@ -454,6 +454,9 @@ async function activate(
         true,
       )
   controlRuntime?.setManagedAgents(managedBackend)
+  // Live Activity capture stays independent of the phone connection; the reporter
+  // only carries confirmed Host state to the Server when the Host is authorized.
+  managedBackend?.setLiveActivityReporter(report => runtime?.reportLiveActivity(report))
   if (initialStorageError !== undefined) {
     controlRuntime?.setStartupFailure(initialStorageError, { storageAvailable: false })
   }

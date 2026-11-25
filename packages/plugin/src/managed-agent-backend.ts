@@ -4,6 +4,7 @@ import { ManagedAssistantStream } from './managed-agents/stream.js'
 import type { ManagedTitleInput } from './managed-agents/title.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { z } from 'zod'
+import type { LiveActivityState, LiveActivityStateReport } from '@dsh-remote/protocol'
 import { ManagedSessionStore, type ManagedSession, type ManagedSessionScope, type JsonValue } from './managed-session-store/index.js'
 import { ManagedAgentRuntime } from './managed-agents/runtime.js'
 import type { ManagedAgentConnection, ManagedAgentEvent } from './managed-agents/types.js'
@@ -38,6 +39,9 @@ export class ManagedAgentBackend {
   private readonly closedSignal = new AbortController()
   private readonly unsubscribe: () => void
   private readonly turns = new Map<string, number>()
+  /** Per-turn Live Activity capture, independent of any phone connection. */
+  private readonly liveState = new Map<string, { runRef: string; sinceMs: number; revision: number; state: LiveActivityState }>()
+  private liveActivityReporter: ((report: LiveActivityStateReport) => void) | undefined
 
   private readonly titleJobs = new Set<Promise<void>>()
 
@@ -55,6 +59,42 @@ export class ManagedAgentBackend {
       return !this.store.listOperations(session, session.id).some(item => ['pending', 'unknown'].includes(item.status))
     })
     this.unsubscribe = store.subscribe(() => { for (const callback of this.listeners) callback() })
+  }
+
+  /** Bind the authenticated Server uplink. Absent when the Host is unconfigured or unauthorized; capture keeps running either way. */
+  setLiveActivityReporter(report: ((report: LiveActivityStateReport) => void) | undefined): void { this.liveActivityReporter = report }
+  private liveCapture(session: ManagedSession, state: LiveActivityState): void {
+    const capture = this.liveState.get(session.id)
+    if (!capture) return
+    capture.state = state
+    capture.revision += 1
+    const reporter = this.liveActivityReporter
+    if (!reporter) return
+    // Fire-and-forget: the reporter already swallows uplink failures, so a Server
+    // outage must not block the conversation or the conversation's own bookkeeping.
+    reporter({ runRef: capture.runRef, revision: capture.revision, state: capture.state, occurredAt: Date.now() })
+  }
+  /** Start a new turn's capture. A new runRef per turn; the next turn in the session gets a fresh one. */
+  private liveStart(session: ManagedSession): void {
+    this.liveState.set(session.id, { runRef: randomUUID(), sinceMs: Date.now(), revision: 0, state: 'running' })
+    this.liveCapture(session, 'running')
+  }
+  private liveEnd(session: ManagedSession, state: LiveActivityState): void {
+    this.liveCapture(session, state)
+    this.liveState.delete(session.id)
+  }
+  /** Recompute the whole turn's state from the pending blocking-request sets, so adding or
+   * resolving one request can move between waiting_approval, waiting_input and running. No-op
+   * when the turn has no capture (not running or already ended) or the state is unchanged. */
+  private liveRecompute(session: ManagedSession): void {
+    const capture = this.liveState.get(session.id)
+    if (!capture) return
+    let approvals = 0
+    for (const pending of this.approvals.values()) if (pending.session.id === session.id) approvals++
+    const questions = this.questions.get(session.id)?.size ?? 0
+    const state: LiveActivityState = approvals > 0 ? 'waiting_approval' : questions > 0 ? 'waiting_input' : 'running'
+    if (state === capture.state) return
+    this.liveCapture(session, state)
   }
 
   ownsSession(sessionId: string): boolean { return this.sessions.has(sessionId) }
@@ -215,9 +255,11 @@ export class ManagedAgentBackend {
       pending.set(event.requestId, { requestId: event.requestId, title: event.title, questions: event.questions })
       // Only live requests can be answered; persisted entries never re-enable a dead request.
       this.append(session, 'managed/question-opened', { requestId: event.requestId })
+      this.liveRecompute(session)
     } else if (event.type === 'question-closed') {
       this.questions.get(session.id)?.delete(event.requestId)
       this.append(session, 'managed/question-closed', { requestId: event.requestId })
+      this.liveRecompute(session)
     } else if (event.type === 'tool') {
       this.flushStream(session, true)
       if (event.status === 'running') this.append(session, 'tool/call', { turn, step: this.steps.get(session.id) ?? 1, callId: event.itemId, name: event.name, arguments: JSON.stringify(event.data) })
@@ -227,12 +269,14 @@ export class ManagedAgentBackend {
       const eventId = `managed-agent:${session.id}:${event.requestId}`
       this.approvals.set(eventId, { session, requestId: event.requestId, choices: event.choices, title: event.title, data: event.data })
       this.publishApproval(eventId, this.approvals.get(eventId)!)
+      this.liveRecompute(session)
     } else if (event.type === 'turn-completed') {
       if (!this.busy.has(session.id)) return
       this.flushStream(session)
       for (const [key, approval] of this.approvals) if (approval.session.id === session.id) this.approvals.delete(key)
       this.busy.delete(session.id)
       this.questions.delete(session.id)
+      this.liveEnd(session, event.status === 'completed' ? 'done' : event.status === 'cancelled' ? 'stopped' : 'failed')
       this.append(session, 'step/end', { turn, step: this.steps.get(session.id) ?? 1 })
       if (event.status !== 'completed') this.append(session, 'managed/queue-paused', { paused: true })
       this.scheduleQueue(session)
@@ -351,6 +395,7 @@ export class ManagedAgentBackend {
       this.assertPrincipal(approval.session, signal)
       await connection.approve(approval.requestId, choice)
       this.approvals.delete(String(request.eventId))
+      this.liveRecompute(approval.session)
       return undefined
     }
     const address = request.address as { sessionId?: string; id?: string } | undefined
@@ -398,6 +443,7 @@ export class ManagedAgentBackend {
       }
       if (!this.queuePumps.has(session.id) && this.records(session).some(record => record.event.type === 'managed/queue-paused')) this.append(session, 'managed/queue-paused', { paused: false })
       this.busy.add(session.id)
+      this.liveStart(session)
       const turn = this.records(session).filter(item => item.event.type === 'turn/start').length + 1
       this.turns.set(session.id, turn)
       this.steps.set(session.id, 1)
@@ -479,6 +525,7 @@ export class ManagedAgentBackend {
         await connection.answerQuestion(input.requestId, input.answers)
         this.store.completeOperation(session, session.id, operationId, 'completed', { accepted: true })
         this.questions.get(session.id)?.delete(input.requestId)
+        this.liveRecompute(session)
         return { accepted: true }
       } finally { this.answerFlights.delete(operationId) }
     }
