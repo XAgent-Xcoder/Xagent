@@ -439,6 +439,13 @@ export function createRemoteServer(config: Config) {
       const { stored } = store.reportLiveActivity(host.descriptor.deviceId, report)
       json(res, 200, { stored }); return
     }
+    if (method === 'POST' && path === '/api/v1/host/liveActivity/permission') {
+      const host = await deviceAuth(req)
+      if (host.descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const data = await body(req)
+      const { granted } = store.registerLiveActivityPermission(host.descriptor.deviceId, data)
+      json(res, 200, { granted }); return
+    }
     throw new ApiError('METHOD_NOT_FOUND', 404)
   }
   return { server, store, gateway, logger, close: async () => { identities?.close(); gateway.close(); server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) } }

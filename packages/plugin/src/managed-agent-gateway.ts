@@ -9,6 +9,7 @@ export interface ManagedAgentCatalogEntry {
   summary: Record<string, unknown>
 }
 export interface ManagedAgentNativeBackend extends RemoteTypertGatewayTarget {
+  dispatch(endpoint: string, payload: unknown, signal: AbortSignal, peer?: unknown): Promise<TypertRpcResult>
   ownsSession(id: string): boolean
   catalog(signal: AbortSignal): Promise<readonly ManagedAgentCatalogEntry[]>
   subscribeCatalog(listener: () => void): () => void
@@ -132,7 +133,7 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
     if (await owns(endpoint, { args: request.args }, request.signal ?? new AbortController().signal, request.peer)) {
       if (!isLiveOwner(request.peer)) throw ownerDenied()
       if (endpoint === 'session/create') request = { ...request, args: withoutManagedBlank(request.args) }
-      else return backend.invoke({ ...request, signal: ownerSignal(request.signal ?? new AbortController().signal, request.peer) })
+      else return backend.invoke({ ...request, peer: request.peer, signal: ownerSignal(request.signal ?? new AbortController().signal, request.peer) })
     }
     let value: unknown
     try { value = await invoke.call(runtime, request) }
@@ -153,7 +154,7 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
     if (await owns(endpoint, payload, signal, peer)) {
       if (!isLiveOwner(peer)) return { ok: false, error: { code: 'remote-access/denied', message: ownerDenied().message, details: {} } }
       if (endpoint === 'session/create') args[1] = { ...row(payload), args: withoutManagedBlank(argsOf(payload)) }
-      else return backend.dispatch(endpoint, payload, ownerSignal(signal, peer))
+      else return backend.dispatch(endpoint, payload, ownerSignal(signal, peer), peer)
     }
     const result = await dispatch.apply(runtime, args)
     return isLiveOwner(peer) ? merge(endpoint, result, ownerSignal(signal, peer), payload) : result

@@ -40,8 +40,22 @@ export class ManagedAgentBackend {
   private readonly unsubscribe: () => void
   private readonly turns = new Map<string, number>()
   /** Per-turn Live Activity capture, independent of any phone connection. */
-  private readonly liveState = new Map<string, { runRef: string; sinceMs: number; revision: number; state: LiveActivityState }>()
+  private readonly liveState = new Map<string, { runRef: string; sinceMs: number; revision: number; state: LiveActivityState; occurredAt: number }>()
   private liveActivityReporter: ((report: LiveActivityStateReport) => void) | undefined
+  /** Resolves the authenticated iOS device for the peer speaking for a call. The device id
+   *  comes from the authenticated connection context stamped onto the per-connection peer,
+   *  never the request body. Absent on a desktop/loopback owner — the request is then
+   *  rejected rather than authorized. */
+  private peerDeviceResolver: ((peer: unknown) => string | undefined) | undefined
+  /** Idempotently registers a (runRef, iosDeviceId) subscription with the Server (protocol
+   *  section 3.1). A Server uplink failure must not block the conversation. */
+  private livePermissionRegistrar: ((runRef: string, deviceId: string) => Promise<void>) | undefined
+  /** Default resolver: read the authenticated device id stamped onto the per-connection peer. */
+  private readonly defaultPeerDeviceResolver = (peer: unknown): string | undefined => {
+    const value = typeof peer === 'object' && peer !== null && !Array.isArray(peer) ? peer as Record<string, unknown> : undefined
+    const deviceId = value?.peerDeviceId
+    return typeof deviceId === 'string' && deviceId !== '' ? deviceId : undefined
+  }
 
   private readonly titleJobs = new Set<Promise<void>>()
 
@@ -52,6 +66,7 @@ export class ManagedAgentBackend {
     private readonly workspaces: (signal?: AbortSignal) => Promise<readonly Workspace[]>,
     private readonly services: { launches?: ManagedLaunchRegistry; idleTimeoutMs?: number; nativeArchived?: (signal: AbortSignal) => Promise<string[]>; generateTitle?: (input: ManagedTitleInput) => Promise<string> } = {},
   ) {
+    this.peerDeviceResolver = this.defaultPeerDeviceResolver
     runtime.startIdleMaintenance(services.idleTimeoutMs ?? 0, sessionId => {
       const session = this.sessions.get(sessionId)
       if (!session || this.closedSignal.signal.aborted || this.busy.has(sessionId) || this.opening.has(sessionId) || this.queuePumps.has(sessionId) || this.optionFlights.has(sessionId) || this.questions.get(sessionId)?.size) return false
@@ -63,25 +78,49 @@ export class ManagedAgentBackend {
 
   /** Bind the authenticated Server uplink. Absent when the Host is unconfigured or unauthorized; capture keeps running either way. */
   setLiveActivityReporter(report: ((report: LiveActivityStateReport) => void) | undefined): void { this.liveActivityReporter = report }
+  /** Bind the resolver that maps a call's peer to its authenticated iOS device. */
+  setPeerDeviceResolver(resolve: ((peer: unknown) => string | undefined) | undefined): void { this.peerDeviceResolver = resolve }
+  /** Bind the Server registration for a (runRef, deviceId) subscription (protocol section 3.1). */
+  setLivePermissionRegistrar(register: ((runRef: string, deviceId: string) => Promise<void>) | undefined): void { this.livePermissionRegistrar = register }
   private liveCapture(session: ManagedSession, state: LiveActivityState): void {
     const capture = this.liveState.get(session.id)
     if (!capture) return
     capture.state = state
     capture.revision += 1
+    capture.occurredAt = Date.now()
     const reporter = this.liveActivityReporter
     if (!reporter) return
     // Fire-and-forget: the reporter already swallows uplink failures, so a Server
     // outage must not block the conversation or the conversation's own bookkeeping.
-    reporter({ runRef: capture.runRef, revision: capture.revision, state: capture.state, occurredAt: Date.now() })
+    reporter({ runRef: capture.runRef, revision: capture.revision, state: capture.state, occurredAt: capture.occurredAt })
   }
   /** Start a new turn's capture. A new runRef per turn; the next turn in the session gets a fresh one. */
   private liveStart(session: ManagedSession): void {
-    this.liveState.set(session.id, { runRef: randomUUID(), sinceMs: Date.now(), revision: 0, state: 'running' })
+    this.liveState.set(session.id, { runRef: randomUUID(), sinceMs: Date.now(), revision: 0, state: 'running', occurredAt: Date.now() })
     this.liveCapture(session, 'running')
   }
   private liveEnd(session: ManagedSession, state: LiveActivityState): void {
     this.liveCapture(session, state)
     this.liveState.delete(session.id)
+  }
+  /** Protocol section 3.0: an iOS client asks the Host to track the turn it is viewing. The
+   *  device id comes from the authenticated connection context, never the request body. The
+   *  Host registers a (runRef, deviceId) permission with the Server, then re-checks the turn
+   *  before returning the snapshot so a turn that ended during registration yields TURN_CHANGED. */
+  private async trackLiveActivity(request: Record<string, unknown>, signal: AbortSignal, peer?: unknown): Promise<unknown> {
+    const sessionId = id.parse(request.sessionId)
+    // Resolve through requireSession (visible + principal check) so a phone that resumes
+    // directly after a Host restart — without listing sessions first — is still recognized.
+    await this.requireSession(sessionId, signal)
+    const deviceId = this.peerDeviceResolver?.(peer)
+    if (typeof deviceId !== 'string' || deviceId === '') throw new Error('MANAGED_DEVICE_IDENTITY_REQUIRED')
+    const capture = this.liveState.get(sessionId)
+    if (capture === undefined) throw new Error('MANAGED_TURN_NOT_ACTIVE')
+    if (this.livePermissionRegistrar !== undefined) await this.livePermissionRegistrar(capture.runRef, deviceId)
+    signal.throwIfAborted()
+    const current = this.liveState.get(sessionId)
+    if (current === undefined || current.runRef !== capture.runRef) throw Object.assign(new Error('This turn has ended and its runRef changed.'), { code: 'TURN_CHANGED' })
+    return { runRef: current.runRef, state: current.state, revision: current.revision, occurredAt: current.occurredAt, sinceMs: capture.sinceMs }
   }
   /** Recompute the whole turn's state from the pending blocking-request sets, so adding or
    * resolving one request can move between waiting_approval, waiting_input and running. No-op
@@ -357,15 +396,21 @@ export class ManagedAgentBackend {
     try { return await operation } finally { this.opening.delete(session.id) }
   }
   async invoke(request: TypertGatewayRequest): Promise<unknown> {
-    const response = await this.dispatch(`${request.namespace}/${request.method}`, { args: request.args }, request.signal ?? new AbortController().signal)
+    const response = await this.dispatch(`${request.namespace}/${request.method}`, { args: request.args }, request.signal ?? new AbortController().signal, request.peer)
     if (!response.ok) throw Object.assign(new Error(response.error.message), response.error)
     return response.value
   }
-  async dispatch(endpoint: string, payload: unknown, signal: AbortSignal): Promise<TypertRpcResult> {
-    try { signal.throwIfAborted(); return { ok: true, value: await this.call(endpoint, requestArg(carrierArgs(payload)), signal) } }
-    catch (error) { return { ok: false, error: { code: error instanceof Error && error.message === 'workspace/session-active' ? 'workspace/session-active' : 'managed-agent/rejected', message: error instanceof z.ZodError ? 'Invalid managed Agent request.' : error instanceof Error ? error.message : 'Managed Agent request failed.', details: error instanceof Error && error.message === 'workspace/session-active' ? (error as Error & { details: Record<string, unknown> }).details : {} } } }
+  async dispatch(endpoint: string, payload: unknown, signal: AbortSignal, peer?: unknown): Promise<TypertRpcResult> {
+    try { signal.throwIfAborted(); return { ok: true, value: await this.call(endpoint, requestArg(carrierArgs(payload)), signal, peer) } }
+    catch (error) {
+      // Errors that carry a protocol-level code (e.g. TURN_CHANGED) are passed through so the
+      // client can distinguish them from a generic rejection and re-resolve the current turn.
+      const code = error instanceof Error && error.message === 'workspace/session-active' ? 'workspace/session-active' : (error as { code?: string })?.code ?? 'managed-agent/rejected'
+      return { ok: false, error: { code, message: error instanceof z.ZodError ? 'Invalid managed Agent request.' : error instanceof Error ? error.message : 'Managed Agent request failed.', details: error instanceof Error && error.message === 'workspace/session-active' ? (error as Error & { details: Record<string, unknown> }).details : {} } }
+    }
   }
-  private async call(endpoint: string, request: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+  private async call(endpoint: string, request: Record<string, unknown>, signal: AbortSignal, peer?: unknown): Promise<unknown> {
+    if (endpoint === 'managedAgent/trackLiveActivity') return this.trackLiveActivity(request, signal, peer)
     if (endpoint === 'managedAgent/agents') return { items: this.runtime.registry.definitions().map(definition => ({ id: definition.agent, profiles: this.services.launches?.options(definition.agent) ?? [{ id: 'host', label: 'Computer configuration' }], ...this.agentIdentity(definition.agent), available: true })) }
     if (endpoint === 'managedAgent/create') {
       const input = createSchema.parse(request)

@@ -140,6 +140,10 @@ export class HostServerApi {
   async reportLiveActivity(report: LiveActivityStateReport): Promise<void> {
     await this.request('/api/v1/host/liveActivity/state', { method: 'POST', body: JSON.stringify(report) })
   }
+  /** Idempotently register a (runRef, iosDeviceId) subscription permission (protocol section 3.1). */
+  async registerLiveActivityPermission(runRef: string, deviceId: string): Promise<void> {
+    await this.request('/api/v1/host/liveActivity/permission', { method: 'POST', body: JSON.stringify({ runRef, deviceId }) })
+  }
 
   /** Check the persisted device credential without issuing or refreshing one. */
   async hasStoredAuthorization(): Promise<boolean> {

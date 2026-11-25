@@ -102,6 +102,19 @@ export class HostPluginRuntime {
     this.acp = new AcpRemoteGateway(config.acp ?? { enabled: false, backends: [] }, logger, undefined, undefined, () => this.terminalEnabled, this.terminalSpawner)
     this.connections = new ConnectionController(this.identities, (context, send) => {
       const peerGateway = this.localGateway?.createPeer?.() ?? this.localGateway
+      // The official PeerScope carries no device id. Stamp the authenticated device onto
+      // this connection's peer so a per-connection handler (e.g. the Live Activity track
+      // request) can recover which phone is speaking for this call. Only an independent
+      // per-connection face gets stamped; the shared fallback face (the peerless
+      // fallback where createPeer returns localTypertGateway) is left untouched so two
+      // connections cannot overwrite each other's device id. That fallback resolves via
+      // the composition-root resolver's connections.peerDeviceId() instead.
+      if (peerGateway !== this.localGateway) {
+        const stampedPeer = peerGateway?.peer
+        if (stampedPeer !== undefined && typeof stampedPeer === 'object') {
+          try { ;(stampedPeer as Record<string, unknown>).peerDeviceId = context.peerDeviceId } catch { /* non-writable peer; the resolver falls back */ }
+        }
+      }
       const harnessRemote = peerGateway?.supportsCarrier === true
         ? new HarnessRemoteBridge(
             peerGateway,
@@ -255,6 +268,12 @@ export class HostPluginRuntime {
   reportLiveActivity(report: LiveActivityStateReport): void {
     if (this.serverApi === undefined) return
     void this.serverApi.reportLiveActivity(report).catch(() => undefined)
+  }
+
+  /** Idempotently register a (runRef, iosDeviceId) subscription permission (protocol section 3.1). */
+  registerLiveActivityPermission(runRef: string, deviceId: string): Promise<void> {
+    if (this.serverApi === undefined) return Promise.resolve()
+    return this.serverApi.registerLiveActivityPermission(runRef, deviceId)
   }
 
   private initializePairing(): void {

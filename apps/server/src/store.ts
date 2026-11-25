@@ -16,11 +16,13 @@ const tokenSchema = z.object({
 })
 const savedDeviceSchema = z.object({ ownerId: z.string(), descriptor: accountDeviceDescriptorSchema, revoked: z.boolean(), lastSeenAt: z.number() })
 const liveActivityRecordSchema = z.object({ hostDeviceId: z.string(), revision: z.number().int().positive().safe(), state: liveActivityStateSchema, occurredAt: z.number().int().positive().safe() })
+const liveActivityPermissionSchema = z.object({ hostDeviceId: z.string(), devices: z.array(z.string().min(1)) })
 const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex']), grant: z.string().optional() })
-const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}) })
+const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}) })
 type SavedDevice = z.infer<typeof savedDeviceSchema>
 type SavedToken = z.infer<typeof tokenSchema>
 type LiveActivityRecord = z.infer<typeof liveActivityRecordSchema>
+type LiveActivityPermission = z.infer<typeof liveActivityPermissionSchema>
 
 // Domain-separated HMACs keyed by the presented bearer, NOT its stored digest.
 // The nonce alone cannot recover credentials from a copy of state.json.
@@ -53,7 +55,7 @@ export class Store {
     if (previous) for (const d of Object.values(previous.devices)) if (!Object.hasOwn(previous.users, d.ownerId)) throw new Error('Invalid device owner')
     const salt = previous?.salt ?? secret()
     const verifier = scryptSync(password, salt, 32).toString('hex')
-    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {} }
+    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {}, liveActivityPermissions: {} }
     const oldOwner = 'legacy:' + hash(this.state.account)
     if (this.state.account !== account || !equal(this.state.verifier, verifier)) {
       for (const [key, token] of Object.entries(this.state.tokens)) if (this.state.devices[token.deviceId]?.ownerId === oldOwner) delete this.state.tokens[key]
@@ -196,6 +198,7 @@ export class Store {
     const parsed = liveActivityStateReportSchema.parse(report)
     const record = this.state.liveActivity[parsed.runRef]
     if (record && record.hostDeviceId !== hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
+    // A duplicate or late revision neither claims ownership nor overwrites the newer state.
     if (record && record.revision >= parsed.revision) return { stored: false }
     const before = this.state.liveActivity
     this.state.liveActivity = {
@@ -204,5 +207,36 @@ export class Store {
     }
     try { this.save() } catch (error) { this.state.liveActivity = before; throw error }
     return { stored: true }
+  }
+  /** Host -> Server subscription permission (protocol section 3.1). Idempotent per (runRef,
+   *  iosDeviceId); a runRef owned by another Host is rejected. Permissions survive a runRef
+   *  with no state yet, so an iOS device may register an activity before the first report. */
+  registerLiveActivityPermission(hostDeviceId: string, input: unknown): { granted: boolean } {
+    const parsed = z.object({ runRef: z.string().min(1).max(64), deviceId: z.string().min(1).max(128) }).strict().parse(input)
+    const record = this.state.liveActivity[parsed.runRef]
+    if (record && record.hostDeviceId !== hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
+    const permission = this.state.liveActivityPermissions[parsed.runRef]
+    const already = permission?.devices.includes(parsed.deviceId) === true
+    if (already) return { granted: true }
+    const before = this.state.liveActivityPermissions
+    this.state.liveActivityPermissions = {
+      ...before,
+      [parsed.runRef]: { hostDeviceId, devices: [...(permission?.devices ?? []), parsed.deviceId] },
+    }
+    try { this.save() } catch (error) { this.state.liveActivityPermissions = before; throw error }
+    return { granted: true }
+  }
+  /** Revoke every permission and activity binding for a device (protocol section 3.4 unbound). */
+  clearLiveActivityForDevice(deviceId: string): void {
+    let changed = false
+    const permissions: Record<string, LiveActivityPermission> = {}
+    for (const [runRef, permission] of Object.entries(this.state.liveActivityPermissions)) {
+      const devices = permission.devices.filter(candidate => candidate !== deviceId)
+      if (devices.length === permission.devices.length) { permissions[runRef] = permission; continue }
+      changed = true
+      if (devices.length > 0) permissions[runRef] = { ...permission, devices }
+    }
+    this.state.liveActivityPermissions = permissions
+    if (changed) this.save()
   }
 }

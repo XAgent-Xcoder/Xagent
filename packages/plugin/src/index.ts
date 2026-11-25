@@ -457,6 +457,19 @@ async function activate(
   // Live Activity capture stays independent of the phone connection; the reporter
   // only carries confirmed Host state to the Server when the Host is authorized.
   managedBackend?.setLiveActivityReporter(report => runtime?.reportLiveActivity(report))
+  // Section 3.1: register a (runRef, iosDeviceId) subscription on the authenticated Host.
+  managedBackend?.setLivePermissionRegistrar((runRef, deviceId) => runtime?.registerLiveActivityPermission(runRef, deviceId) ?? Promise.resolve())
+  // Resolve the authenticated iOS device for trackLiveActivity. The official PeerScope
+  // carries no device id, so the per-connection peer is stamped in RemoteService; when a
+  // build's peerless fallback reuses the shared face (un-stamped), fall back to the
+  // single connected peer's id from the authenticated connection context — never the Host's
+  // own identity (hostStatus().deviceId) and never the request body.
+  managedBackend?.setPeerDeviceResolver(peer => {
+    const value = typeof peer === 'object' && peer !== null && !Array.isArray(peer) ? (peer as Record<string, unknown>).peerDeviceId : undefined
+    if (typeof value === 'string' && value !== '') return value
+    const single = runtime?.connections.peerDeviceId()
+    return typeof single === 'string' && single !== '' ? single : undefined
+  })
   if (initialStorageError !== undefined) {
     controlRuntime?.setStartupFailure(initialStorageError, { storageAvailable: false })
   }
