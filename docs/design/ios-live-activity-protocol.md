@@ -1,6 +1,6 @@
-# iOS Live Activity 推送协议（草案 v2，待与 iOS Agent 冻结）
+# iOS Live Activity 推送协议（草案 v3，对齐 iOS 计划四字段 ContentState）
 
-日期：2026-11-24。配套设计见 `ios-live-activity.md`（同一目录）。本文是交付顺序第 1 条要求的共享协议样例与两个 harness 的事件映射，冻结后才实现 Host 与 Server。尚未实现，未运行测试，未部署。v2 修订 APNs 报文格式、ContentState 两端统一、归属建立时机、多设备 token 作用域、状态切换重算规则，并记录实际授权粒度。
+日期：2026-11-25。配套设计见 `ios-live-activity.md`（同一目录）。本文是交付顺序第 1 条要求的共享协议样例与两个 harness 的事件映射，冻结后才实现 Host 与 Server。尚未实现，未运行测试，未部署。v3 对齐 iOS 仓库更新后的实施计划：ContentState 收回四字段（`runRef`/`state`/`revision`/`occurredAt`），runRef 与 host/sessionId 放进不可变的 ActivityAttributes，Widget 按 state 本地生成文案，revision 作乱序防护。v2 里基于旧版 iOS 计划的八字段（kind/chip/mood/eventId/version）作废。
 
 ## 1. 状态枚举（线上共 7 个）
 
@@ -19,7 +19,9 @@ Codex 的 `turn-completed` 三态（completed / interrupted / failed，`codex-ad
 
 Host 为本轮分配的不透明标识（UUID v4），建立与本机 Host 设备、会话、轮次的映射；会话的下一轮获得新 runRef。线上传输与存储中不携带任何路径、会话 ID、标题或主机名。Host 掉线、重连都不改变 runRef。
 
-> **与 iOS taskKey 的对账（待 iOS 确认）**：iOS 计划用 `taskKey = "host|sessionId|sinceMs"` 放进不可变的 `ActivityAttributes`，并把 `host`/`sessionId` 放进推送字典拼 `widgetURL`。这与本文「runRef 不携带 sessionId」的原则冲突。两个可选方案需 iOS 选定：① taskKey 用 `host|runRef|sinceMs`，`widgetURL` 路由也改用 runRef，Host 在本地解析 runRef → 会话；② 保留 sessionId 仅用于 `widgetURL` 路由（不进 ContentState 与推送的可变部分），runRef 仍作订阅与状态归属的权威标识。冻结前必须二选一并同步 iOS 计划文件。
+> **与 iOS ActivityAttributes/ContentState 的对账（已对齐）**：iOS 计划把 `runRef`、`host`、`sessionId` 放进**不可变**的 `ActivityAttributes`（活动创建时设定，更新推送不再发送），把 `state`、`revision`、`occurredAt` 放进**可变**的 `ContentState`（随 APNs 更新推送）。taskKey 用 runRef 本身，不用 `host|sessionId|sinceMs`（done/failed 时 sinceMs 曾为 null，见 iOS 计划）。Widget 按 `state` 本地生成岛上文案，不依赖服务端下发 chip/mood。本轮开始时间 sinceMs 用于累计计时，在 ActivityAttributes 或首次 ContentState 中设定，系统自动推进计时，后续更新不重复携带。
+
+> **一期本地 runRef → 接 Host 后的切换约定**：iOS 一期纯本地驱动，runRef 由 Manager 生成本地 UUID；接入 Host 推送后必须改用 Host 分配的 runRef（3.0 返回），否则两端 runRef 对不上，订阅许可与状态归属都无法建立。因为 ActivityAttributes 不可变，切换方式：本地驱动的活动在收到第一条 Host 推送前，先 end 旧活动再用 Host runRef create 新活动；若本地活动已是当前轮（用户刚发起），则用 Host 返回的 runRef 作 3.0/3.1/3.3 的标识，本地 UUID 只在推送到达前的过渡期用于 Widget 计时。冻结时确认这一过渡逻辑由 iOS Manager 实现，不在推送载荷里混用两种 runRef。
 
 ## 3. 五个操作与传输
 
@@ -40,7 +42,7 @@ Host 为本轮分配的不透明标识（UUID v4），建立与本机 Host 设�
 ```
 成功响应：
 ```json
-{ "runRef": "9f1c…", "state": "running", "revision": 1, "sinceMs": 1700000000000, "occurredAt": 1700000000123 }
+{ "runRef": "9f1c…", "state": "running", "revision": 1, "occurredAt": 1700000000123, "sinceMs": 1700000000000 }
 ```
 轮次已变更（申请到响应之间换了轮）：
 ```json
@@ -70,14 +72,13 @@ Host 完成 3.0 的会话访问校验后，用自己的认证身份给这台手�
   "runRef": "9f1c…",
   "revision": 3,
   "state": "waiting_approval",
-  "sinceMs": 1700000000000,
   "occurredAt": 1700000000123
 }
 ```
 
 - 身份取自已认证 Host；Server 在**首次上报状态时原子建立 `runRef → Host` 归属**（与 3.1 等价），只接受其拥有的 runRef。
 - revision 每轮从 1 递增；Server 原子保存较新版本，拒绝回退（`revision ≤ 已保存` 直接丢弃并回 `ALREADY_NEWER`）。
-- `sinceMs` 为本轮开始时间（Unix 毫秒），整轮不变，供 iOS 显示累计耗时；`occurredAt` 为本次状态变化时间。
+- `occurredAt` 为本次状态变化时间（Unix 毫秒）。sinceMs 不进本操作——它在 3.0 响应中一次性交给 iOS，放进 ActivityAttributes，整轮不变。
 - **允许先绑定活动、等待第一条状态**：iOS 可以只凭 3.1 许可完成 3.3 注册，Server 保存最新状态，首条状态到达后补发。
 - 重复上报幂等（相同 revision 不重复推送）。
 
@@ -134,14 +135,9 @@ apns-collapse-id: 9f1c…       # 可选，同 runRef 折叠
     "timestamp": 1700000000,
     "event": "update",
     "content-state": {
-      "runRef": "9f1c…",
-      "kind": "running",
-      "chip": "执行中",
-      "mood": "active",
-      "sinceMs": 1700000000000,
-      "occurredAt": 1700000000123,
-      "eventId": "evt-uuid-1",
-      "version": 3
+      "state": "running",
+      "revision": 1,
+      "occurredAt": 1700000000123
     }
   }
 }
@@ -155,14 +151,9 @@ apns-collapse-id: 9f1c…       # 可选，同 runRef 折叠
     "timestamp": 1700000060,
     "event": "end",
     "content-state": {
-      "runRef": "9f1c…",
-      "kind": "done",
-      "chip": "已完成",
-      "mood": "success",
-      "sinceMs": 1700000000000,
-      "occurredAt": 1700000060000,
-      "eventId": "evt-uuid-1",
-      "version": 4
+      "state": "done",
+      "revision": 4,
+      "occurredAt": 1700000060000
     },
     "stale-date": 1700000060
   }
@@ -171,21 +162,18 @@ apns-collapse-id: 9f1c…       # 可选，同 runRef 折叠
 
 需要标记过期时（如展示窗口超过约定阈值），在 `aps` 内追加 `stale-date`（Unix 秒）。
 
-**ContentState 字段（两端统一，同时用于服务端编码测试与 Swift 解码测试）**：
+**ContentState 字段（两端统一，四字段，同时用于服务端编码测试与 Swift 解码测试）**：
 
-| 字段 | 类型 | 来源 | 说明 |
-| --- | --- | --- | --- |
-| `runRef` | string | 服务端 | 本轮不透明标识 |
-| `kind` | string | 服务端 | 7 态枚举之一；iOS 对未知 kind 按 running 样式兜底 |
-| `chip` | string | 服务端或 iOS | 岛上展示文字；文案口径冻结时定 |
-| `mood` | string | 服务端或 iOS | 视觉样式提示（active/success/warn 等） |
-| `sinceMs` | number | 服务端 | 本轮开始时间，Unix 毫秒，整轮不变，供累计计时 |
-| `occurredAt` | number | 服务端 | 本次状态变化时间，Unix 毫秒 |
-| `eventId` | string | 服务端 | 不透明事件标识，用于去重与关联 |
-| `version` | number | 服务端 | 单调递增，iOS 丢弃更小 version 的更新 |
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `state` | string | 7 态枚举之一；iOS 对未知 state 按 running 样式兜底 |
+| `revision` | number | 单调递增，iOS 丢弃更小 revision 的更新（乱序防护） |
+| `occurredAt` | number | 本次状态变化时间，Unix 毫秒 |
+
+> `runRef` 不在 content-state 里——它放进不可变的 ActivityAttributes（活动创建时设定，更新推送不再发送）。Server 编码与 iOS 解码的 JSON 样例以本四字段为准，runRef 由 ActivityAttributes 承载，两端通过 activity 归属关联，不在可变载荷里重复。
 
 - 会话标题、命令、路径、问题和回答不进推送，只走加密业务通道。
-- 按 runRef 串行发送；合并过时事件；重试前再次比对 revision/version，覆盖同秒连续转换。
+- 按 runRef 串行发送；合并过时事件；重试前再次比对 revision，覆盖同秒连续转换。
 - 完成时先发 `event: "update"` 显示终态，再由可恢复的延迟任务发 `event: "end"` 携带最终状态。
 - 只在状态有变化时推送；App 回前台以 Host 真实状态校正。
 - 原始 push token 与 APNs 密钥不落日志；记录脱敏关联标识、revision、APNs 响应与错误类别。
