@@ -8,17 +8,20 @@
 
 ## Host 插件
 
-1. 先沿 packages/plugin/src/managed-agents/runtime.ts、claude-adapter.ts、codex-adapter.ts 和 questions.ts 核对两个 harness 的真实事件。原生 dsh 会话另沿 packages/plugin/src/tui-event-source.ts 查证。记录各模式能可靠识别哪些转换；缺事件的模式应明确标明。尤其检查手机断开后事件源是否继续工作。
+1. 先沿 packages/plugin/src/managed-agents/runtime.ts、claude-adapter.ts、codex-adapter.ts 和 questions.ts 核对两个 harness 的真实事件。原生 dsh 的真实事件来自 Gateway 的 $events 流；tui-event-source.ts 只探测 ready 帧。首版覆盖 managed Claude Code 和 Codex。记录各模式能可靠识别哪些转换；缺事件的模式应明确标明。尤其检查手机断开后事件源是否继续工作。
 2. 为每轮执行分配稳定、不透明的 runRef，建立与本机 host、会话、轮次的映射。向经既有归属校验的 iOS 客户端提供 runRef。一个会话的下一轮获得新的标识。子任务事件归并时，以本轮仍待处理的请求集合决定状态。
 3. 在 Host 确认状态变化时上报下表事件。每轮维护递增 revision、最新状态及发生时间。离线时保存最新待发送状态，重连后重试，重复上报应幂等。保持事件采集独立于手机的 session/follow 或 WebRTC 订阅。
 
-| Host 已确认的事实 | 活动状态 |
-| --- | --- |
-| 本轮已开始 | running |
-| 有未决权限请求 | waiting_approval |
-| 无待审批项，正在等待用户回答 | waiting_input |
-| 最后一个阻塞请求已处理，本轮继续执行 | running |
-| 本轮结束 | 按真实结束原因映射 done、failed 或 stopped |
+| 活动状态 | Managed Claude Code | Managed Codex | 原生 dsh |
+| --- | --- | --- | --- |
+| running | 本轮 turn-started | turn/started | 未验证 |
+| waiting_approval | 本轮未决 approval | 本轮未决 approval | 未验证 |
+| waiting_input | 本轮有 question 且无待审批项 | 同左 | 未验证 |
+| running（恢复） | 最后一项已确认处理且本轮仍在执行 | 同左，响应发送失败时需核对真实状态 | 未验证 |
+| done / failed | result 在 claude-adapter.ts 按 is_error 投影，须用真实结果核验取消场景 | turn/completed 对应已确认完成或失败 | 未验证 |
+| stopped | 当前缺可靠信号，需验证所用 SDK 的中断结果 | turn.status 为 interrupted | 未验证 |
+
+以上是代码事件覆盖，真机链路待验收。取消请求只记录本轮取消意图；确认中断后才发 stopped。若只确认结束且原因不明，双方应先冻结通用“已结束”的协议表示，避免误报成功。终态优先于清理未决请求引发的变化；Map 删除不能单独证明任务已恢复。
 
 令牌输出和计时跳秒不产生推送。Host 掉线只说明状态可能过期，不应生成失败或完成事件。
 
@@ -28,9 +31,11 @@
 
 | 操作 | 调用方 | 内容与校验 |
 | --- | --- | --- |
-| 注册／轮换活动 | iOS → Server | runRef、activityId、活动专用 push token。校验设备身份、Host 归属及本轮订阅授权。环境按签名构建和服务端部署配置匹配。替换旧 token 后补发最新状态 |
+| 注册／轮换活动 | iOS → Server | hostDeviceId、runRef、activityId、活动专用 push token。校验设备身份、Host 归属及本轮订阅授权。环境按签名构建和服务端部署配置匹配。替换旧 token 后补发最新状态 |
 | 上报状态 | Host → Server | runRef、revision、state、occurredAt。身份取自已认证 Host，只接受其拥有的任务；原子保存较新版本。允许先收到状态再注册活动 |
 | 结束订阅 | iOS／Server | 用户关闭活动、解绑设备或 APNs 报告 token 失效时停发。设备解绑同时撤销该设备全部绑定，避免重试队列继续发出 |
+
+建议由 Host 在已有会话访问校验通过后，向 Server 登记限于 hostDeviceId、runRef 和具体 iOS deviceId 的订阅许可。Server 从设备认证上下文确定调用者，检查归属、撤销状态、runRef 所属 Host 和许可。客户端传入的 hostDeviceId 只用于定位。覆盖同账号另一设备无许可、跨 Host 替换 runRef、解绑后重试三种拒绝用例。
 
 服务端将状态分发给匹配且有效的订阅。推送仅含通用枚举、必要时间和不透明标识。会话标题、命令、路径、问题和回答留在加密业务通道。禁止记录原始 token 和密钥。
 
@@ -49,3 +54,5 @@
 4. 发布记录标明 Server 版本、插件版本、iOS 构建及实际通过的场景。推送模块应可独立停用，不影响对话和审批。生产发布按仓库现行流程单独执行。
 
 Apple 协议参考：[Starting and updating Live Activities with ActivityKit push notifications](https://developer.apple.com/documentation/activitykit/starting-and-updating-live-activities-with-activitykit-push-notifications)。
+
+协议冻结时同步 docs/protocol.md 和共享类型。若在 apps/server 实现，作为可选 APNs 投递模块，默认可无凭据运行既有服务；同步 docs/server.md、apps/server/README.md、apps/server/README.zh.md 的配置、能力及验证边界。正式部署另行安排。
