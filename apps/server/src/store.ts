@@ -17,14 +17,14 @@ const tokenSchema = z.object({
 const savedDeviceSchema = z.object({ ownerId: z.string(), descriptor: accountDeviceDescriptorSchema, revoked: z.boolean(), lastSeenAt: z.number() })
 const liveActivityRecordSchema = z.object({ hostDeviceId: z.string(), revision: z.number().int().positive().safe(), state: liveActivityStateSchema, occurredAt: z.number().int().positive().safe() })
 const liveActivityPermissionSchema = z.object({ hostDeviceId: z.string(), devices: z.array(z.string().min(1)) })
-const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), iosDeviceId: z.string(), activityId: z.string(), pushToken: z.string(), environment: z.string(), revision: z.number().int().nonnegative().safe() })
+const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), iosDeviceId: z.string(), activityId: z.string(), pushToken: z.string(), environment: z.string(), revision: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pendingToken: z.string().optional() })
 const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex']), grant: z.string().optional() })
 const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}), liveActivityBindings: z.record(z.string(), liveActivityBindingSchema).default({}) })
 type SavedDevice = z.infer<typeof savedDeviceSchema>
 type SavedToken = z.infer<typeof tokenSchema>
-type LiveActivityRecord = z.infer<typeof liveActivityRecordSchema>
-type LiveActivityPermission = z.infer<typeof liveActivityPermissionSchema>
-type LiveActivityBinding = z.infer<typeof liveActivityBindingSchema>
+export type LiveActivityRecord = z.infer<typeof liveActivityRecordSchema>
+export type LiveActivityPermission = z.infer<typeof liveActivityPermissionSchema>
+export type LiveActivityBinding = z.infer<typeof liveActivityBindingSchema>
 
 // Domain-separated HMACs keyed by the presented bearer, NOT its stored digest.
 // The nonce alone cannot recover credentials from a copy of state.json.
@@ -39,11 +39,13 @@ export class Store {
   private state: z.infer<typeof stateSchema>
   onUserInvalidate: (id: string) => void = () => {}
   onInvalidate: (id: string) => void = () => {}
-  /** APNs push sender injected by the delivery path; absent when no sender is wired (local-only). */
-  private liveActivityPushSender?: (binding: LiveActivityBinding, state: LiveActivityRecord) => void
+  /** APNs push sender injected by the delivery path; absent when no sender is wired (local-only).
+   *  Returns true when APNs accepted the push (so the delivered revision may advance) and false
+   *  on a retryable failure (pending revision stays for a later retry). */
+  private liveActivityPushSender?: (binding: LiveActivityBinding, state: LiveActivityRecord) => boolean | Promise<boolean>
   readonly legacyUserId: string
   checkUser: (id: string) => void = () => {}
-  setLiveActivityPushSender(sender: ((binding: LiveActivityBinding, state: LiveActivityRecord) => void) | undefined): void {
+  setLiveActivityPushSender(sender: ((binding: LiveActivityBinding, state: LiveActivityRecord) => boolean | Promise<boolean>) | undefined): void {
     this.liveActivityPushSender = sender
   }
   constructor(private readonly file: string, readonly account: string, password: string) {
@@ -359,20 +361,65 @@ export class Store {
     return this.state.liveActivity[runRef]
   }
   /** Fan out the current state of a runRef to every valid binding for that (hostDeviceId, runRef).
-   *  A binding whose stored revision is already >= the live revision is skipped, so a phone that
-   *  registered late still receives the turn's latest state once, and a no-change report does not
-   *  re-push. The binding's revision is advanced to the delivered value and persisted. Returns the
-   *  number of pushes actually sent. */
-  deliverLiveActivityUpdate(hostDeviceId: string, runRef: string, pushTokenSender?: (binding: LiveActivityBinding, state: LiveActivityRecord) => void): number {
+   *  Only bindings that have NOT yet delivered the live revision are pushed. Each gets a PENDING
+   *  revision recorded first (the version still to be delivered); the delivered revision advances
+   *  only when the sender reports APNs accepted (see confirmLiveActivityDelivery), so a retryable
+   *  failure leaves the pending state intact for a later retry. A binding already pending the live
+   *  revision is not re-pushed by a concurrent report of the same revision. Returns the number of
+   *  pushes queued. */
+  deliverLiveActivityUpdate(hostDeviceId: string, runRef: string, pushTokenSender?: (binding: LiveActivityBinding, state: LiveActivityRecord) => boolean | Promise<boolean>): number {
     const sender = pushTokenSender ?? this.liveActivityPushSender
     if (!sender) return 0
     const state = this.state.liveActivity[runRef]
     if (!state) return 0
-    const toSend = this.liveActivityBindingsFor(hostDeviceId, runRef).filter(binding => binding.revision < state.revision)
+    const toSend = this.liveActivityBindingsFor(hostDeviceId, runRef)
+      .filter(binding => binding.revision < state.revision && binding.pendingRevision !== state.revision)
     if (toSend.length === 0) return 0
-    for (const binding of toSend) binding.revision = state.revision
-    try { this.save() } catch { return 0 }
-    for (const binding of toSend) sender(binding, state)
+    const before = this.state.liveActivityBindings
+    for (const binding of toSend) { binding.pendingRevision = state.revision; binding.pendingToken = binding.pushToken }
+    try { this.save() } catch { this.state.liveActivityBindings = before; return 0 }
+    for (const binding of toSend) {
+      const token = binding.pushToken
+      void Promise.resolve(sender(binding, state))
+        .then(accepted => this.confirmLiveActivityDelivery(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, token, accepted === true))
+        .catch(() => this.confirmLiveActivityDelivery(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, token, false))
+    }
     return toSend.length
+  }
+  /** Redeliver a runRef's bindings that are pending a revision they have not yet delivered
+   *  (i.e. a previous push failed and was left pending). This is the explicit retry; a fresh
+   *  report re-delivers a higher revision instead. */
+  redeliverPendingLiveActivity(hostDeviceId: string, runRef: string, pushTokenSender?: (binding: LiveActivityBinding, state: LiveActivityRecord) => boolean | Promise<boolean>): number {
+    const sender = pushTokenSender ?? this.liveActivityPushSender
+    if (!sender) return 0
+    const state = this.state.liveActivity[runRef]
+    if (!state) return 0
+    const toRetry = this.liveActivityBindingsFor(hostDeviceId, runRef)
+      .filter(binding => binding.pendingRevision === state.revision && binding.revision < binding.pendingRevision)
+    if (toRetry.length === 0) return 0
+    for (const binding of toRetry) {
+      const token = binding.pushToken
+      void Promise.resolve(sender(binding, state))
+        .then(accepted => this.confirmLiveActivityDelivery(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, token, accepted === true))
+        .catch(() => this.confirmLiveActivityDelivery(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, token, false))
+    }
+    return toRetry.length
+  }
+  /** Record the APNs verdict for a queued push. Advances the binding's delivered revision only
+   *  when APNs accepted AND the response's pushToken still matches the binding's pending token —
+   *  a late response for a token that has since been rotated is a no-op and cannot move the new
+   *  binding's progress. A retryable failure (accepted=false) keeps the pending revision so a later
+   *  retry can proceed. */
+  confirmLiveActivityDelivery(hostDeviceId: string, runRef: string, iosDeviceId: string, activityId: string, pushToken: string, accepted: boolean): void {
+    const key = `${hostDeviceId}|${runRef}|${iosDeviceId}|${activityId}`
+    const binding = this.state.liveActivityBindings[key]
+    if (!binding || binding.pendingToken !== pushToken || binding.pendingRevision === undefined) return
+    if (accepted) {
+      if (binding.revision < binding.pendingRevision) binding.revision = binding.pendingRevision
+      delete binding.pendingRevision
+      delete binding.pendingToken
+    }
+    // On a retryable failure the pending fields are left in place for a later retry.
+    try { this.save() } catch { /* pending stays; a later retry re-delivers */ }
   }
 }

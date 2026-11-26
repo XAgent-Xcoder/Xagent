@@ -7,6 +7,7 @@ import { isIP } from 'node:net'
 import { z } from 'zod'
 import { deviceRegistrationRequestSchema, deviceRefreshRequestSchema, liveActivityStateReportSchema, parseWireJson } from '@dsh-remote/protocol'
 import { ApiError, Store, equal, hash, secret } from './store.js'
+import { createApnsSender, type ApnsConfig } from './apns.js'
 import { IdentitySessions, XcodexProvider, type IdentityProvider } from './xcodex-auth.js'
 import { DeviceLogins, ExchangeValidationError } from './device-login.js'
 import { Gateway } from './gateway.js'
@@ -46,6 +47,20 @@ export interface Config {
   deviceLoginRedirectUris?: readonly string[]
   allowLegacyLogin?: boolean
   ice?: IceConfig
+  /** APNs delivery for Live Activity (protocol section 4). Absent = no pushes are sent; the
+   *  Server still stores state, permissions and bindings, and delivery fans out nothing. */
+  liveActivityApns?: {
+    teamId: string
+    keyId: string
+    subject: string
+    bundleId: string
+    /** 'development' | 'production' — must match the iOS build's environment. */
+    environment: 'development' | 'production'
+    /** Private-key DER bytes; the Sender uses these to create an ES256 JWT token. */
+    privateKeyPem: string
+    /** Override for tests / self-hosted APNs; defaults to the Apple endpoints. */
+    host?: 'api.push.apple.com' | 'api.sandbox.push.apple.com'
+  }
 }
 
 /**
@@ -177,6 +192,20 @@ export function createRemoteServer(config: Config) {
   const ice = config.ice ?? parseIceConfig({})
   if (config.authMode === 'xcodex' && !/^[a-f0-9]{64}$/i.test(config.xcodexCredentialKey ?? '')) throw new Error('DSH_XCODEX_CREDENTIAL_KEY must be 32 bytes encoded as hex')
   const store = new Store(config.dataFile, config.account.trim(), config.password)
+  // APNs Live Activity delivery is opt-in: without a configured sender the Server still stores
+  // state, permissions and bindings, but the delivery fan-out sends nothing (local-only).
+  if (config.liveActivityApns !== undefined) {
+    const apns: ApnsConfig = {
+      teamId: config.liveActivityApns.teamId,
+      keyId: config.liveActivityApns.keyId,
+      subject: config.liveActivityApns.subject,
+      bundleId: config.liveActivityApns.bundleId,
+      environment: config.liveActivityApns.environment,
+      privateKeyPem: config.liveActivityApns.privateKeyPem,
+      ...(config.liveActivityApns.host === undefined ? {} : { host: config.liveActivityApns.host }),
+    }
+    store.setLiveActivityPushSender(createApnsSender(apns))
+  }
   const assets = readAssets()
   const provider = config.identityProvider ?? new XcodexProvider(config.xcodexOrigin ?? 'https://xcodex.vip', config.xcodexSupabaseOrigin ?? 'https://ahsurstleqvxlfxmawor.supabase.co')
   const identities = config.authMode === 'xcodex' ? new IdentitySessions(store, provider, config.xcodexCredentialKey ?? '') : undefined

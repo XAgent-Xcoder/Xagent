@@ -165,13 +165,32 @@ describe('managedAgent/trackLiveActivity (protocol section 3.0)', () => {
     const perConnection = sw.local(stamped)
     await perConnection.dispatch('managedAgent/trackLiveActivity', payload, signal)
     expect(agent.dispatch).toHaveBeenCalledWith('managedAgent/trackLiveActivity', payload, expect.any(AbortSignal), stamped)
-    // Peerless fallback face: the shared fallback peer has no stamped device id, so the
-    // composition-root resolver must fall back to connections.peerDeviceId().
+    // Peerless fallback face: the shared fallback peer carries no stamped device id, so the
+    // resolver rejects it with MANAGED_DEVICE_IDENTITY_REQUIRED — it cannot prove which connection
+    // the request came from, and during an A→B switch it must NOT resolve to the other phone.
     agent.dispatch.mockClear()
     const peerless = sw.local()
     await peerless.dispatch('managedAgent/trackLiveActivity', payload, signal)
     expect(agent.dispatch).toHaveBeenCalledWith('managedAgent/trackLiveActivity', payload, expect.any(AbortSignal), sharedFallback)
     expect((agent.dispatch.mock.calls[0]![3] as { peerDeviceId?: string }).peerDeviceId).toBeUndefined()
     undo()
+  })
+  it('rejects a peerless in-flight request so it cannot register a permission for another phone', async () => {
+    const f = fixture()
+    const registered: Array<[string, string]> = []
+    f.backend.setLivePermissionRegistrar((runRef, deviceId) => { registered.push([runRef, deviceId]); return Promise.resolve() })
+    const { sessionId } = await f.create()
+    await f.prompt(sessionId)
+    // Phone A's request is in flight through the peerless compatibility entry: the resolver sees
+    // no connection-scoped stamp and must fail closed rather than resolve to "the online device
+    // now" (phone B). No permission is registered for anyone.
+    await expect(f.track(sessionId, undefined)).rejects.toThrow('MANAGED_DEVICE_IDENTITY_REQUIRED')
+    expect(registered).toHaveLength(0)
+    // A stamped peer for phone A still resolves to A and registers for A.
+    await f.track(sessionId, f.owner('device-A'))
+    expect(registered).toHaveLength(1)
+    // The registrar received (runRef, deviceId); deviceId is A, not "the device currently online".
+    expect(registered[0]![1]).toBe('device-A')
+    expect(typeof registered[0]![0]).toBe('string')
   })
 })

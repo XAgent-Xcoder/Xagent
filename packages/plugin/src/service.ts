@@ -107,8 +107,9 @@ export class HostPluginRuntime {
       // request) can recover which phone is speaking for this call. Only an independent
       // per-connection face gets stamped; the shared fallback face (the peerless
       // fallback where createPeer returns localTypertGateway) is left untouched so two
-      // connections cannot overwrite each other's device id. That fallback resolves via
-      // the composition-root resolver's connections.peerDeviceId() instead.
+      // connections cannot overwrite each other's device id. That fallback reaches the
+      // composition-root resolver with no stamp and is rejected with
+      // MANAGED_DEVICE_IDENTITY_REQUIRED — it cannot prove which connection the request came from.
       if (peerGateway !== this.localGateway) {
         const stampedPeer = peerGateway?.peer
         if (stampedPeer !== undefined && typeof stampedPeer === 'object') {

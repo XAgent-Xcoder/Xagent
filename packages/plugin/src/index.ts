@@ -460,15 +460,15 @@ async function activate(
   // Section 3.1: register a (runRef, iosDeviceId) subscription on the authenticated Host.
   managedBackend?.setLivePermissionRegistrar((runRef, deviceId) => runtime?.registerLiveActivityPermission(runRef, deviceId) ?? Promise.resolve())
   // Resolve the authenticated iOS device for trackLiveActivity. The official PeerScope
-  // carries no device id, so the per-connection peer is stamped in RemoteService; when a
-  // build's peerless fallback reuses the shared face (un-stamped), fall back to the
-  // single connected peer's id from the authenticated connection context — never the Host's
-  // own identity (hostStatus().deviceId) and never the request body.
+  // carries no device id, so the carrier path stamps the connection's peerDeviceId onto the
+  // per-connection peer (RemoteService). Only that connection-scoped stamp is trusted: the
+  // peerless compatibility entry (loopback control RPC) passes no peer and cannot prove which
+  // connection its request came from, so during an A→B connection switch a peerless request must
+  // NOT resolve to "the single online device now" — it fails with MANAGED_DEVICE_IDENTITY_REQUIRED.
+  // Never the Host's own identity (hostStatus().deviceId) and never the request body.
   managedBackend?.setPeerDeviceResolver(peer => {
     const value = typeof peer === 'object' && peer !== null && !Array.isArray(peer) ? (peer as Record<string, unknown>).peerDeviceId : undefined
-    if (typeof value === 'string' && value !== '') return value
-    const single = runtime?.connections.peerDeviceId()
-    return typeof single === 'string' && single !== '' ? single : undefined
+    return typeof value === 'string' && value !== '' ? value : undefined
   })
   if (initialStorageError !== undefined) {
     controlRuntime?.setStartupFailure(initialStorageError, { storageAvailable: false })

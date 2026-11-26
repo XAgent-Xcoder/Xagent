@@ -979,22 +979,37 @@ export const liveActivityStateReportSchema: z.ZodType<LiveActivityStateReport> =
   occurredAt: z.number().int().positive().safe(),
 }).strict()
 
-/** The four-field content-state carried in an APNs Live Activity push (protocol section 4).
- *  runRef is included so the iOS app can verify a push belongs to the activity it created;
- *  state/revision/occurredAt mirror the Host's §3.2 report. Shared verbatim by the Server
- *  encoding test and the Swift decode test. */
+/** The three-field content-state carried in an APNs Live Activity push (protocol section 4).
+ *  Fixed to state/revision/occurredAt — runRef is deliberately NOT in the mutable push body;
+ *  the iOS app keeps runRef in the immutable ActivityAttributes and matches a push to its
+ *  activity by activityId, not by runRef. state/revision/occurredAt mirror the Host's §3.2
+ *  report. Shared verbatim by the Server encoding test and the Swift decode test. */
 export interface LiveActivityContentState {
-  runRef: string
   state: LiveActivityState
   revision: number
   occurredAt: number
 }
 export const liveActivityContentStateSchema: z.ZodType<LiveActivityContentState> = z.object({
-  runRef: boundedUtf8Schema(1, 64),
   state: liveActivityStateSchema,
   revision: z.number().int().positive().safe(),
   occurredAt: z.number().int().positive().safe(),
 }).strict()
+/** The exact keys a live-activity content-state may carry. A push with more or fewer is a contract break. */
+export const LIVE_ACTIVITY_CONTENT_STATE_KEYS = ['state', 'revision', 'occurredAt'] as const
+
+/** Build the APNs `aps` object for a Live Activity push (protocol section 4). The mutable
+ *  content-state is fixed to the three keys state/revision/occurredAt — runRef is NOT in the
+ *  push body (it lives in the immutable ActivityAttributes). `timestamp` is occurredAt in Unix
+ *  seconds; `event` is 'update' or 'end'. `staleDateSeconds` is appended only for a terminal push. */
+export function buildLiveActivityAps(contentState: LiveActivityContentState, event: 'update' | 'end', staleDateSeconds?: number): Record<string, unknown> {
+  const aps: Record<string, unknown> = {
+    timestamp: Math.floor(contentState.occurredAt / 1000),
+    event,
+    'content-state': { state: contentState.state, revision: contentState.revision, occurredAt: contentState.occurredAt },
+  }
+  if (staleDateSeconds !== undefined) aps['stale-date'] = staleDateSeconds
+  return aps
+}
 
 export const deviceTokenPairSchema: z.ZodType<DeviceTokenPair> = z.object({
   accessToken: authTokenSchema,
