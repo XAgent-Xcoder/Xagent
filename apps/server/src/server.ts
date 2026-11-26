@@ -446,6 +446,37 @@ export function createRemoteServer(config: Config) {
       const { granted } = store.registerLiveActivityPermission(host.descriptor.deviceId, data)
       json(res, 200, { granted }); return
     }
+    if (method === 'POST' && path === '/api/v1/ios/liveActivity/register') {
+      const ios = await deviceAuth(req)
+      if (ios.descriptor.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const data = await body(req) as Record<string, unknown>
+      const runRef = typeof data.runRef === 'string' ? data.runRef : ''
+      // The phone's own device id comes from deviceAuth, never the request body.
+      const hostDeviceId = store.hostForPermission(runRef, ios.descriptor.deviceId)
+      if (!hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
+      const { bound } = store.registerLiveActivityActivity(hostDeviceId, { ...data, iosDeviceId: ios.descriptor.deviceId })
+      json(res, 200, { bound }); return
+    }
+    if (method === 'POST' && path === '/api/v1/ios/liveActivity/rotate') {
+      const ios = await deviceAuth(req)
+      if (ios.descriptor.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const data = await body(req) as Record<string, unknown>
+      const runRef = typeof data.runRef === 'string' ? data.runRef : ''
+      const hostDeviceId = store.hostForPermission(runRef, ios.descriptor.deviceId)
+      if (!hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
+      const { revoked } = store.revokeLiveActivityToken(hostDeviceId, { ...data, iosDeviceId: ios.descriptor.deviceId })
+      json(res, 200, { revoked }); return
+    }
+    if (method === 'POST' && path === '/api/v1/ios/liveActivity/end') {
+      const ios = await deviceAuth(req)
+      if (ios.descriptor.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const data = await body(req) as Record<string, unknown>
+      const runRef = typeof data.runRef === 'string' ? data.runRef : ''
+      const hostDeviceId = store.hostForPermission(runRef, ios.descriptor.deviceId)
+      if (!hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
+      const { ended } = store.endLiveActivitySubscription(hostDeviceId, { ...data, iosDeviceId: ios.descriptor.deviceId })
+      json(res, 200, { ended }); return
+    }
     throw new ApiError('METHOD_NOT_FOUND', 404)
   }
   return { server, store, gateway, logger, close: async () => { identities?.close(); gateway.close(); server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) } }

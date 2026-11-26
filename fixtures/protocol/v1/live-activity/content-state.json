@@ -1,0 +1,64 @@
+{
+  "name": "live-activity-content-state",
+  "description": "The four-field content-state carried in an APNs Live Activity push. Shared verbatim by the Server encoding test and the Swift decode test; the runRef must round-trip to the same value on both sides.",
+  "cases": [
+    {
+      "name": "running-update",
+      "contentState": {
+        "runRef": "9f1c2e4d-6a3b-4c5d-8e7f-1a2b3c4d5e6f",
+        "state": "running",
+        "revision": 1,
+        "occurredAt": 1700000000123
+      },
+      "aps": {
+        "timestamp": 1700000000,
+        "event": "update",
+        "content-state": {
+          "runRef": "9f1c2e4d-6a3b-4c5d-8e7f-1a2b3c4d5e6f",
+          "state": "running",
+          "revision": 1,
+          "occurredAt": 1700000000123
+        }
+      }
+    },
+    {
+      "name": "waiting-approval-update",
+      "contentState": {
+        "runRef": "9f1c2e4d-6a3b-4c5d-8e7f-1a2b3c4d5e6f",
+        "state": "waiting_approval",
+        "revision": 2,
+        "occurredAt": 1700000000456
+      },
+      "aps": {
+        "timestamp": 1700000000,
+        "event": "update",
+        "content-state": {
+          "runRef": "9f1c2e4d-6a3b-4c5d-8e7f-1a2b3c4d5e6f",
+          "state": "waiting_approval",
+          "revision": 2,
+          "occurredAt": 1700000000456
+        }
+      }
+    },
+    {
+      "name": "done-end",
+      "contentState": {
+        "runRef": "9f1c2e4d-6a3b-4c5d-8e7f-1a2b3c4d5e6f",
+        "state": "done",
+        "revision": 4,
+        "occurredAt": 1700000060000
+      },
+      "aps": {
+        "timestamp": 1700000060,
+        "event": "end",
+        "content-state": {
+          "runRef": "9f1c2e4d-6a3b-4c5d-8e7f-1a2b3c4d5e6f",
+          "state": "done",
+          "revision": 4,
+          "occurredAt": 1700000060000
+        },
+        "stale-date": 1700000060
+      }
+    }
+  ]
+}

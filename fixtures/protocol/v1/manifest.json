@@ -50,6 +50,10 @@
     {
       "name": "account-authorization",
       "path": "account/authorization.json"
+    },
+    {
+      "name": "live-activity-content-state",
+      "path": "live-activity/content-state.json"
     }
   ]
 }

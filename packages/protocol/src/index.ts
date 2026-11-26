@@ -979,6 +979,23 @@ export const liveActivityStateReportSchema: z.ZodType<LiveActivityStateReport> =
   occurredAt: z.number().int().positive().safe(),
 }).strict()
 
+/** The four-field content-state carried in an APNs Live Activity push (protocol section 4).
+ *  runRef is included so the iOS app can verify a push belongs to the activity it created;
+ *  state/revision/occurredAt mirror the Host's §3.2 report. Shared verbatim by the Server
+ *  encoding test and the Swift decode test. */
+export interface LiveActivityContentState {
+  runRef: string
+  state: LiveActivityState
+  revision: number
+  occurredAt: number
+}
+export const liveActivityContentStateSchema: z.ZodType<LiveActivityContentState> = z.object({
+  runRef: boundedUtf8Schema(1, 64),
+  state: liveActivityStateSchema,
+  revision: z.number().int().positive().safe(),
+  occurredAt: z.number().int().positive().safe(),
+}).strict()
+
 export const deviceTokenPairSchema: z.ZodType<DeviceTokenPair> = z.object({
   accessToken: authTokenSchema,
   accessTokenExpiresAt: expiresAtSchema,

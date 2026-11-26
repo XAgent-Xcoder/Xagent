@@ -17,12 +17,14 @@ const tokenSchema = z.object({
 const savedDeviceSchema = z.object({ ownerId: z.string(), descriptor: accountDeviceDescriptorSchema, revoked: z.boolean(), lastSeenAt: z.number() })
 const liveActivityRecordSchema = z.object({ hostDeviceId: z.string(), revision: z.number().int().positive().safe(), state: liveActivityStateSchema, occurredAt: z.number().int().positive().safe() })
 const liveActivityPermissionSchema = z.object({ hostDeviceId: z.string(), devices: z.array(z.string().min(1)) })
+const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), iosDeviceId: z.string(), activityId: z.string(), pushToken: z.string(), environment: z.string(), revision: z.number().int().nonnegative().safe() })
 const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex']), grant: z.string().optional() })
-const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}) })
+const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}), liveActivityBindings: z.record(z.string(), liveActivityBindingSchema).default({}) })
 type SavedDevice = z.infer<typeof savedDeviceSchema>
 type SavedToken = z.infer<typeof tokenSchema>
 type LiveActivityRecord = z.infer<typeof liveActivityRecordSchema>
 type LiveActivityPermission = z.infer<typeof liveActivityPermissionSchema>
+type LiveActivityBinding = z.infer<typeof liveActivityBindingSchema>
 
 // Domain-separated HMACs keyed by the presented bearer, NOT its stored digest.
 // The nonce alone cannot recover credentials from a copy of state.json.
@@ -37,8 +39,13 @@ export class Store {
   private state: z.infer<typeof stateSchema>
   onUserInvalidate: (id: string) => void = () => {}
   onInvalidate: (id: string) => void = () => {}
+  /** APNs push sender injected by the delivery path; absent when no sender is wired (local-only). */
+  private liveActivityPushSender?: (binding: LiveActivityBinding, state: LiveActivityRecord) => void
   readonly legacyUserId: string
   checkUser: (id: string) => void = () => {}
+  setLiveActivityPushSender(sender: ((binding: LiveActivityBinding, state: LiveActivityRecord) => void) | undefined): void {
+    this.liveActivityPushSender = sender
+  }
   constructor(private readonly file: string, readonly account: string, password: string) {
     this.legacyUserId = 'legacy:' + hash(account)
     let raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined
@@ -55,7 +62,7 @@ export class Store {
     if (previous) for (const d of Object.values(previous.devices)) if (!Object.hasOwn(previous.users, d.ownerId)) throw new Error('Invalid device owner')
     const salt = previous?.salt ?? secret()
     const verifier = scryptSync(password, salt, 32).toString('hex')
-    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {}, liveActivityPermissions: {} }
+    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {}, liveActivityPermissions: {}, liveActivityBindings: {} }
     const oldOwner = 'legacy:' + hash(this.state.account)
     if (this.state.account !== account || !equal(this.state.verifier, verifier)) {
       for (const [key, token] of Object.entries(this.state.tokens)) if (this.state.devices[token.deviceId]?.ownerId === oldOwner) delete this.state.tokens[key]
@@ -206,6 +213,7 @@ export class Store {
       [parsed.runRef]: { hostDeviceId, revision: parsed.revision, state: parsed.state, occurredAt: parsed.occurredAt },
     }
     try { this.save() } catch (error) { this.state.liveActivity = before; throw error }
+    this.deliverLiveActivityUpdate(hostDeviceId, parsed.runRef)
     return { stored: true }
   }
   /** Host -> Server subscription permission (protocol section 3.1). Idempotent per (runRef,
@@ -238,5 +246,133 @@ export class Store {
     }
     this.state.liveActivityPermissions = permissions
     if (changed) this.save()
+  }
+  /** iOS -> Server activity registration/rotation (protocol section 3.3). The binding key is the
+   *  (hostDeviceId, runRef, iosDeviceId, activityId) quadruple, so two phones on the same runRef
+   *  never overwrite each other. The pushToken is stored verbatim; environment must match the
+   *  deployment. A stale-token revocation response only removes the binding whose pushToken
+   *  matches the revoked one, so a late response cannot delete a rotated binding. */
+  registerLiveActivityActivity(hostDeviceId: string, input: unknown): { bound: boolean } {
+    const parsed = z.object({
+      runRef: z.string().min(1).max(64),
+      iosDeviceId: z.string().min(1).max(128),
+      activityId: z.string().min(1).max(128),
+      pushToken: z.string().min(1).max(2048),
+      environment: z.string().min(1).max(64),
+    }).strict().parse(input)
+    // The host must own this runRef (established by 3.2) or hold a permission for it (3.1).
+    const record = this.state.liveActivity[parsed.runRef]
+    const permission = this.state.liveActivityPermissions[parsed.runRef]
+    if (record && record.hostDeviceId !== hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
+    if (!record && !permission) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
+    const key = `${hostDeviceId}|${parsed.runRef}|${parsed.iosDeviceId}|${parsed.activityId}`
+    const existing = this.state.liveActivityBindings[key]
+    if (existing && existing.pushToken === parsed.pushToken) return { bound: true }
+    const before = this.state.liveActivityBindings
+    // A freshly-registered activity has not received any state yet; revision 0 means the
+    // delivery fan-out will catch it up with the turn's current state on the next report.
+    this.state.liveActivityBindings = {
+      ...before,
+      [key]: { hostDeviceId, runRef: parsed.runRef, iosDeviceId: parsed.iosDeviceId, activityId: parsed.activityId, pushToken: parsed.pushToken, environment: parsed.environment, revision: 0 },
+    }
+    try { this.save() } catch (error) { this.state.liveActivityBindings = before; throw error }
+    this.deliverLiveActivityUpdate(hostDeviceId, parsed.runRef)
+    return { bound: true }
+  }
+  /** A late APNs response revoking an old pushToken must only remove the binding whose
+   *  pushToken still matches the revoked one. A rotated binding with a newer token is kept. */
+  revokeLiveActivityToken(hostDeviceId: string, input: unknown): { revoked: boolean } {
+    const parsed = z.object({
+      runRef: z.string().min(1).max(64),
+      iosDeviceId: z.string().min(1).max(128),
+      pushToken: z.string().min(1).max(2048),
+    }).strict().parse(input)
+    const before = this.state.liveActivityBindings
+    const next: Record<string, LiveActivityBinding> = {}
+    let removed = false
+    for (const [key, binding] of Object.entries(this.state.liveActivityBindings)) {
+      if (binding.hostDeviceId === hostDeviceId && binding.runRef === parsed.runRef && binding.iosDeviceId === parsed.iosDeviceId && binding.pushToken === parsed.pushToken) {
+        removed = true
+        continue
+      }
+      next[key] = binding
+    }
+    if (!removed) return { revoked: false }
+    this.state.liveActivityBindings = next
+    try { this.save() } catch (error) { this.state.liveActivityBindings = before; throw error }
+    return { revoked: true }
+  }
+  /** iOS -> Server end-of-subscription (protocol section 3.4). `dismissed` removes the single
+   *  binding; `unbound` removes every binding and permission for the device and stops the retry
+   *  queue; `token-invalid` removes only the binding whose pushToken matches. */
+  endLiveActivitySubscription(hostDeviceId: string, input: unknown): { ended: boolean } {
+    const parsed = z.object({
+      runRef: z.string().min(1).max(64),
+      iosDeviceId: z.string().min(1).max(128),
+      activityId: z.string().min(1).max(128),
+      pushToken: z.string().min(1).max(2048).optional(),
+      reason: z.enum(['dismissed', 'unbound', 'token-invalid']),
+    }).strict().parse(input)
+    if (parsed.reason === 'unbound') {
+      this.clearLiveActivityForDevice(parsed.iosDeviceId)
+      const before = this.state.liveActivityBindings
+      const next: Record<string, LiveActivityBinding> = {}
+      for (const [key, binding] of Object.entries(this.state.liveActivityBindings)) {
+        if (binding.hostDeviceId === hostDeviceId && binding.iosDeviceId !== parsed.iosDeviceId) next[key] = binding
+      }
+      this.state.liveActivityBindings = next
+      this.save()
+      return { ended: true }
+    }
+    const before = this.state.liveActivityBindings
+    const next: Record<string, LiveActivityBinding> = {}
+    let removed = false
+    for (const [key, binding] of Object.entries(this.state.liveActivityBindings)) {
+      const matches = binding.hostDeviceId === hostDeviceId
+        && binding.runRef === parsed.runRef
+        && binding.iosDeviceId === parsed.iosDeviceId
+        && binding.activityId === parsed.activityId
+      const tokenMatches = parsed.pushToken === undefined || binding.pushToken === parsed.pushToken
+      if (matches && tokenMatches) { removed = true; continue }
+      next[key] = binding
+    }
+    if (!removed) return { ended: false }
+    this.state.liveActivityBindings = next
+    try { this.save() } catch (error) { this.state.liveActivityBindings = before; throw error }
+    return { ended: true }
+  }
+  /** All bindings valid for a (hostDeviceId, runRef): used by the delivery path to fan out. */
+  liveActivityBindingsFor(hostDeviceId: string, runRef: string): readonly LiveActivityBinding[] {
+    return Object.values(this.state.liveActivityBindings).filter(binding => binding.hostDeviceId === hostDeviceId && binding.runRef === runRef)
+  }
+  /** The Host that registered the (runRef, iosDeviceId) permission. Returns undefined when the
+   *  phone has no permission on that runRef. This is how the iOS endpoints locate the Host
+   *  without trusting a hostDeviceId from the phone: the Host named itself when it registered
+   *  the permission in section 3.1. */
+  hostForPermission(runRef: string, iosDeviceId: string): string | undefined {
+    const permission = this.state.liveActivityPermissions[runRef]
+    if (!permission || !permission.devices.includes(iosDeviceId)) return undefined
+    return permission.hostDeviceId
+  }
+  /** The stored state for a runRef, if any. The delivery path reads it to build content-state. */
+  liveActivityState(runRef: string): LiveActivityRecord | undefined {
+    return this.state.liveActivity[runRef]
+  }
+  /** Fan out the current state of a runRef to every valid binding for that (hostDeviceId, runRef).
+   *  A binding whose stored revision is already >= the live revision is skipped, so a phone that
+   *  registered late still receives the turn's latest state once, and a no-change report does not
+   *  re-push. The binding's revision is advanced to the delivered value and persisted. Returns the
+   *  number of pushes actually sent. */
+  deliverLiveActivityUpdate(hostDeviceId: string, runRef: string, pushTokenSender?: (binding: LiveActivityBinding, state: LiveActivityRecord) => void): number {
+    const sender = pushTokenSender ?? this.liveActivityPushSender
+    if (!sender) return 0
+    const state = this.state.liveActivity[runRef]
+    if (!state) return 0
+    const toSend = this.liveActivityBindingsFor(hostDeviceId, runRef).filter(binding => binding.revision < state.revision)
+    if (toSend.length === 0) return 0
+    for (const binding of toSend) binding.revision = state.revision
+    try { this.save() } catch { return 0 }
+    for (const binding of toSend) sender(binding, state)
+    return toSend.length
   }
 }
