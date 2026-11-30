@@ -285,6 +285,196 @@ describe('live activity delivery (protocol sections 3.3, 3.4)', () => {
     await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'done'))
     expect(pushes).toHaveLength(1)
   })
+  it('unbinds one phone without deleting another Host\'s bindings', async () => {
+    // P0: a single phone unbinding must not drop every other Host's bindings. Two independent
+    // Hosts, each with its own phone. Host B's phone has a live binding; unbinding Host A's phone
+    // must leave Host B's binding intact (the old unbound branch rebuilt the whole table keeping
+    // only "same Host AND a different phone", which wiped Host B entirely).
+    const accountToken = (await login()).token
+    const hostA = await device(accountToken, 'host')
+    const hostB = await device(accountToken, 'host')
+    const iosA = await device(accountToken, 'client')
+    const iosB = await device(accountToken, 'client')
+    const runRefA = randomUUID()
+    const runRefB = randomUUID()
+    app.store.setLiveActivityPushSender(acceptingSender([]))
+    for (const [host, ios, runRef] of [[hostA, iosA, runRefA], [hostB, iosB, runRefB]] as const) {
+      expect((await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: ios.deviceId })).data).toEqual({ granted: true })
+      expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+      expect((await api('/ios/liveActivity/register', ios.accessToken, { runRef, activityId: 'act-' + runRef.slice(0, 8), pushToken: 'token-' + ios.deviceId, environment: 'development' })).data).toEqual({ bound: true })
+    }
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    await flush(); await flush()
+    expect(app.store.liveActivityBindingsFor(hostA.deviceId, runRefA)).toHaveLength(1)
+    expect(app.store.liveActivityBindingsFor(hostB.deviceId, runRefB)).toHaveLength(1)
+    // Phone A (under Host A) unbinds.
+    expect((await api('/ios/liveActivity/end', iosA.accessToken, { runRef: runRefA, activityId: 'act-' + runRefA.slice(0, 8), reason: 'unbound' })).data).toEqual({ ended: true })
+    expect(app.store.liveActivityBindingsFor(hostA.deviceId, runRefA)).toHaveLength(0)
+    // Host B's phone's binding must survive — this is the reproduced regression.
+    expect(app.store.liveActivityBindingsFor(hostB.deviceId, runRefB)).toHaveLength(1)
+    // Host B's phone keeps receiving updates on its runRef.
+    await api('/host/liveActivity/state', hostB.accessToken, report(runRefB, 2, 'waiting_approval'))
+    const bindingB = app.store.liveActivityBindingsFor(hostB.deviceId, runRefB)[0]!
+    expect(bindingB.revision).toBe(2)
+  })
+  it('enforces one runRef owner across permission and state, in either order', async () => {
+    // P1: the state entry only checked the state record, the permission entry only the state
+    // record. With a permission registered first (before any state report), the state entry could
+    // not see the owner and let a different Host claim the runRef. Both entries now use the same
+    // ownership rule — whichever was established first owns the runRef.
+    const accountToken = (await login()).token
+    const hostA = await device(accountToken, 'host')
+    const hostB = await device(accountToken, 'host')
+    const iosA = await device(accountToken, 'client')
+    const iosB = await device(accountToken, 'client')
+    // Permission-first order: Host A registers a permission for a runRef before any state report.
+    const runRef = randomUUID()
+    expect((await api('/host/liveActivity/permission', hostA.accessToken, { runRef, deviceId: iosA.deviceId })).data).toEqual({ granted: true })
+    // Host B's state report for the same runRef must be rejected — A already owns it via the
+    // permission. Before the fix, the state entry saw no state record and let B claim it.
+    const bState = await api('/host/liveActivity/state', hostB.accessToken, report(runRef, 1, 'running'))
+    expect(bState.data).toMatchObject({ error: { code: 'RUN_NOT_OWNED_BY_HOST' } })
+    // Host A's own report still succeeds and establishes the state record under A.
+    expect((await api('/host/liveActivity/state', hostA.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+    // State-first order on a second runRef: Host A reports state, Host B's permission is rejected.
+    const runRef2 = randomUUID()
+    expect((await api('/host/liveActivity/state', hostA.accessToken, report(runRef2, 1, 'running'))).data).toEqual({ stored: true })
+    const bPerm = await api('/host/liveActivity/permission', hostB.accessToken, { runRef: runRef2, deviceId: iosB.deviceId })
+    expect(bPerm.data).toMatchObject({ error: { code: 'RUN_NOT_OWNED_BY_HOST' } })
+  })
+  it('re-drives a newer revision after an in-flight older push fails, with no double-push', async () => {
+    // P1: an older push in flight, a newer state reported (blocked by pushInFlight), then the
+    // older push fails retryable. The retry loop must re-drive the NEWER revision — matching on
+    // the stale pendingRevision would skip it forever and the phone would sit on the older state.
+    // A retried push must also be marked in-flight so a concurrent tick cannot double-push.
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const ios = await device(accountToken, 'client')
+    const runRef = randomUUID()
+    let clockMs = 1_700_000_000_000
+    app.store.setLiveActivityClock(() => clockMs)
+    expect((await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: ios.deviceId })).data).toEqual({ granted: true })
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+    // Hold the rev-1 push so it is captured in flight; resolve it with a retryable verdict.
+    const held: { binding: LiveActivityBinding; release: (outcome: { outcome: 'accepted' } | { outcome: 'retryable' }) => void }[] = []
+    app.store.setLiveActivityPushSender((binding, state) => new Promise(result => {
+      held.push({ binding, release: outcome => result(outcome) })
+    }))
+    expect((await api('/ios/liveActivity/register', ios.accessToken, { runRef, activityId: 'act-1', pushToken: 'token-1', environment: 'development' })).data).toEqual({ bound: true })
+    expect(held).toHaveLength(1)
+    expect(held[0]!.binding.pendingRevision).toBe(1)
+    // A newer revision (waiting_approval) is reported while rev 1 is still in flight. The push is
+    // blocked by pushInFlight, so the binding's delivered revision has not advanced past the
+    // register's 0, and its pending revision is still the stale 1 (the live state is now 2).
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'waiting_approval'))).data).toEqual({ stored: true })
+    const bindingAfterReport = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
+    expect(bindingAfterReport.revision).toBe(0) // the held rev-1 push never confirmed
+    expect(bindingAfterReport.pendingRevision).toBe(1) // stale — the live state is 2
+    expect(bindingAfterReport.pushInFlight).toBe(true)
+    // The in-flight rev-1 push fails retryable. The retry loop must re-drive the LIVE revision 2
+    // (not the stale pendingRevision 1), and mark the retry in-flight.
+    held[0]!.release({ outcome: 'retryable' })
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    await flush(); await flush()
+    // The retryable verdict landed: confirmLiveActivityDelivery cleared pushInFlight and armed a
+    // backoff, but the binding still points at the stale pending revision 1 — the live state is 2.
+    let binding = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
+    expect(binding.pushInFlight).toBe(false)
+    expect(binding.pendingRevision).toBe(1) // still stale; the retry loop must re-target it
+    expect(binding.revision).toBe(0)
+    // Advance the backoff and tick; the retry loop must re-drive the LIVE revision 2 (not the
+    // stale pendingRevision 1), mark the retry in-flight, and carry waiting_approval.
+    // Capture the in-flight flag at the moment the sender is invoked — the retry loop must have
+    // marked the binding in-flight BEFORE calling the sender, or a concurrent tick could double-
+    // push the same revision. The accepting retry then resolves synchronously and confirms.
+    const retried: { state: LiveActivityRecord; aps: Record<string, unknown>; inFlightAtCall: boolean }[] = []
+    app.store.setLiveActivityPushSender((b, state, aps = {}) => { retried.push({ state, aps, inFlightAtCall: b.pushInFlight === true }); return { outcome: 'accepted' as const } })
+    clockMs = (binding.nextRetryAt ?? 0) + 1
+    app.store.tickLiveActivityDelivery()
+    await flush(); await flush()
+    expect(retried).toHaveLength(1)
+    expect(retried[0]!.inFlightAtCall).toBe(true) // the retry was marked in-flight before the push
+    // The accepting retry confirmed, so the binding has delivered the live revision 2 and is no
+    // longer pending — the phone now shows waiting_approval instead of the stale running.
+    binding = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
+    expect(binding.revision).toBe(2)
+    expect(binding.pushInFlight).toBe(false)
+    expect(binding.pendingRevision).toBeUndefined()
+    expect(retried[0]!.state.state).toBe('waiting_approval')
+    expect(retried[0]!.state.revision).toBe(2)
+    expect(app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!.revision).toBe(2)
+  })
+  it('a simulated APNs that never responds is a retryable failure after the request timeout', async () => {
+    // The real APNS_REQUEST_TIMEOUT_MS is 10s; the vitest default per-test budget is 5s. Give the
+    // test room to observe the 10s timeout fire and the sender resolve to retryable.
+    // P1: the HTTP/2 request had no deadline; a live-but-silent connection held the binding's
+    // in-flight slot forever. A timeout must fire, destroy the request, and classify it
+    // retryable so the backoff re-drives the push.
+    const { createApnsSender } = await import('../src/apns.js')
+    const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    // A connection that accepts the request but never sends a response (live-but-silent). The
+    // timeout is injected short (200ms) so the test does not wait the production 10s window. The
+    // sender's own timeout path rejects with the timeout error — destroy() is only a cleanup
+    // (a no-op here), not an additional error source.
+    const connect = (() => {
+      const request = {
+        end: () => undefined,
+        destroy: () => undefined,
+        on: () => request,
+      }
+      const session = {
+        request: () => request,
+        on: () => session,
+        close: () => undefined,
+      }
+      return () => session
+    })()
+    const sender = createApnsSender({ teamId: 'T', keyId: 'K', bundleId: 'com.example.app', environment: 'development', privateKeyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), host: 'http://127.0.0.1:0', requestTimeoutMs: 200 }, connect as unknown as typeof import('node:http2').connect)
+    const started = Date.now()
+    const result = await sender(
+      { hostDeviceId: 'h', runRef: 'run-1', iosDeviceId: 'ios-1', activityId: 'act-1', pushToken: 'token-1', environment: 'development', revision: 1 },
+      { hostDeviceId: 'h', revision: 1, state: 'running', occurredAt: 1700000000123 },
+    )
+    expect(result).toEqual({ outcome: 'retryable', reason: expect.stringContaining('timed out') })
+    expect(Date.now() - started).toBeLessThan(60_000) // it returned; it did not hang for an eternity
+  })
+  it('arms the end window to a phone\'s own terminal acceptance, not another phone\'s late registration', async () => {
+    // P2: endLiveActivity used to reset every binding's endDueAt on any terminal report or late
+    // registration. A late registration/rotation for phone B must not reschedule phone A's end
+    // window; each phone's window anchors to when its OWN terminal display was accepted.
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const iosA = await device(accountToken, 'client')
+    const iosB = await device(accountToken, 'client')
+    const runRef = randomUUID()
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    let clockMs = 1_700_000_000_000
+    const END_DELAY_MS = 3_600_000 // the store's terminal end window (1 hour)
+    app.store.setLiveActivityClock(() => clockMs)
+    app.store.setLiveActivityPushSender(acceptingSender([]))
+    for (const ios of [iosA, iosB]) {
+      expect((await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: ios.deviceId })).data).toEqual({ granted: true })
+    }
+    // A registers first and catches up to a non-terminal state.
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+    expect((await api('/ios/liveActivity/register', iosA.accessToken, { runRef, activityId: 'act-A', pushToken: 'token-A', environment: 'development' })).data).toEqual({ bound: true })
+    // The turn goes terminal. A's display is accepted; A's end window anchors to A's acceptance
+    // (now + 1h). B has not registered yet.
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'done'))).data).toEqual({ stored: true })
+    await flush()
+    const aBefore = app.store.liveActivityBindingsFor(host.deviceId, runRef).find(b => b.iosDeviceId === iosA.deviceId)!
+    expect(aBefore.endDueAt).toBe(clockMs + END_DELAY_MS)
+    // B registers LATE (after the terminal report). It catches up to the terminal display; its
+    // own acceptance anchors B's window. A's already-anchored window must be unchanged — a late
+    // registration for another phone must not reschedule A's end.
+    expect((await api('/ios/liveActivity/register', iosB.accessToken, { runRef, activityId: 'act-B', pushToken: 'token-B', environment: 'development' })).data).toEqual({ bound: true })
+    await flush()
+    const aAfter = app.store.liveActivityBindingsFor(host.deviceId, runRef).find(b => b.iosDeviceId === iosA.deviceId)!
+    const bAfter = app.store.liveActivityBindingsFor(host.deviceId, runRef).find(b => b.iosDeviceId === iosB.deviceId)!
+    expect(aAfter.endDueAt).toBe(aBefore.endDueAt) // A's window was not rescheduled by B's late registration
+    expect(bAfter.endDueAt).toBe(clockMs + END_DELAY_MS) // B anchors to its own acceptance
+    expect(bAfter.pushToken).toBe('token-B')
+  })
 })
 
 describe('live activity APNs encoding', () => {

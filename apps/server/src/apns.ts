@@ -31,6 +31,9 @@ export interface ApnsConfig {
   /** Accept a self-signed / untrusted APNs TLS cert. Defaults to true (Apple); a self-hosted or
    *  local simulated APNs runs with false. */
   rejectUnauthorized?: boolean
+  /** Override the request timeout. Defaults to APNS_REQUEST_TIMEOUT_MS. A shorter value lets a
+   *  test observe the timeout path without waiting the production window. */
+  requestTimeoutMs?: number
 }
 
 /** The four terminal states that terminate a Live Activity and therefore use an `end` push. */
@@ -129,13 +132,19 @@ export function classifyApnsResponse(status: number, bodyText?: string): ApnsRes
   return { outcome: 'permanent', ...(reason === undefined ? {} : { reason }) }
 }
 
+/** A push that has not received its full response within this window is treated as a retryable
+ *  transport failure. A live-but-silent connection must not hold the binding's in-flight slot
+ *  forever (that would block every later approval/completion state from being sent). */
+export const APNS_REQUEST_TIMEOUT_MS = 10_000
+
 /** POST one push over a real HTTP/2 connection to the APNs authority. Returns the :status and the
  *  response body. A TLS or connection failure rejects (the caller classifies it as retryable).
- *  The authority is scheme-aware: an `http://host:port` endpoint is a cleartext HTTP/2 (h2c)
- *  endpoint (a local simulated APNs that runs over plain TCP, no TLS — this is how the
- *  acceptance test verifies the real HTTP/2 transport without an Apple key or iPhone); a bare
- *  or `https://` authority uses TLS with `rejectUnauthorized` (true for Apple, false for a
- *  self-signed cert). */
+ *  The request is aborted if no full response arrives within `timeoutMs`, so a live-but-silent
+ *  connection cannot hold the binding's in-flight slot indefinitely. The authority is
+ *  scheme-aware: an `http://host:port` endpoint is a cleartext HTTP/2 (h2c) endpoint (a local
+ *  simulated APNs that runs over plain TCP, no TLS — this is how the acceptance test verifies the
+ *  real HTTP/2 transport without an Apple key or iPhone); a bare or `https://` authority uses TLS
+ *  with `rejectUnauthorized` (true for Apple, false for a self-signed cert). */
 export async function postApnsPush(
   host: string,
   pushToken: string,
@@ -143,6 +152,7 @@ export async function postApnsPush(
   body: string,
   connect: typeof connectHttp2 = connectHttp2,
   rejectUnauthorized = true,
+  timeoutMs = APNS_REQUEST_TIMEOUT_MS,
 ): Promise<{ status: number; body: string }> {
   const cleartext = host.startsWith('http://')
   const url = cleartext ? host : `https://${host.startsWith('https://') ? host.slice('https://'.length) : host}`
@@ -155,18 +165,27 @@ export async function postApnsPush(
       'content-type': 'application/json',
       ...headers,
     })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const fail = (error: Error) => {
+      if (timer !== undefined) clearTimeout(timer)
+      try { request.destroy() } catch { /* already gone */ }
+      session.close()
+      reject(error)
+    }
+    if (timeoutMs > 0) timer = setTimeout(() => fail(new Error(`apns request timed out after ${timeoutMs}ms`)), timeoutMs)
     request.end(body)
     request.on('response', (response: IncomingHttpHeaders) => {
       const chunks: Buffer[] = []
       request.on('data', chunk => chunks.push(chunk as Buffer))
       request.on('end', () => {
+        if (timer !== undefined) clearTimeout(timer)
         session.close()
         const status = Number(response[':status'])
         resolve({ status: Number.isFinite(status) ? status : 0, body: Buffer.concat(chunks).toString('utf8') })
       })
     })
-    request.on('error', error => { session.close(); reject(error) })
-    session.on('error', error => { reject(error) })
+    request.on('error', error => fail(error))
+    session.on('error', error => fail(error))
   })
 }
 
@@ -187,7 +206,7 @@ export function createApnsSender(config: ApnsConfig, connect: typeof connectHttp
       'apns-priority': '10',
     }
     let outcome: { status: number; body: string }
-    try { outcome = await postApnsPush(host, binding.pushToken, headers, body, connect, config.rejectUnauthorized ?? true) }
+    try { outcome = await postApnsPush(host, binding.pushToken, headers, body, connect, config.rejectUnauthorized ?? true, config.requestTimeoutMs ?? APNS_REQUEST_TIMEOUT_MS) }
     catch (error) {
       return { outcome: 'retryable', reason: error instanceof Error ? error.message : 'transport-error' }
     }

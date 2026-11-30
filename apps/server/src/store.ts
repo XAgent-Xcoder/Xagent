@@ -221,8 +221,12 @@ export class Store {
    * must hold that Host's credential. */
   reportLiveActivity(hostDeviceId: string, report: unknown): { stored: boolean } {
     const parsed = liveActivityStateReportSchema.parse(report)
+    // A runRef owned by another Host is rejected — checked against whichever was established
+    // first (a permission may predate the first state report, so the state record alone is not
+    // the whole ownership picture).
+    const owner = this.runRefOwner(parsed.runRef)
+    if (owner !== undefined && owner !== hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
     const record = this.state.liveActivity[parsed.runRef]
-    if (record && record.hostDeviceId !== hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
     // A duplicate or late revision neither claims ownership nor overwrites the newer state.
     if (record && record.revision >= parsed.revision) return { stored: false }
     const before = this.state.liveActivity
@@ -243,8 +247,11 @@ export class Store {
    *  with no state yet, so an iOS device may register an activity before the first report. */
   registerLiveActivityPermission(hostDeviceId: string, input: unknown): { granted: boolean } {
     const parsed = z.object({ runRef: z.string().min(1).max(64), deviceId: z.string().min(1).max(128) }).strict().parse(input)
-    const record = this.state.liveActivity[parsed.runRef]
-    if (record && record.hostDeviceId !== hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
+    // Ownership is checked against the same rule as the state report: whichever was established
+    // first (a state record or an existing permission). Without this, a Host could register a
+    // permission on a runRef already owned by another Host's state, or vice versa.
+    const owner = this.runRefOwner(parsed.runRef)
+    if (owner !== undefined && owner !== hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
     const permission = this.state.liveActivityPermissions[parsed.runRef]
     const already = permission?.devices.includes(parsed.deviceId) === true
     if (already) return { granted: true }
@@ -345,8 +352,12 @@ export class Store {
       this.clearLiveActivityForDevice(parsed.iosDeviceId)
       const before = this.state.liveActivityBindings
       const next: Record<string, LiveActivityBinding> = {}
+      // unbound removes only the unbinding device's own bindings — on any Host. Rebuilding the
+      // table by keeping "same Host AND a different phone" would drop every other Host's bindings
+      // entirely (a P0: one phone unbinding stops every unrelated phone's Live Activity). The
+      // filter must keep every binding that is not this device's.
       for (const [key, binding] of Object.entries(this.state.liveActivityBindings)) {
-        if (binding.hostDeviceId === hostDeviceId && binding.iosDeviceId !== parsed.iosDeviceId) next[key] = binding
+        if (binding.iosDeviceId !== parsed.iosDeviceId) next[key] = binding
       }
       this.state.liveActivityBindings = next
       this.save()
@@ -386,6 +397,15 @@ export class Store {
   liveActivityState(runRef: string): LiveActivityRecord | undefined {
     return this.state.liveActivity[runRef]
   }
+  /** The Host that owns a runRef, from whichever was established first — the state record
+   *  (section 3.2) or the permission record (section 3.1). Returns undefined when neither exists.
+   *  This is the single ownership rule both entry points must obey, so "permission first" and
+   *  "state first" cannot produce conflicting owners for the same runRef. */
+  private runRefOwner(runRef: string): string | undefined {
+    const state = this.state.liveActivity[runRef]
+    if (state) return state.hostDeviceId
+    return this.state.liveActivityPermissions[runRef]?.hostDeviceId
+  }
   /** Fan out the current state of a runRef to every valid binding for that (hostDeviceId, runRef).
    *  Only bindings that have NOT yet delivered the live revision are pushed. Each gets a PENDING
    *  revision recorded first (the version still to be delivered); the delivered revision advances
@@ -418,16 +438,30 @@ export class Store {
     const terminal = TERMINAL_STATES.has(state.state)
     if (!terminal) return
     const before = this.state.liveActivityBindings
+    // Capture the terminal state on every binding for the runRef so the delayed `end` can carry
+    // it even if the run is replaced before the end is due. The end window itself is NOT armed
+    // here — it is anchored to when each binding's terminal DISPLAY is actually accepted by APNs
+    // (see confirmLiveActivityDelivery). Anchoring to schedule time would let one phone's late
+    // registration/rotation reschedule every other phone's end (P2), and would start a phone's
+    // window before its display even arrived (a long retry would end the card shortly after it
+    // finally shows the terminal state).
     for (const binding of this.liveActivityBindingsFor(hostDeviceId, runRef)) {
       binding.terminalState = state
       binding.terminalEndRevision = state.revision
-      binding.endDueAt = this.liveActivityNowMs() + this.liveActivityEndDelayMs
     }
     try { this.save() } catch { this.state.liveActivityBindings = before }
   }
-  /** One pass of the retry loop: every binding that is pending a revision it has not yet delivered
-   *  and whose backoff has elapsed gets another push. A fresh report re-delivers a higher revision
-   *  instead; this only re-drives a revision that is still current. Returns the number of retries. */
+  /** One pass of the retry loop: every binding that has NOT yet delivered the live revision and
+   *  whose backoff has elapsed gets another push of the LIVE state. A fresh report re-delivers a
+   *  higher revision immediately (deliverLiveActivityUpdate), so this only re-drives a binding
+   *  that is still behind the live revision after a retryable failure. Returns the number of
+   *  retries.
+   *
+   *  The match is `binding.revision < state.revision` (not yet delivered the live revision), NOT
+   *  `pendingRevision === state.revision`. A higher revision reported while an older push is still
+   *  in flight leaves the binding's pendingRevision pointing at the stale older revision; matching
+   *  on equality would skip the binding forever and the newer state (e.g. waiting_approval) would
+   *  never reach the phone. Matching on the delivered-vs-live gap re-drives the live state instead. */
   redeliverPendingLiveActivity(hostDeviceId: string, runRef: string): number {
     const sender = this.liveActivityPushSender
     if (!sender) return 0
@@ -435,8 +469,13 @@ export class Store {
     if (!state) return 0
     const now = this.liveActivityNowMs()
     const toRetry = this.liveActivityBindingsFor(hostDeviceId, runRef)
-      .filter(binding => binding.pendingRevision === state.revision && binding.revision < binding.pendingRevision && binding.pushInFlight !== true && (binding.nextRetryAt === undefined || binding.nextRetryAt <= now))
+      .filter(binding => binding.revision < state.revision && binding.pushInFlight !== true && (binding.nextRetryAt === undefined || binding.nextRetryAt <= now))
     if (toRetry.length === 0) return 0
+    // Mark each retried binding in-flight and re-target its pending revision at the live state,
+    // so a concurrent tick or report cannot double-push the same revision.
+    const before = this.state.liveActivityBindings
+    for (const binding of toRetry) { binding.pushInFlight = true; binding.pendingRevision = state.revision; binding.pendingToken = binding.pushToken }
+    try { this.save() } catch { this.state.liveActivityBindings = before; for (const binding of toRetry) delete binding.pushInFlight; return 0 }
     for (const binding of toRetry) this.pushLiveActivity(hostDeviceId, runRef, binding, state, liveActivityAps(state))
     return toRetry.length
   }
@@ -509,10 +548,6 @@ export class Store {
       delete binding.pendingToken
       delete binding.nextRetryAt
       delete binding.retryCount
-      // A terminal display being accepted leaves its captured terminalState/endDueAt in place; the
-      // retry loop's deliverPendingLiveActivityEnd sends the `end` once its window elapses. A
-      // non-terminal display never sets terminalState (only endLiveActivity does), so no clearing
-      // is needed here.
       // A newer revision may have been reported while this push was in flight — the report was
       // deferred because pushInFlight was set. Re-fan now that this push is settled so the phone
       // does not sit on the stale revision until the next tick.
@@ -521,6 +556,17 @@ export class Store {
         try { this.save() } catch { /* pending stays; a later retry re-delivers */ }
         this.deliverLiveActivityUpdate(hostDeviceId, runRef)
         return
+      }
+      // This delivery settled the binding to the CURRENT live revision. If that revision is the
+      // captured terminal state, anchor the end window NOW — to this phone's own acceptance time —
+      // rather than to the schedule time. Each phone's window thus starts when its terminal
+      // display actually arrived, so a late registration/rotation for another phone does not
+      // reschedule this phone (P2), and a long display retry does not end the card right after it
+      // finally shows the terminal state (P2). A non-terminal delivery never arms an end; a
+      // re-fan above (a newer live state) bails before this so a stale terminal is not armed.
+      const terminal = binding.terminalState
+      if (terminal !== undefined && TERMINAL_STATES.has(terminal.state) && binding.revision >= terminal.revision) {
+        binding.endDueAt = this.liveActivityNowMs() + this.liveActivityEndDelayMs
       }
     } else if (result.outcome === 'unregistered') {
       // Only this binding's dead token is removed; a rotated binding for the same phone is kept.
