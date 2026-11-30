@@ -86,6 +86,11 @@ export class Store {
     }
     this.state.users[this.legacyUserId] = { account, provider: 'legacy' }
     Object.assign(this.state, { account, verifier })
+    // A push marked in-flight (pushInFlight) was interrupted by a crash or hard stop. The
+    // in-memory flag cannot be recovered from disk, so a stale true would block every redeliver
+    // of that binding's pending revision forever. Clear it on load; the pending revision and
+    // backoff state persist with the binding, so the retry loop re-drives it after restart.
+    for (const binding of Object.values(this.state.liveActivityBindings)) if (binding.pushInFlight === true) delete binding.pushInFlight
     this.save()
   }
   private save(): void {
@@ -294,6 +299,12 @@ export class Store {
     }
     try { this.save() } catch (error) { this.state.liveActivityBindings = before; throw error }
     this.deliverLiveActivityUpdate(hostDeviceId, parsed.runRef)
+    // A phone that registers (or rotates its token) AFTER the turn already reported a terminal
+    // state catches up to the terminal display above but would otherwise never be scheduled for
+    // the delayed `end`. endLiveActivity no-ops when the current state is not terminal, so this
+    // only arms the end for a terminal run — the rotated binding (new token) is the one that
+    // receives it once its window elapses.
+    this.endLiveActivity(hostDeviceId, parsed.runRef)
     return { bound: true }
   }
   /** A late APNs response revoking an old pushToken must only remove the binding whose
@@ -502,6 +513,15 @@ export class Store {
       // retry loop's deliverPendingLiveActivityEnd sends the `end` once its window elapses. A
       // non-terminal display never sets terminalState (only endLiveActivity does), so no clearing
       // is needed here.
+      // A newer revision may have been reported while this push was in flight — the report was
+      // deferred because pushInFlight was set. Re-fan now that this push is settled so the phone
+      // does not sit on the stale revision until the next tick.
+      const live = this.state.liveActivity[runRef]
+      if (live !== undefined && binding.revision < live.revision) {
+        try { this.save() } catch { /* pending stays; a later retry re-delivers */ }
+        this.deliverLiveActivityUpdate(hostDeviceId, runRef)
+        return
+      }
     } else if (result.outcome === 'unregistered') {
       // Only this binding's dead token is removed; a rotated binding for the same phone is kept.
       this.revokeLiveActivityToken(hostDeviceId, { runRef, iosDeviceId, pushToken })

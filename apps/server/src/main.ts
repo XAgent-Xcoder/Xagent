@@ -22,6 +22,28 @@ const logLevel = parseLogLevel(process.env.DSH_SERVER_LOG_LEVEL)
 
 const authMode = process.env.DSH_SERVER_AUTH_MODE ?? 'local'
 if (authMode !== 'local' && authMode !== 'xcodex') throw new Error('Invalid DSH_SERVER_AUTH_MODE')
+
+// APNs Live Activity delivery is opt-in. All five required fields must be present or no sender
+// is wired (the Server still stores state, permissions and bindings, and fans out nothing). The
+// private key is the APNs .p8 (PKCS#8 DER); it never reaches a log. A custom host (e.g. a local
+// simulated APNs with a port) and rejectUnauthorized=false support a test deployment without a
+// real Apple key or an iPhone.
+const apnsEnvironment = process.env.DSH_APNS_ENVIRONMENT
+const apnsRequired = Boolean(process.env.DSH_APNS_TEAM_ID && process.env.DSH_APNS_KEY_ID
+  && process.env.DSH_APNS_BUNDLE_ID && process.env.DSH_APNS_PRIVATE_KEY)
+if (apnsEnvironment !== undefined && apnsEnvironment !== 'development' && apnsEnvironment !== 'production') {
+  console.warn('[apns] Invalid DSH_APNS_ENVIRONMENT (expected development or production); Live Activity delivery disabled.')
+}
+const apns = apnsRequired && (apnsEnvironment === 'development' || apnsEnvironment === 'production') ? {
+  teamId: process.env.DSH_APNS_TEAM_ID!,
+  keyId: process.env.DSH_APNS_KEY_ID!,
+  ...(process.env.DSH_APNS_SUBJECT === undefined ? {} : { subject: process.env.DSH_APNS_SUBJECT }),
+  bundleId: process.env.DSH_APNS_BUNDLE_ID!,
+  environment: apnsEnvironment as 'development' | 'production',
+  privateKeyPem: process.env.DSH_APNS_PRIVATE_KEY!,
+  ...(process.env.DSH_APNS_HOST === undefined ? {} : { host: process.env.DSH_APNS_HOST }),
+  ...(process.env.DSH_APNS_REJECT_UNAUTHORIZED === undefined ? {} : { rejectUnauthorized: process.env.DSH_APNS_REJECT_UNAUTHORIZED === 'false' }),
+} : undefined
 const app = createRemoteServer({
   authMode,
   deviceLoginRedirectUris: (process.env.DSH_DEVICE_LOGIN_REDIRECT_URIS ?? '').split(',').map(value => value.trim()).filter(Boolean),
@@ -41,6 +63,7 @@ const app = createRemoteServer({
   maxFramesPerSec,
   logLevel,
   ice: parseIceConfig(process.env),
+  ...(apns === undefined ? {} : { liveActivityApns: apns }),
 })
 app.server.listen(port, process.env.DSH_SERVER_HOST ?? '127.0.0.1', () => console.info(`Remote Server listening on port ${port}`))
 app.server.on('error', () => { console.error('Remote Server could not listen. Check address and port.'); process.exitCode = 1; app.gateway.close() })

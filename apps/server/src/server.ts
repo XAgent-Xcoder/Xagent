@@ -51,15 +51,21 @@ export interface Config {
    *  Server still stores state, permissions and bindings, and delivery fans out nothing. */
   liveActivityApns?: {
     teamId: string
+    /** The APNs key ID, carried as the JWT `kid`. */
     keyId: string
-    subject: string
+    /** The key's subject (APNs capability identifier); optional, config symmetry only. */
+    subject?: string
     bundleId: string
     /** 'development' | 'production' — must match the iOS build's environment. */
     environment: 'development' | 'production'
     /** Private-key DER bytes; the Sender uses these to create an ES256 JWT token. */
     privateKeyPem: string
-    /** Override for tests / self-hosted APNs; defaults to the Apple endpoints. */
-    host?: 'api.push.apple.com' | 'api.sandbox.push.apple.com'
+    /** The APNs authority (host with an optional port for a local simulated APNs). Defaults to
+     *  the Apple endpoint for the configured environment. */
+    host?: string
+    /** Accept a self-signed / untrusted APNs TLS cert. Defaults to true (Apple); false for a
+     *  local simulated APNs. */
+    rejectUnauthorized?: boolean
   }
 }
 

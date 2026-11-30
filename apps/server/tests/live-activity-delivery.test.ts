@@ -304,10 +304,35 @@ describe('live activity APNs encoding', () => {
     const doneEndAps = liveActivityEndAps({ hostDeviceId: 'h', revision: 4, state: 'done', occurredAt: 1700000060000 })
     expect(doneEndAps['event']).toBe('end')
     expect(doneEndAps['stale-date']).toBe(1700000060)
-    // The sender's on-the-wire body: capture what fetch actually receives and assert the
+    // The sender's on-the-wire request: capture what the http2 session receives and assert the
     // mutable content-state is exactly the three keys — runRef is NOT in the body.
     const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' })
-    const captured: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = []
+    const captured: { authority: string; path: string; headers: Record<string, string>; body: Record<string, unknown> }[] = []
+    // A minimal fake http2 client session: captures the request headers/body on end(), then fires
+    // the registered response/data/end callbacks with a 200, mirroring the real postApnsPush flow.
+    const fakeConnect = (authority: string) => {
+      let responseCb: (h: Record<string, string>) => void = () => undefined
+      let dataCb: (chunk: unknown) => void = () => undefined
+      let endCb: () => void = () => undefined
+      const request = {
+        end: (body: string) => {
+          captured.push({ authority, path: requestHeaders[':path']!, headers: requestHeaders, body: JSON.parse(body) })
+          setImmediate(() => { responseCb({ ':status': '200' }); dataCb(Buffer.alloc(0)); endCb() })
+        },
+        on: (event: string, cb: (...args: unknown[]) => void) => {
+          if (event === 'response') responseCb = cb as (h: Record<string, string>) => void
+          else if (event === 'data') dataCb = cb as (chunk: unknown) => void
+          else if (event === 'end') endCb = cb as () => void
+          return request
+        },
+      }
+      let requestHeaders: Record<string, string> = {}
+      return {
+        request: (headers: Record<string, string>) => { requestHeaders = headers; return request },
+        on: () => undefined,
+        close: () => undefined,
+      }
+    }
     const config = {
       teamId: 'TESTTEAM', keyId: 'TESTKEY', subject: 'x', bundleId: 'com.example.app',
       environment: 'development',
@@ -316,16 +341,13 @@ describe('live activity APNs encoding', () => {
       privateKeyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
       host: 'api.sandbox.push.apple.com',
     }
-    const fetchImplementation = (async (url: string, init?: RequestInit) => {
-      captured.push({ url: String(url), headers: (init?.headers ?? {}) as Record<string, string>, body: JSON.parse(String(init?.body)) })
-      return new Response(null, { status: 200 })
-    }) as unknown as typeof fetch
-    const sender = createApnsSender(config, fetchImplementation)
+    const sender = createApnsSender(config, fakeConnect as unknown as typeof import('node:http2').connect)
     const accepted = await sender({ hostDeviceId: 'h', runRef: 'run-1', iosDeviceId: 'ios-1', activityId: 'act-1', pushToken: 'token-1', environment: 'development', revision: 1 },
       { hostDeviceId: 'h', revision: 2, state: 'waiting_approval', occurredAt: 1700000000456 })
     expect(accepted).toEqual({ outcome: 'accepted' })
     expect(captured).toHaveLength(1)
-    expect(captured[0]!.url).toBe('https://api.sandbox.push.apple.com/3/device/token-1')
+    expect(captured[0]!.authority).toBe('https://api.sandbox.push.apple.com')
+    expect(captured[0]!.path).toBe('/3/device/token-1')
     expect(captured[0]!.headers['apns-push-type']).toBe('liveactivity')
     expect(captured[0]!.headers['apns-topic']).toBe('com.example.app.push-type.liveactivity')
     // The bearer must be a valid ES256 JWT: the raw R||S signature is exactly 64 bytes and
@@ -338,6 +360,7 @@ describe('live activity APNs encoding', () => {
     expect(createVerify('sha256').update(`${header}.${payload}`).verify(pair.publicKey, rawToDer(rawSignature))).toBe(true)
     const decodedHeader = JSON.parse(Buffer.from(header, 'base64url').toString()) as Record<string, string>
     expect(decodedHeader.alg).toBe('ES256')
+    expect(decodedHeader.kid).toBe('TESTKEY') // the APNs key ID must ride in the JWT header
     const decodedPayload = JSON.parse(Buffer.from(payload, 'base64url').toString()) as Record<string, string>
     expect(decodedPayload.iss).toBe('TESTTEAM')
     expect(decodedPayload.aud).toBe('apns')
@@ -351,6 +374,191 @@ describe('live activity APNs encoding', () => {
     expect(cs.occurredAt).toBe(1700000000456)
     expect(wire.event).toBe('update')
     expect(wire.timestamp).toBe(Math.floor(1700000000456 / 1000))
+  })
+})
+
+describe('live activity acceptance (real entry, real HTTP/2 transport)', () => {
+  it('hangs the running push, defers a later waiting_approval, and re-fans it after the hang is released', async () => {
+    // A cleartext HTTP/2 (h2c) server stands in for APNs: the real sender POSTs to it over
+    // node:http2, so this exercises the actual HTTP/2 transport without an Apple key or iPhone.
+    const { createServer: createHttp2Server } = await import('node:http2')
+    const apns = createHttp2Server()
+    const pushed: { headers: Record<string, string>; body: Record<string, unknown> }[] = []
+    let holdNext: (() => void) | undefined
+    apns.on('stream', (stream, headers) => {
+      stream.resume()
+      const chunks: Buffer[] = []
+      stream.on('data', chunk => chunks.push(chunk as Buffer))
+      stream.on('end', () => {
+        const push = { headers: headers as Record<string, string>, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }
+        pushed.push(push)
+        if (holdNext !== undefined) {
+          // Hold this response; release it on demand (the running push stays in flight).
+          holdNext = () => { stream.respond({ ':status': 200 }); stream.end() }
+        } else {
+          stream.respond({ ':status': 200 }); stream.end()
+        }
+      })
+    })
+    apns.listen(0, '127.0.0.1'); await once(apns, 'listening')
+    const apnsPort = (apns.address() as { port: number }).port
+    // A real P-256 key so the formal entry's ES256 JWT signs; the kid must ride in the header.
+    const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    const dir2 = mkdtempSync(join(tmpdir(), 'remote-live-accept-'))
+    const remote = createRemoteServer({
+      account, password: 'legacy-password-123', dataFile: join(dir2, 'state.json'), publicUrl: 'https://remote.example',
+      authMode: 'xcodex', identityProvider: provider, xcodexCredentialKey: 'a'.repeat(64), logLevel: 'silent',
+      liveActivityApns: { teamId: 'TESTTEAM', keyId: 'TESTKEY', bundleId: 'com.example.app', environment: 'development',
+        privateKeyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), host: `http://127.0.0.1:${apnsPort}` },
+    })
+    remote.server.listen(0, '127.0.0.1'); await once(remote.server, 'listening')
+    const base2 = `http://127.0.0.1:${(remote.server.address() as { port: number }).port}`
+    const api2 = async (path: string, token?: string, body?: unknown) => {
+      const r = await fetch(base2 + '/api/v1' + path, { method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+      return { status: r.status, data: await r.json() as any }
+    }
+    const accountToken = (await api2('/auth/login', undefined, { email: account, password: 'test-password' })).data.token
+    const hostDeviceId = randomUUID()
+    const iosDeviceId = randomUUID()
+    const host = { ...await api2('/devices/register', accountToken, { v: 1, device: { deviceId: hostDeviceId, identityKey: Buffer.alloc(32, 1).toString('base64url'), name: 'fixture-device', role: 'host', platform: 'linux', clientVersion: '0.6.4' } }).then(r => r.data), deviceId: hostDeviceId }
+    const ios = { ...await api2('/devices/register', accountToken, { v: 1, device: { deviceId: iosDeviceId, identityKey: Buffer.alloc(32, 2).toString('base64url'), name: 'fixture-device', role: 'client', platform: 'ios', clientVersion: '0.6.4' } }).then(r => r.data), deviceId: iosDeviceId }
+    const runRef = randomUUID()
+    const waitFor = async (predicate: () => boolean, what: string, timeoutMs = 2000) => {
+      const start = Date.now()
+      while (!predicate()) {
+        if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${what}`)
+        await new Promise(resolve => setImmediate(resolve))
+      }
+    }
+    // 1. running (revision 1). No binding yet, so this report fans out to nothing.
+    expect((await api2('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+    expect((await api2('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: ios.deviceId })).data).toEqual({ granted: true })
+    // The phone registers. Set the hold flag so the catch-up push of rev 1 is HELD by the mock —
+    // its response is never sent, so the binding stays in flight (pushInFlight) when rev 2 arrives.
+    holdNext = true
+    expect((await api2('/ios/liveActivity/register', ios.accessToken, { runRef, activityId: 'act-1', pushToken: 'token-1', environment: 'development' })).data).toEqual({ bound: true })
+    // The catch-up push (running, rev 1) crossed real HTTP/2 and is now held; the binding is in flight.
+    await waitFor(() => pushed.length === 1, 'the held catch-up push to arrive at the APNs mock')
+    expect(remote.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!.pushInFlight).toBe(true)
+    // 2. waiting_approval (revision 2) arrives WHILE rev 1 is still in flight. The binding's
+    // pushInFlight gate defers this report — it is NOT re-pushed until the hang is released.
+    expect((await api2('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'waiting_approval'))).data).toEqual({ stored: true })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(pushed).toHaveLength(1) // still only the held running push
+    // 3. Release the running response. No new Host event is produced. The in-flight re-fan must
+    // detect that the binding now trails the live revision (2) and deliver waiting_approval.
+    const release = holdNext
+    holdNext = undefined
+    release?.()
+    // Wait for the re-fan's confirm to land: the binding's delivered revision advances to 2.
+    await waitFor(() => remote.store.liveActivityBindingsFor(host.deviceId, runRef)[0]?.revision === 2, 'the deferred waiting_approval re-fan to be delivered')
+    expect(pushed).toHaveLength(2)
+    expect((pushed[1].body.aps['content-state'] as { state: string; revision: number }).state).toBe('waiting_approval')
+    expect((pushed[1].body.aps['content-state'] as { state: string; revision: number }).revision).toBe(2)
+    expect(remote.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!.revision).toBe(2)
+    // The formal-entry sender minted a real ES256 JWT whose header carries the APNs kid.
+    const token = pushed[1].headers.authorization!.slice('bearer '.length)
+    const decodedHeader = JSON.parse(Buffer.from(token.split('.')![0]!, 'base64url').toString()) as Record<string, string>
+    expect(decodedHeader.alg).toBe('ES256')
+    expect(decodedHeader.kid).toBe('TESTKEY')
+    apns.close(); await once(apns, 'close')
+    await remote.close()
+    rmSync(dir2, { recursive: true, force: true })
+  })
+})
+
+describe('live activity restart recovery and terminal late-registration', () => {
+  it('re-drives an in-flight push after the Server restarts, and a terminal late-registration still ends', async () => {
+    // --- Server restart recovery --- A push marked in-flight (pendingRevision set, pushInFlight
+    // true) was interrupted by a hard stop. A fresh Store on the same file must clear the stale
+    // flag and let the tick re-drive the pending revision. The restarted Store must read the SAME
+    // file the original Server wrote, otherwise its liveActivity map is empty and nothing is
+    // re-driven.
+    const { Store } = await import('../src/store.js')
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    // The original app's store wrote to dir/state.json (the global beforeEach started it).
+    const dir3 = mkdtempSync(join(tmpdir(), 'remote-live-restart-'))
+    const file3 = join(dir3, 'state.json')
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const ios = await device(accountToken, 'client')
+    const runRef = randomUUID()
+    // A Store on the restart file: register, report rev 2, register the binding. The sender holds
+    // the push so the binding is left in-flight with pendingRevision=2.
+    const first = new Store(file3, account, 'legacy-password-123')
+    first.registerLiveActivityPermission(host.deviceId, { runRef, deviceId: ios.deviceId })
+    first.reportLiveActivity(host.deviceId, report(runRef, 2, 'waiting_approval'))
+    first.registerLiveActivityActivity(host.deviceId, { runRef, iosDeviceId: ios.deviceId, activityId: 'act-1', pushToken: 'token-1', environment: 'development' })
+    // Force the catch-up push to be captured in-flight (the sender never responds).
+    first.setLiveActivityPushSender(() => new Promise<import('../src/apns.js').ApnsResult>(() => undefined))
+    first.deliverLiveActivityUpdate(host.deviceId, runRef)
+    expect(first.liveActivityBindingsFor(host.deviceId, runRef)[0]!.pushInFlight).toBe(true)
+    // --- Restart --- A fresh Store on the same file. Its constructor clears pushInFlight; the
+    // pending revision persists. A recording sender + tick re-drives it.
+    const restarted = new Store(file3, account, 'legacy-password-123')
+    const rePushed: Push[] = []
+    restarted.setLiveActivityPushSender(acceptingSender(rePushed))
+    let clockMs = 1_700_000_000_000
+    restarted.setLiveActivityClock(() => clockMs)
+    expect(restarted.liveActivityBindingsFor(host.deviceId, runRef)[0]!.pushInFlight).toBeUndefined()
+    expect(restarted.liveActivityBindingsFor(host.deviceId, runRef)[0]!.pendingRevision).toBe(2)
+    restarted.tickLiveActivityDelivery()
+    await flush()
+    expect(rePushed).toHaveLength(1)
+    expect(rePushed[0].state.state).toBe('waiting_approval')
+    expect(rePushed[0].state.revision).toBe(2)
+    expect(restarted.liveActivityBindingsFor(host.deviceId, runRef)[0]!.revision).toBe(2)
+    // --- Terminal late-registration --- The turn already reported a terminal state (done). A
+    // phone that registers AFTER catches up to the terminal display and must still be scheduled
+    // for the delayed end. Rotation re-targets the end at the new token.
+    const dir4 = mkdtempSync(join(tmpdir(), 'remote-live-terminal-late-'))
+    const remote2 = createRemoteServer({ account, password: 'legacy-password-123', dataFile: join(dir4, 'state.json'), publicUrl: 'https://remote.example', authMode: 'xcodex', identityProvider: provider, xcodexCredentialKey: 'a'.repeat(64), logLevel: 'silent' })
+    remote2.server.listen(0, '127.0.0.1'); await once(remote2.server, 'listening')
+    const base4 = `http://127.0.0.1:${(remote2.server.address() as { port: number }).port}`
+    const api4 = async (path: string, token?: string, body?: unknown) => {
+      const r = await fetch(base4 + '/api/v1' + path, { method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+      return { status: r.status, data: await r.json() as any }
+    }
+    const accountToken4 = (await api4('/auth/login', undefined, { email: account, password: 'test-password' })).data.token
+    const host2DeviceId = randomUUID()
+    const ios2DeviceId = randomUUID()
+    const host2 = { ...await api4('/devices/register', accountToken4, { v: 1, device: { deviceId: host2DeviceId, identityKey: Buffer.alloc(32, 1).toString('base64url'), name: 'fixture-device', role: 'host', platform: 'linux', clientVersion: '0.6.4' } }).then(r => r.data), deviceId: host2DeviceId }
+    const ios2 = { ...await api4('/devices/register', accountToken4, { v: 1, device: { deviceId: ios2DeviceId, identityKey: Buffer.alloc(32, 2).toString('base64url'), name: 'fixture-device', role: 'client', platform: 'ios', clientVersion: '0.6.4' } }).then(r => r.data), deviceId: ios2DeviceId }
+    const runRef2 = randomUUID()
+    const latePushes: Push[] = []
+    remote2.store.setLiveActivityPushSender(acceptingSender(latePushes))
+    // The turn reported a terminal state BEFORE any phone registered.
+    expect((await api4('/host/liveActivity/state', host2.accessToken, report(runRef2, 1, 'done'))).data).toEqual({ stored: true })
+    // The Host registers the phone's subscription permission (the trackLiveActivity path does
+    // this; here we call it directly so the register endpoint can locate the Host).
+    expect((await api4('/host/liveActivity/permission', host2.accessToken, { runRef: runRef2, deviceId: ios2.deviceId })).data).toEqual({ granted: true })
+    // The phone registers late — it catches up to the terminal display (event=update).
+    expect((await api4('/ios/liveActivity/register', ios2.accessToken, { runRef: runRef2, activityId: 'act-1', pushToken: 'token-OLD', environment: 'development' })).data).toEqual({ bound: true })
+    await flush()
+    expect(latePushes.at(-1)?.state.state).toBe('done')
+    expect(latePushes.at(-1)?.aps.event).toBe('update')
+    // Late registration on a terminal run must arm the delayed end (endDueAt set).
+    let lateBinding = remote2.store.liveActivityBindingsFor(host2.deviceId, runRef2)[0]!
+    expect(lateBinding.endDueAt).toBeDefined()
+    // Rotate the token: the new binding re-catches-up to the terminal state and re-arms the end.
+    expect((await api4('/ios/liveActivity/register', ios2.accessToken, { runRef: runRef2, activityId: 'act-1', pushToken: 'token-NEW', environment: 'development' })).data).toEqual({ bound: true })
+    await flush()
+    expect(latePushes.at(-1)?.binding.pushToken).toBe('token-NEW')
+    lateBinding = remote2.store.liveActivityBindingsFor(host2.deviceId, runRef2)[0]!
+    expect(lateBinding.pushToken).toBe('token-NEW')
+    expect(lateBinding.endDueAt).toBeDefined()
+    // Advance the clock past the end window; the tick sends the end to the rotated (NEW) binding.
+    let clockMs2 = (lateBinding.endDueAt ?? 0) + 1
+    remote2.store.setLiveActivityClock(() => clockMs2)
+    remote2.store.tickLiveActivityDelivery()
+    await flush()
+    expect(latePushes.at(-1)?.aps.event).toBe('end')
+    expect(latePushes.at(-1)?.binding.pushToken).toBe('token-NEW')
+    expect(latePushes.at(-1)?.state.state).toBe('done')
+    remote2.store.setLiveActivityClock(() => Date.now())
+    await remote2.close()
+    rmSync(dir3, { recursive: true, force: true })
+    rmSync(dir4, { recursive: true, force: true })
   })
 })
 
@@ -377,3 +585,4 @@ describe('live activity content-state fixture', () => {
     expect(done.attributes.runRef).toBe('9f1c2e4d-6a3b-4c5d-8e7f-1a2b3c4d5e6f')
   })
 })
+

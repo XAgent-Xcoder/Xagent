@@ -1,27 +1,36 @@
 /**
  * APNs Live Activity delivery (protocol section 4). The Server signs an ES256 APNs token from
- * the configured team/key/private-key, then POSTs a `liveactivity` push whose mutable
- * content-state is exactly the three keys state/revision/occurredAt — runRef is NOT in the body
- * (it lives in the immutable ActivityAttributes on the iOS side). The response is classified:
- * 200 is an acceptance (the binding's delivered revision may advance); 410 Unregistered means the
- * push token is dead and only that binding is revoked; 429/5xx are retryable (back off and retry);
- * other 4xx are permanent credential/config errors that must not be retried but are logged with
- * the APNs reason so an operator can locate a bad key/topic. No token or key ever reaches a log.
+ * the configured team/key/private-key (the JWT header carries the key `kid` Apple's token
+ * exchange requires) and POSTs a `liveactivity` push over HTTP/2 whose mutable content-state is
+ * exactly the three keys state/revision/occurredAt — runRef is NOT in the body (it lives in the
+ * immutable ActivityAttributes on the iOS side). The response is classified: 200 is an acceptance
+ * (the binding's delivered revision may advance); 410 Unregistered means the push token is dead
+ * and only that binding is revoked; 429/5xx are retryable (back off and retry); other 4xx are
+ * permanent credential/config errors that must not be retried but are logged with the APNs reason
+ * so an operator can locate a bad key/topic. No token or key ever reaches a log.
  */
 import { createSign } from 'node:crypto'
+import { connect as connectHttp2, type ClientHttp2Session, type IncomingHttpHeaders } from 'node:http2'
 import { buildLiveActivityAps, type LiveActivityContentState } from '@dsh-remote/protocol'
 import type { LiveActivityBinding, LiveActivityRecord } from './store.js'
 
 export interface ApnsConfig {
   teamId: string
+  /** The APNs key ID; carried as the JWT `kid` in the authorization bearer. */
   keyId: string
-  subject: string
+  /** The key's subject (the APNs capability identifier). Optional; retained for config symmetry —
+   *  the JWT payload only needs teamId/aud, so a missing subject is harmless. */
+  subject?: string
   bundleId: string
   environment: 'development' | 'production'
   /** Private-key DER (PKCS#8). */
   privateKeyPem: string
-  /** Override for tests / self-hosted APNs; defaults to the Apple endpoints. */
-  host?: 'api.push.apple.com' | 'api.sandbox.push.apple.com'
+  /** The APNs authority, with an optional port for a local simulated APNs. Defaults to the Apple
+   *  endpoints by environment. */
+  host?: string
+  /** Accept a self-signed / untrusted APNs TLS cert. Defaults to true (Apple); a self-hosted or
+   *  local simulated APNs runs with false. */
+  rejectUnauthorized?: boolean
 }
 
 /** The four terminal states that terminate a Live Activity and therefore use an `end` push. */
@@ -60,11 +69,12 @@ function derToRawSignature(der: Buffer): Buffer {
   return raw
 }
 
-/** Build the ES256 APNs token. The payload carries only iss/iat/aud — no secret material. The
- *  signature is ECDSA P-256 / SHA-256, DER-encoded by Node and re-encoded to the raw R||S bytes
- *  a JWT ES256 signature requires. */
+/** Build the ES256 APNs token. The header carries alg/typ and the APNs `kid` (the key ID Apple's
+ *  token exchange uses to look up the public key); the payload carries only iss/iat/aud — no
+ *  secret material. The signature is ECDSA P-256 / SHA-256, DER-encoded by Node and re-encoded to
+ *  the raw R||S bytes a JWT ES256 signature requires. */
 export function apnsToken(config: ApnsConfig, nowSeconds = Math.floor(Date.now() / 1000)): string {
-  const header = base64url(JSON.stringify({ alg: 'ES256', typ: 'JWT' }))
+  const header = base64url(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid: config.keyId }))
   const payload = base64url(JSON.stringify({ iss: config.teamId, iat: nowSeconds, aud: 'apns' }))
   const signature = derToRawSignature(createSign('sha256').update(`${header}.${payload}`).sign(config.privateKeyPem))
   return `${header}.${payload}.${base64url(signature)}`
@@ -103,50 +113,84 @@ export type ApnsResult =
 
 export type ApnsSender = (binding: LiveActivityBinding, state: LiveActivityRecord, aps?: Record<string, unknown>) => Promise<ApnsResult>
 
-/** Classify an APNs response by status. 200 is acceptance; 410 means the push token is dead
- *  (only that binding is revoked); 429/5xx are transient (back off and retry); other 4xx are
+/** Classify an APNs response by status and body. 200 is acceptance; 410 means the push token is
+ *  dead (only that binding is revoked); 429/5xx are transient (back off and retry); other 4xx are
  *  permanent credential/config errors (TopicDisallowed, ExpiredProviderToken, …) that must not be
  *  retried but are surfaced with the APNs reason so an operator can locate a bad key or topic.
  *  The reason is a machine category from the JSON error body and never contains the token or key. */
-export async function classifyApnsResponse(response: Response): Promise<ApnsResult> {
-  const reason = await readApnsReason(response)
-  if (response.status === 200) return { outcome: 'accepted' }
-  if (response.status === 410) return { outcome: 'unregistered', ...(reason === undefined ? {} : { reason }) }
-  if (response.status === 429 || response.status >= 500) return { outcome: 'retryable', ...(reason === undefined ? {} : { reason }) }
+export function classifyApnsResponse(status: number, bodyText?: string): ApnsResult {
+  let reason: string | undefined
+  if (bodyText !== undefined) {
+    try { reason = (JSON.parse(bodyText) as { reason?: unknown }).reason as string | undefined } catch { /* non-JSON body */ }
+  }
+  if (status === 200) return { outcome: 'accepted' }
+  if (status === 410) return { outcome: 'unregistered', ...(reason === undefined ? {} : { reason }) }
+  if (status === 429 || status >= 500) return { outcome: 'retryable', ...(reason === undefined ? {} : { reason }) }
   return { outcome: 'permanent', ...(reason === undefined ? {} : { reason }) }
 }
 
-async function readApnsReason(response: Response): Promise<string | undefined> {
-  try {
-    const data = JSON.parse(await response.text()) as { reason?: unknown }
-    return typeof data.reason === 'string' ? data.reason : undefined
-  } catch { return undefined }
+/** POST one push over a real HTTP/2 connection to the APNs authority. Returns the :status and the
+ *  response body. A TLS or connection failure rejects (the caller classifies it as retryable).
+ *  The authority is scheme-aware: an `http://host:port` endpoint is a cleartext HTTP/2 (h2c)
+ *  endpoint (a local simulated APNs that runs over plain TCP, no TLS — this is how the
+ *  acceptance test verifies the real HTTP/2 transport without an Apple key or iPhone); a bare
+ *  or `https://` authority uses TLS with `rejectUnauthorized` (true for Apple, false for a
+ *  self-signed cert). */
+export async function postApnsPush(
+  host: string,
+  pushToken: string,
+  headers: Record<string, string>,
+  body: string,
+  connect: typeof connectHttp2 = connectHttp2,
+  rejectUnauthorized = true,
+): Promise<{ status: number; body: string }> {
+  const cleartext = host.startsWith('http://')
+  const url = cleartext ? host : `https://${host.startsWith('https://') ? host.slice('https://'.length) : host}`
+  let session: ClientHttp2Session
+  try { session = connect(url, cleartext ? {} : { rejectUnauthorized }) } catch (error) { throw error }
+  return await new Promise((resolve, reject) => {
+    const request = session.request({
+      ':method': 'POST',
+      ':path': `/3/device/${pushToken}`,
+      'content-type': 'application/json',
+      ...headers,
+    })
+    request.end(body)
+    request.on('response', (response: IncomingHttpHeaders) => {
+      const chunks: Buffer[] = []
+      request.on('data', chunk => chunks.push(chunk as Buffer))
+      request.on('end', () => {
+        session.close()
+        const status = Number(response[':status'])
+        resolve({ status: Number.isFinite(status) ? status : 0, body: Buffer.concat(chunks).toString('utf8') })
+      })
+    })
+    request.on('error', error => { session.close(); reject(error) })
+    session.on('error', error => { reject(error) })
+  })
 }
 
 /** Create the APNs sender. The caller passes the `aps` for this push (a display `update`, or the
  *  delayed terminal `end` the scheduler emits after a terminal display is accepted); the default is
- *  the dispatcher in `liveActivityAps`. A transport error is a retryable failure. */
-export function createApnsSender(config: ApnsConfig, fetchImplementation: typeof fetch = fetch): ApnsSender {
+ *  the dispatcher in `liveActivityAps`. A transport error is a retryable failure. The authority
+ *  defaults to the Apple endpoint for the configured environment; a custom `host` (e.g. a local
+ *  simulated APNs with a port) is used verbatim for testing. */
+export function createApnsSender(config: ApnsConfig, connect: typeof connectHttp2 = connectHttp2): ApnsSender {
   const host = config.host ?? (config.environment === 'development' ? 'api.sandbox.push.apple.com' : 'api.push.apple.com')
   return async (binding, state, aps = liveActivityAps(state)) => {
     const body = JSON.stringify({ aps })
-    let response: Response
-    try {
-      response = await fetchImplementation(`https://${host}/3/device/${binding.pushToken}`, {
-        method: 'POST',
-        headers: {
-          authorization: `bearer ${apnsToken(config)}`,
-          'apns-push-type': 'liveactivity',
-          'apns-topic': `${config.bundleId}.push-type.liveactivity`,
-          'apns-expiration': '0',
-          'apns-priority': '10',
-          'content-type': 'application/json',
-        },
-        body,
-      })
-    } catch (error) {
+    const headers = {
+      authorization: `bearer ${apnsToken(config)}`,
+      'apns-push-type': 'liveactivity',
+      'apns-topic': `${config.bundleId}.push-type.liveactivity`,
+      'apns-expiration': '0',
+      'apns-priority': '10',
+    }
+    let outcome: { status: number; body: string }
+    try { outcome = await postApnsPush(host, binding.pushToken, headers, body, connect, config.rejectUnauthorized ?? true) }
+    catch (error) {
       return { outcome: 'retryable', reason: error instanceof Error ? error.message : 'transport-error' }
     }
-    return classifyApnsResponse(response)
+    return classifyApnsResponse(outcome.status, outcome.body)
   }
 }
