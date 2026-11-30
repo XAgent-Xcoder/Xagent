@@ -32,14 +32,13 @@ describe('xcodex identity adapter',()=>{
   expect(result.subject).toBe(subject);expect(result.email).toBe(user.email);expect(result.subjectSource).toBe('supabase')
   expect(calls.some(c=>c.url.endsWith('/me'))).toBe(false)
  })
- it('still resolves identity through the portal when the token response carries no user object',async()=>{
+ it('fails retryable when the GoTrue response carries no user object',async()=>{
   const {auth,calls}=provider(url=>url.endsWith('/config')?[200,config]:url.includes('/token?')?[200,{access_token:'a'.repeat(32),refresh_token:'r'.repeat(32),expires_in:3600}]:[200,user])
-  const result=await auth.passwordLogin(user.email,'test-password')
-  expect(result.subject).toBe(subject);expect(result.subjectSource).toBe('portal-me')
-  expect(calls.some(c=>c.url.endsWith('/me'))).toBe(true)
+  await expect(auth.passwordLogin(user.email,'test-password')).rejects.toMatchObject({code:'AUTH_SERVICE_UNAVAILABLE'})
+  expect(calls.some(c=>c.url.includes('/portal/me'))).toBe(false)
  })
  it('uses legacy password grant only after the precise non-local account response',async()=>{
-  const {auth,calls}=provider(url=>url.endsWith('/config')?[200,config]:url.endsWith('/auth/login')?[404,{error:'该邮箱不是本地账户'}]:url.includes('/token?')?[200,{access_token:'legacy-token',refresh_token:'legacy-refresh',expires_in:3600}]:[200,user])
+  const {auth,calls}=provider(url=>url.endsWith('/config')?[200,config]:url.endsWith('/auth/login')?[404,{error:'该邮箱不是本地账户'}]:url.includes('/token?')?[200,{access_token:'legacy-token',refresh_token:'legacy-refresh',expires_in:3600,user:{id:subject,email:user.email}}]:[200,user])
   expect((await auth.login('alice@example.com','test-password')).provider).toBe('supabase')
   expect(calls.find(c=>c.url.includes('/token?'))?.url).toBe(supabase+'/auth/v1/token?grant_type=password')
  })
@@ -63,12 +62,13 @@ describe('xcodex identity adapter',()=>{
   await expect(auth.login('alice@example.com','test-password')).rejects.toMatchObject({code:'AUTH_SERVICE_UNAVAILABLE'})
   expect(calls).toHaveLength(1)
  })
- it('rejects invalid or changed subject, and refreshes Supabase using its refresh credential',async()=>{
-  const {auth,calls}=provider(url=>url.endsWith('/config')?[200,config]:url.includes('/token?')?[200,{access_token:'new-access',refresh_token:'new-refresh',expires_in:3600}]:[200,user])
-  const result=await auth.verify({...grant(),provider:'supabase',refreshToken:'old-refresh',expiresAt:Date.now()-1})
-  expect(result.token).toBe('new-access');expect(result.refreshToken).toBe('new-refresh')
+ it('confirms the refreshed Supabase account and rejects a changed subject without the portal',async()=>{
+  const {auth,calls}=provider(url=>url.endsWith('/config')?[200,config]:[200,{access_token:'new-access',refresh_token:'new-refresh',expires_in:3600,user:{id:subject,email:user.email}}])
+  const result=await auth.verify({...grant(),provider:'supabase',subjectSource:'supabase',refreshToken:'old-refresh',expiresAt:Date.now()-1})
+  expect(result.token).toBe('new-access');expect(result.refreshToken).toBe('new-refresh');expect(result.email).toBe(user.email)
   expect(JSON.parse(calls.find(c=>c.url.includes('/token?'))!.init.body as string)).toEqual({refresh_token:'old-refresh'})
-  await expect(auth.verify({...grant(),subject:randomUUID()})).rejects.toMatchObject({code:'ACCOUNT_IDENTITY_CONFLICT'})
+  expect(calls.some(c=>c.url.includes('/portal/me'))).toBe(false)
+  await expect(auth.verify({...grant(),provider:'supabase',subjectSource:'supabase',subject:randomUUID(),refreshToken:'old-refresh',expiresAt:Date.now()-1})).rejects.toMatchObject({code:'ACCOUNT_IDENTITY_CONFLICT'})
   await expect(auth.verify({...grant(),expiresAt:Date.now()-1})).rejects.toMatchObject({code:'REAUTH_REQUIRED'})
  })
 })
@@ -133,54 +133,32 @@ describe('encrypted credential lifecycle and tenant storage',()=>{
   await expect(manager.ensure(id,true)).rejects.toMatchObject({code:error.code})
   expect(()=>store.authenticate(token.accessToken)).toThrow('AUTH_INVALID')
  })
- it('treats a portal /me business rejection as retryable and preserves sessions and devices',async()=>{
-  const {store}=fixture();let meStatus=400
+ it('treats legacy grants without a subject source as retryable and preserves sessions and devices',async()=>{
+  const {store}=fixture()
   const {auth}=provider(url=>{
    if(url.endsWith('/config'))return [200,config]
-   if(url.endsWith('/me'))return [meStatus,meStatus===400?{error:'计费服务拒绝请求，请检查应用币种和业务配置'}:user]
-   return [200,{access_token:'access',refresh_token:'refresh',expires_in:3600}]
+   if(url.endsWith('/auth/login'))return [200,{email:user.email,token:'local_'+'a'.repeat(64)}]
+   return [200,{access_token:'access',refresh_token:'refresh',expires_in:3600,user:{id:subject,email:user.email}}]
   })
   const manager=new IdentitySessions(store,auth,'a'.repeat(64));sessions.push(manager)
   const id=await manager.accept(grant()),d=device(),token=store.register(d,id)
   await expect(manager.ensure(id,true)).rejects.toMatchObject({code:'AUTH_SERVICE_UNAVAILABLE',status:503})
+  expect(()=>manager.requireCached(id)).toThrow('AUTH_SERVICE_UNAVAILABLE')
   expect(store.authenticate(token.accessToken).ownerId).toBe(id);expect(store.list(id)).toHaveLength(1)
-  meStatus=200;await manager.ensure(id,true)
-  expect(()=>manager.requireCached(id)).not.toThrow();expect(store.authenticate(token.accessToken).ownerId).toBe(id)
- })
- it('still invalidates the user when the portal rejects the credential itself',async()=>{
-  const {store}=fixture()
-  const {auth}=provider(url=>url.endsWith('/config')?[200,config]:[401,{error:'登录已失效，请重新登录'}])
-  const manager=new IdentitySessions(store,auth,'a'.repeat(64));sessions.push(manager)
-  const id=await manager.accept(grant()),token=store.register(device(),id)
-  await expect(manager.ensure(id,true)).rejects.toMatchObject({code:'REAUTH_REQUIRED'})
-  expect(()=>manager.requireCached(id)).toThrow('REAUTH_REQUIRED')
-  expect(()=>store.authenticate(token.accessToken)).toThrow('AUTH_INVALID')
+  const relogin=await manager.login(user.email,'password');expect(relogin).not.toBe(id)
+  expect(store.list(relogin)).toHaveLength(1)
+  expect(()=>manager.requireCached(relogin)).not.toThrow()
+  expect(store.authenticate(token.accessToken).ownerId).toBe(relogin)
  })
  it('logs upstream failure detail for diagnosis without exposing it to clients',async()=>{
   const log={warn:vi.fn()} satisfies UpstreamLogger
-  const {auth}=provider(url=>url.endsWith('/config')?[200,config]:url.endsWith('/me')?[400,{error:'计费服务拒绝请求，请检查应用币种和业务配置'}]:[200,{access_token:'access',refresh_token:'refresh',expires_in:3600}],log)
-  await expect(auth.oauthExchange('code','verifier')).rejects.toMatchObject({code:'AUTH_SERVICE_UNAVAILABLE'})
+  const {auth}=provider(url=>url.endsWith('/config')?[200,config]:[403,{error:'计费账户未启用'}],log)
+  await expect(auth.oauthExchange('code','verifier')).rejects.toMatchObject({code:'ACCOUNT_DISABLED'})
   const event=log.warn.mock.calls.map(c=>c[0])
-  expect(event).toContain('identity_portal_me_rejected')
-  const meta=log.warn.mock.calls.find(c=>c[0]==='identity_portal_me_rejected')![1] as Record<string,unknown>
-  expect(meta.httpStatus).toBe(400);expect(meta.upstreamError).toContain('计费服务拒绝请求')
+  expect(event).toContain('identity_upstream_rejected')
+  const meta=log.warn.mock.calls.find(c=>c[0]==='identity_upstream_rejected')![1] as Record<string,unknown>
+  expect(meta.httpStatus).toBe(403);expect(meta.upstreamError).toContain('计费账户未启用')
   expect(JSON.stringify(log.warn.mock.calls)).not.toContain('upstream-private-token')
- })
-
- it('persists a rotated upstream refresh token before a retryable profile lookup failure',async()=>{
-  const {store}=fixture();let failMe=false, refreshCalls=0
-  const {auth}=provider(url=>{
-   if(url.endsWith('/config'))return [200,config]
-   if(url.endsWith('/auth/login'))return [404,{error:'该邮箱不是本地账户'}]
-   if(url.includes('grant_type=password'))return [200,{access_token:'original-access',refresh_token:'original-refresh',expires_in:30}]
-   if(url.includes('grant_type=refresh_token')){refreshCalls++;return [200,{access_token:'rotated-access',refresh_token:'rotated-refresh',expires_in:3600}]}
-   return failMe?[503,{}]:[200,user]
-  })
-  const manager=new IdentitySessions(store,auth,'a'.repeat(64));sessions.push(manager)
-  const id=await manager.login(user.email,'password');failMe=true
-  await expect(manager.ensure(id,true)).rejects.toMatchObject({code:'AUTH_SERVICE_UNAVAILABLE'})
-  failMe=false;await manager.ensure(id,true)
-  expect(refreshCalls).toBe(1);expect(()=>manager.requireCached(id)).not.toThrow()
  })
  it('deduplicates verification and ignores stale failure after a new successful login',async()=>{
   const {store}=fixture();let reject!:(e:Error)=>void
@@ -194,8 +172,8 @@ describe('encrypted credential lifecycle and tenant storage',()=>{
  })
 })
 
-it('exchanges browser Google/OTP/password credentials through the pinned Supabase then portal identity',async()=>{
- const {auth,calls}=provider(url=>url.endsWith('/config')?[200,config]:url.endsWith('/me')?[200,user]:url.endsWith('/otp')?[200,{}]:[200,{access_token:'supabase-access',refresh_token:'supabase-refresh',expires_in:3600}])
+it('exchanges browser Google/OTP/password credentials through the pinned Supabase identity',async()=>{
+ const {auth,calls}=provider(url=>url.endsWith('/config')?[200,config]:url.endsWith('/otp')?[200,{}]:[200,{access_token:'supabase-access',refresh_token:'supabase-refresh',expires_in:3600,user:{id:subject,email:user.email}}])
  const redirect='https://remote.example/api/v1/auth/supabase/callback?remote_state=nonce'
  const url=new URL(await auth.oauthUrl(redirect,'challenge'))
  expect(url.origin).toBe(supabase);expect(url.searchParams.get('provider')).toBe('google');expect(url.searchParams.get('redirect_to')).toBe(redirect);expect(url.searchParams.get('code_challenge_method')).toBe('s256')
@@ -205,12 +183,8 @@ it('exchanges browser Google/OTP/password credentials through the pinned Supabas
  expect(JSON.parse(calls.find(c=>c.url.endsWith('/otp'))!.init.body as string)).toEqual({email:user.email,create_user:false})
  expect((await auth.verifyOtp(user.email,'123456')).subject).toBe(subject)
  expect((await auth.passwordLogin(user.email,'test-password')).subject).toBe(subject)
- expect(calls.filter(c=>c.url.endsWith('/me'))).toHaveLength(3)
+ expect(calls.some(c=>c.url.includes('/portal/me'))).toBe(false)
  expect(calls.some(c=>c.url.endsWith('/auth/login'))).toBe(false)
-})
-it('does not accept a successful Supabase login if the portal rejects the account',async()=>{
- const {auth}=provider(url=>url.endsWith('/config')?[200,config]:url.endsWith('/me')?[403,{error:'计费账户未启用'}]:[200,{access_token:'access',refresh_token:'refresh',expires_in:3600}])
- await expect(auth.verifyOtp(user.email,'123456')).rejects.toMatchObject({code:'ACCOUNT_DISABLED'})
 })
 
 it('reports expired email codes as invalid login credentials, not account disablement',async()=>{
