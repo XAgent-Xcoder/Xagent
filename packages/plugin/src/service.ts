@@ -287,32 +287,54 @@ export class HostPluginRuntime {
     if (this.serverApi === undefined || this.closed || this.liveActivityFlushInFlight) return
     this.liveActivityFlushInFlight = true
     try {
+      // The map is snapshotted once per pass. A higher revision for the same runRef may overwrite
+      // a pending item while its push is still in flight (reportLiveActivity does map.set then
+      // re-triggers a flush that returns early because this pass is already in flight). The delete
+      // runs AFTER the await, so the guard must be re-evaluated at deletion time, not before: the
+      // map may no longer hold the report we just sent. Only delete when the map still holds the
+      // very report we sent (reference equality; the map stores the object passed in). Otherwise a
+      // newer report has arrived and is left for the pass's finally re-flush (see below).
       const reports = [...this.liveActivityPending.values()]
       for (const report of reports) {
+        const stillCurrent = () => this.liveActivityPending.get(report.runRef) === report
         try {
           const { stored } = await this.serverApi.reportLiveActivity(report)
           // stored=true: the Server stored exactly this revision. stored=false: the Server already
           // has a newer one. Either way this pending item is reconciled — clear it and disarm retry.
-          this.liveActivityPending.delete(report.runRef)
-          if (this.liveActivityPending.size === 0) { this.liveActivityRetryCount = 0; this.clearLiveActivityRetryTimer() }
+          if (stillCurrent()) {
+            this.liveActivityPending.delete(report.runRef)
+            if (this.liveActivityPending.size === 0) { this.liveActivityRetryCount = 0; this.clearLiveActivityRetryTimer() }
+          }
         } catch (error) {
           // A permanent rejection (the runRef is owned by another Host, an auth failure, or a bad
           // credential) will not resolve on retry — drop the pending item so it does not loop, and
-          // log the Server's reason so an operator can locate the bad key, revoked device, or
+          // log the Server's reason so an operator can locate a bad key, revoked device, or
           // cross-account runRef. A transient failure (Server offline, transport error, 5xx) keeps
-          // the report pending and schedules a backoff retry. Reports are independent per runRef,
-          // so keep sending the rest of the pass either way.
+          // the report pending and schedules a backoff retry. If a newer report overwrote this one
+          // during the flush (stillCurrent false), nothing here deletes or retries it: the pass's
+          // finally re-flush delivers the newer report. Reports are independent per runRef, so keep
+          // sending the rest of the pass either way.
           const code = error instanceof ServerApiError ? error.code : undefined
-          if (code === 'RUN_NOT_OWNED_BY_HOST' || code === 'AUTH_INVALID' || code === 'TOKEN_EXPIRED' || code === 'DEVICE_REVOKED' || code === 'IDENTITY_INVALID') {
+          if (stillCurrent() && code !== undefined && ['RUN_NOT_OWNED_BY_HOST', 'AUTH_INVALID', 'TOKEN_EXPIRED', 'DEVICE_REVOKED', 'IDENTITY_INVALID'].includes(code)) {
             this.liveActivityPending.delete(report.runRef)
             this.logger.warn('live-activity report permanently rejected, pending dropped', { code, runRef: shortId(report.runRef) })
             if (this.liveActivityPending.size === 0) { this.liveActivityRetryCount = 0; this.clearLiveActivityRetryTimer() }
-          } else {
+          } else if (stillCurrent()) {
             this.scheduleLiveActivityRetry()
           }
         }
       }
-    } finally { this.liveActivityFlushInFlight = false }
+    } finally {
+      this.liveActivityFlushInFlight = false
+      // A newer report for a runRef may have overwritten a pending item during this pass (the
+      // stillHeld-false branch that skips the delete). That newer report has no retry timer (its
+      // own flush-trigger returned early because this pass was already in flight), so nothing
+      // would deliver it. Re-flush now — but only when no transient failure already armed a backoff
+      // timer, so a failed report is not sent twice.
+      if (this.liveActivityRetryTimer === undefined && !this.closed && this.liveActivityPending.size > 0) {
+        void this.flushPendingLiveActivity()
+      }
+    }
   }
   private scheduleLiveActivityRetry(): void {
     if (this.liveActivityRetryTimer !== undefined || this.closed) return
