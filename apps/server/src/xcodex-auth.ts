@@ -3,7 +3,10 @@ import { z } from 'zod'
 import { ApiError, hash, type Store } from './store.js'
 
 const grantSchema = z.object({
-  issuer: z.string(), subject: z.string().uuid(), email: z.string().email(),
+  issuer: z.string(), subject: z.string().min(1).max(320), email: z.string().email(),
+  // Where the subject came from: 'portal-me' = portal /me id (legacy grants), 'supabase' =
+  // the Supabase account id returned by GoTrue, 'email' = the portal-validated email itself.
+  subjectSource: z.enum(['portal-me', 'supabase', 'email']).optional(),
   provider: z.enum(['local', 'supabase']), token: z.string().min(1).max(16384),
   refreshToken: z.string().min(1).max(16384).optional(), expiresAt: z.number().finite(),
 })
@@ -99,6 +102,11 @@ export class XcodexProvider implements IdentityProvider {
     if (!parsed.success) throw unavailable()
     return parsed.data
   }
+  /** GoTrue token responses carry the authenticated account directly; prefer it over the bundled /me lookup. */
+  private userFrom(data: Record<string, unknown>) {
+    const parsed = z.object({ user: z.object({ id: z.string().uuid(), email: z.string().email() }) }).safeParse(data)
+    return parsed.success ? parsed.data.user : undefined
+  }
   private tokens(data: Record<string, unknown>) {
     const p = z.object({ access_token: z.string().min(1).max(16384), refresh_token: z.string().min(1).max(16384), expires_in: z.number().int().positive().max(86400) }).safeParse(data)
     if (!p.success) throw unavailable()
@@ -112,8 +120,11 @@ export class XcodexProvider implements IdentityProvider {
     return r.data
   }
   private async grantFromTokens(data: Record<string, unknown>): Promise<IdentityGrant> {
-    const tokens = this.tokens(data), user = await this.me(tokens.token)
-    return { issuer: this.issuer, subject: user.id, email: user.email, provider: 'supabase', ...tokens }
+    const tokens = this.tokens(data), user = this.userFrom(data)
+    if (user) return { issuer: this.issuer, subject: user.id, email: user.email, provider: 'supabase', subjectSource: 'supabase', ...tokens }
+    // Older GoTrue deployments omit the user object; fall back to the portal identity.
+    const me = await this.me(tokens.token)
+    return { issuer: this.issuer, subject: me.id, email: me.email, provider: 'supabase', subjectSource: 'portal-me', ...tokens }
   }
   async passwordLogin(email: string, password: string): Promise<IdentityGrant> {
     return this.grantFromTokens(await this.supabaseRequest('token?grant_type=password', { email, password }))
@@ -141,10 +152,10 @@ export class XcodexProvider implements IdentityProvider {
     if (cfg.local_auth) {
       const r = await this.call(this.issuer + '/api/portal/auth/login', { email, password })
       if (r.status === 200) {
-        const token = r.data.token
-        if (typeof token !== 'string' || !/^local_[a-f0-9]{64}$/.test(token)) throw unavailable()
-        const user = await this.me(token)
-        return { issuer: this.issuer, subject: user.id, email: user.email, provider: 'local', token, expiresAt: Date.now() + 7 * 86400_000 }
+        const token = r.data.token, confirmed = z.string().email().safeParse(r.data.email)
+        if (typeof token !== 'string' || !/^local_[a-f0-9]{64}$/.test(token) || !confirmed.success) throw unavailable()
+        // The portal just validated the credential; the confirmed email is the stable identity.
+        return { issuer: this.issuer, subject: confirmed.data.toLowerCase(), email: confirmed.data, provider: 'local', subjectSource: 'email', token, expiresAt: Date.now() + 7 * 86400_000 }
       }
       // A route 404 or a different business error must never trigger another login provider.
       if (!(r.status === 404 && r.data.error === '该邮箱不是本地账户')) this.failure(r.status, r.data)
@@ -158,13 +169,13 @@ export class XcodexProvider implements IdentityProvider {
       if (notLocal && r.status === 400 && String(r.data.error ?? r.data.error_code) === 'invalid_credentials') throw new ApiError('AUTH_NOT_REGISTERED', 404)
       this.failure(r.status, r.data)
     }
-    const tokens = this.tokens(r.data), user = await this.me(tokens.token)
-    return { issuer: this.issuer, subject: user.id, email: user.email, provider: 'supabase', ...tokens }
+    return this.grantFromTokens(r.data)
   }
   async verify(value: IdentityGrant, checkpoint?: (grant: IdentityGrant) => void): Promise<IdentityGrant> {
     let grant = grantSchema.parse(value)
     if (grant.issuer !== this.issuer) throw new ApiError('ACCOUNT_IDENTITY_CONFLICT', 409)
     if (grant.provider === 'local' && grant.expiresAt <= Date.now()) throw new ApiError('REAUTH_REQUIRED', 401)
+    let refreshedUser: { id: string; email: string } | undefined
     if (grant.provider === 'supabase' && grant.expiresAt <= Date.now() + 60000) {
       if (!grant.refreshToken) throw new ApiError('REAUTH_REQUIRED', 401)
       const cfg = await this.settings()
@@ -172,13 +183,27 @@ export class XcodexProvider implements IdentityProvider {
       const r = await this.call(this.supabase + '/auth/v1/token?grant_type=refresh_token', { refresh_token: grant.refreshToken }, { apikey: cfg.supabase.publishable_key })
       if (r.status !== 200) this.failure(r.status, r.data, true)
       grant = { ...grant, ...this.tokens(r.data) }
-      // Preserve a rotated refresh credential even if the subsequent portal lookup is unavailable.
+      refreshedUser = this.userFrom(r.data)
+      // Preserve a rotated refresh credential even if the subsequent identity confirmation is unavailable.
       // This checkpoint does not authorize the account or renew its validation lease.
       checkpoint?.(grant)
     }
-    const user = await this.me(grant.token)
-    if (user.id !== grant.subject) throw new ApiError('ACCOUNT_IDENTITY_CONFLICT', 409)
-    return { ...grant, email: user.email }
+    // Identity confirmation by subject source. A refresh token only refreshes its own account,
+    // so for 'supabase' subjects a successful refresh already proves the credential binding.
+    const source = grant.subjectSource ?? 'portal-me'
+    if (source === 'supabase') {
+      if (refreshedUser) {
+        if (refreshedUser.id !== grant.subject) throw new ApiError('ACCOUNT_IDENTITY_CONFLICT', 409)
+        grant = { ...grant, email: refreshedUser.email }
+      }
+    } else if (source === 'email') {
+      // The local credential exchange confirmed the email; the 7-day lease bounds exposure.
+    } else {
+      const user = await this.me(grant.token)
+      if (user.id !== grant.subject) throw new ApiError('ACCOUNT_IDENTITY_CONFLICT', 409)
+      grant = { ...grant, email: user.email }
+    }
+    return grant
   }
 }
 
@@ -227,8 +252,20 @@ export class IdentitySessions {
     const grant = grantSchema.parse(value), id = externalUserId(grant)
     if (this.closed) throw unavailable()
     this.store.setUser(id, grant.email, this.seal(id, grant))
+    this.adoptSameEmail(grant, id)
     this.cache.set(id, { until: Math.min(Date.now() + 60000, grant.expiresAt) })
     return id
+  }
+  /** A re-login can derive a different subject than a pre-existing grant (subject-source change);
+   * the same person's devices follow the newest identity instead of stranding on a stale one. */
+  private adoptSameEmail(grant: IdentityGrant, id: string) {
+    const email = grant.email.toLowerCase()
+    for (const [uid, u] of this.store.users()) {
+      if (uid === id || u.provider !== 'xcodex') continue
+      let old: IdentityGrant
+      try { old = this.open(uid) } catch { continue }
+      if (old.email.toLowerCase() === email) this.store.migrateUser(uid, id)
+    }
   }
   requireCached(id: string) {
     this.lastUsed.set(id, Date.now())

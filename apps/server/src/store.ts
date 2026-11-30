@@ -92,6 +92,13 @@ export class Store {
     this.onUserInvalidate(id)
     for (const d of Object.values(this.state.devices)) if (d.ownerId === id) this.invalidate(d.descriptor.deviceId)
   }
+  /** Reassign a stale identity's devices to the re-derived identity of the same person. */
+  migrateUser(from: string, to: string) {
+    if (!Object.hasOwn(this.state.users, from) || !Object.hasOwn(this.state.users, to)) return
+    for (const d of Object.values(this.state.devices)) if (d.ownerId === from) d.ownerId = to
+    delete this.state.users[from]
+    this.save()
+  }
   checkDevice(id: string) { const device = this.get(id); this.checkUser(device.ownerId); return device }
   owned(id: string, ownerId: string) {
     const d = Object.hasOwn(this.state.devices, id) ? this.state.devices[id] : undefined
