@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from
 import { copyFileSync, constants, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { accountDeviceDescriptorSchema, liveActivityStateReportSchema, liveActivityStateSchema, type AccountDeviceDescriptor } from '@dsh-remote/protocol'
+import { liveActivityAps, liveActivityEndAps, TERMINAL_STATES, type ApnsResult } from './apns.js'
 import { z } from 'zod'
 
 export class ApiError extends Error {
@@ -17,7 +18,7 @@ const tokenSchema = z.object({
 const savedDeviceSchema = z.object({ ownerId: z.string(), descriptor: accountDeviceDescriptorSchema, revoked: z.boolean(), lastSeenAt: z.number() })
 const liveActivityRecordSchema = z.object({ hostDeviceId: z.string(), revision: z.number().int().positive().safe(), state: liveActivityStateSchema, occurredAt: z.number().int().positive().safe() })
 const liveActivityPermissionSchema = z.object({ hostDeviceId: z.string(), devices: z.array(z.string().min(1)) })
-const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), iosDeviceId: z.string(), activityId: z.string(), pushToken: z.string(), environment: z.string(), revision: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pendingToken: z.string().optional() })
+const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), iosDeviceId: z.string(), activityId: z.string(), pushToken: z.string(), environment: z.string(), revision: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pendingToken: z.string().optional(), nextRetryAt: z.number().int().nonnegative().safe().optional(), retryCount: z.number().int().nonnegative().safe().optional(), terminalEndRevision: z.number().int().nonnegative().safe().optional(), endDueAt: z.number().int().nonnegative().safe().optional(), terminalState: liveActivityRecordSchema.optional(), pushInFlight: z.boolean().optional() })
 const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex']), grant: z.string().optional() })
 const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}), liveActivityBindings: z.record(z.string(), liveActivityBindingSchema).default({}) })
 type SavedDevice = z.infer<typeof savedDeviceSchema>
@@ -40,15 +41,25 @@ export class Store {
   onUserInvalidate: (id: string) => void = () => {}
   onInvalidate: (id: string) => void = () => {}
   /** APNs push sender injected by the delivery path; absent when no sender is wired (local-only).
-   *  Returns true when APNs accepted the push (so the delivered revision may advance) and false
-   *  on a retryable failure (pending revision stays for a later retry). */
-  private liveActivityPushSender?: (binding: LiveActivityBinding, state: LiveActivityRecord) => boolean | Promise<boolean>
+   *  Returns a classified outcome: accepted (advance the delivered revision), unregistered
+   *  (revoke this binding), retryable (back off and retry), permanent (stop retrying). */
+  private liveActivityPushSender?: (binding: LiveActivityBinding, state: LiveActivityRecord, aps?: Record<string, unknown>) => Promise<ApnsResult> | ApnsResult
   readonly legacyUserId: string
   checkUser: (id: string) => void = () => {}
-  setLiveActivityPushSender(sender: ((binding: LiveActivityBinding, state: LiveActivityRecord) => boolean | Promise<boolean>) | undefined): void {
+  /** The retry loop is driven by a clock the test can advance; a production clock is Date.now. */
+  private liveActivityNowMs: () => number
+  /** The per-binding APNs backoff schedule (exponential, capped) and the terminal end window. */
+  private readonly liveActivityBackoffMs: (attempt: number) => number
+  private readonly liveActivityEndDelayMs: number
+  setLiveActivityPushSender(sender: ((binding: LiveActivityBinding, state: LiveActivityRecord, aps?: Record<string, unknown>) => Promise<ApnsResult> | ApnsResult) | undefined): void {
     this.liveActivityPushSender = sender
   }
+  /** Test-only clock seam for the retry loop; production uses Date.now. */
+  setLiveActivityClock(nowMs: () => number): void { this.liveActivityNowMs = nowMs }
   constructor(private readonly file: string, readonly account: string, password: string) {
+    this.liveActivityNowMs = () => Date.now()
+    this.liveActivityBackoffMs = attempt => Math.min(60_000, Math.max(1_000, 1_000 * 2 ** Math.max(0, attempt - 1)))
+    this.liveActivityEndDelayMs = 3_600_000
     this.legacyUserId = 'legacy:' + hash(account)
     let raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined
     if (raw?.version === 1) {
@@ -216,6 +227,10 @@ export class Store {
     }
     try { this.save() } catch (error) { this.state.liveActivity = before; throw error }
     this.deliverLiveActivityUpdate(hostDeviceId, parsed.runRef)
+    // A terminal report captures the terminal state on every pending binding so the delayed end
+    // push (protocol section 4: display the terminal state, then send an `end` from a recoverable
+    // deferred task) carries it even if the run is replaced before the end is due.
+    this.endLiveActivity(hostDeviceId, parsed.runRef)
     return { stored: true }
   }
   /** Host -> Server subscription permission (protocol section 3.1). Idempotent per (runRef,
@@ -363,63 +378,166 @@ export class Store {
   /** Fan out the current state of a runRef to every valid binding for that (hostDeviceId, runRef).
    *  Only bindings that have NOT yet delivered the live revision are pushed. Each gets a PENDING
    *  revision recorded first (the version still to be delivered); the delivered revision advances
-   *  only when the sender reports APNs accepted (see confirmLiveActivityDelivery), so a retryable
-   *  failure leaves the pending state intact for a later retry. A binding already pending the live
-   *  revision is not re-pushed by a concurrent report of the same revision. Returns the number of
-   *  pushes queued. */
-  deliverLiveActivityUpdate(hostDeviceId: string, runRef: string, pushTokenSender?: (binding: LiveActivityBinding, state: LiveActivityRecord) => boolean | Promise<boolean>): number {
-    const sender = pushTokenSender ?? this.liveActivityPushSender
+   *  only when the sender reports an APNs acceptance (see confirmLiveActivityDelivery). A retryable
+   *  failure leaves the pending state intact for the retry loop to pick up; an unregistered token
+   *  revokes only that binding. A binding already pending the live revision is not re-pushed by a
+   *  concurrent report of the same revision. Returns the number of pushes queued. */
+  deliverLiveActivityUpdate(hostDeviceId: string, runRef: string): number {
+    const sender = this.liveActivityPushSender
     if (!sender) return 0
     const state = this.state.liveActivity[runRef]
     if (!state) return 0
     const toSend = this.liveActivityBindingsFor(hostDeviceId, runRef)
-      .filter(binding => binding.revision < state.revision && binding.pendingRevision !== state.revision)
+      .filter(binding => binding.revision < state.revision && binding.pendingRevision !== state.revision && binding.pushInFlight !== true)
     if (toSend.length === 0) return 0
     const before = this.state.liveActivityBindings
-    for (const binding of toSend) { binding.pendingRevision = state.revision; binding.pendingToken = binding.pushToken }
+    for (const binding of toSend) { binding.pendingRevision = state.revision; binding.pendingToken = binding.pushToken; binding.pushInFlight = true; binding.nextRetryAt = undefined; binding.retryCount = 0 }
     try { this.save() } catch { this.state.liveActivityBindings = before; return 0 }
-    for (const binding of toSend) {
-      const token = binding.pushToken
-      void Promise.resolve(sender(binding, state))
-        .then(accepted => this.confirmLiveActivityDelivery(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, token, accepted === true))
-        .catch(() => this.confirmLiveActivityDelivery(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, token, false))
-    }
+    for (const binding of toSend) this.pushLiveActivity(hostDeviceId, runRef, binding, state, liveActivityAps(state))
     return toSend.length
   }
-  /** Redeliver a runRef's bindings that are pending a revision they have not yet delivered
-   *  (i.e. a previous push failed and was left pending). This is the explicit retry; a fresh
-   *  report re-delivers a higher revision instead. */
-  redeliverPendingLiveActivity(hostDeviceId: string, runRef: string, pushTokenSender?: (binding: LiveActivityBinding, state: LiveActivityRecord) => boolean | Promise<boolean>): number {
-    const sender = pushTokenSender ?? this.liveActivityPushSender
+  /** Record a captured terminal state on every pending binding for the runRef so the delayed end
+   *  push can carry it even if the run is replaced before the end is due. No-op when there is no
+   *  sender (local-only) or no bindings yet. */
+  endLiveActivity(hostDeviceId: string, runRef: string): void {
+    const sender = this.liveActivityPushSender
+    if (!sender) return
+    const state = this.state.liveActivity[runRef]
+    if (!state) return
+    const terminal = TERMINAL_STATES.has(state.state)
+    if (!terminal) return
+    const before = this.state.liveActivityBindings
+    for (const binding of this.liveActivityBindingsFor(hostDeviceId, runRef)) {
+      binding.terminalState = state
+      binding.terminalEndRevision = state.revision
+      binding.endDueAt = this.liveActivityNowMs() + this.liveActivityEndDelayMs
+    }
+    try { this.save() } catch { this.state.liveActivityBindings = before }
+  }
+  /** One pass of the retry loop: every binding that is pending a revision it has not yet delivered
+   *  and whose backoff has elapsed gets another push. A fresh report re-delivers a higher revision
+   *  instead; this only re-drives a revision that is still current. Returns the number of retries. */
+  redeliverPendingLiveActivity(hostDeviceId: string, runRef: string): number {
+    const sender = this.liveActivityPushSender
     if (!sender) return 0
     const state = this.state.liveActivity[runRef]
     if (!state) return 0
+    const now = this.liveActivityNowMs()
     const toRetry = this.liveActivityBindingsFor(hostDeviceId, runRef)
-      .filter(binding => binding.pendingRevision === state.revision && binding.revision < binding.pendingRevision)
+      .filter(binding => binding.pendingRevision === state.revision && binding.revision < binding.pendingRevision && binding.pushInFlight !== true && (binding.nextRetryAt === undefined || binding.nextRetryAt <= now))
     if (toRetry.length === 0) return 0
-    for (const binding of toRetry) {
-      const token = binding.pushToken
-      void Promise.resolve(sender(binding, state))
-        .then(accepted => this.confirmLiveActivityDelivery(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, token, accepted === true))
-        .catch(() => this.confirmLiveActivityDelivery(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, token, false))
-    }
+    for (const binding of toRetry) this.pushLiveActivity(hostDeviceId, runRef, binding, state, liveActivityAps(state))
     return toRetry.length
   }
-  /** Record the APNs verdict for a queued push. Advances the binding's delivered revision only
-   *  when APNs accepted AND the response's pushToken still matches the binding's pending token —
-   *  a late response for a token that has since been rotated is a no-op and cannot move the new
-   *  binding's progress. A retryable failure (accepted=false) keeps the pending revision so a later
-   *  retry can proceed. */
-  confirmLiveActivityDelivery(hostDeviceId: string, runRef: string, iosDeviceId: string, activityId: string, pushToken: string, accepted: boolean): void {
+  /** Every pending binding with a due retry or end across all runRefs. Driven by the store's
+   *  own clock so a test can advance it and re-tick without touching the real timer. */
+  tickLiveActivityDelivery(): number {
+    let count = 0
+    for (const [runRef, state] of Object.entries(this.state.liveActivity)) {
+      count += this.redeliverPendingLiveActivity(state.hostDeviceId, runRef)
+      count += this.deliverPendingLiveActivityEnd(state.hostDeviceId, runRef)
+    }
+    return count
+  }
+  /** Emit the delayed terminal `end` push for a runRef whose display update was accepted and whose
+   *  end window has elapsed. Re-reads the binding's current token and delivered revision, so a
+   *  rotated binding (new token) is the one that receives the end, and the end is never pushed if
+   *  the delivered revision has since moved past the terminal revision. */
+  deliverPendingLiveActivityEnd(hostDeviceId: string, runRef: string): number {
+    const sender = this.liveActivityPushSender
+    if (!sender) return 0
+    const now = this.liveActivityNowMs()
+    const state = this.state.liveActivity[runRef]
+    const toEnd = this.liveActivityBindingsFor(hostDeviceId, runRef)
+      .filter(binding => {
+        const terminal = binding.terminalState
+        if (terminal === undefined || binding.endDueAt === undefined || binding.endDueAt > now) return false
+        // The display of the terminal revision must already be accepted (delivered revision >=
+        // terminal revision) and the terminal revision must still be the current one — a newer
+        // report means the run changed and this end is stale.
+        return binding.revision >= terminal.revision && binding.pushInFlight !== true && (state === undefined || state.revision === terminal.revision)
+      })
+    if (toEnd.length === 0) return 0
+    for (const binding of toEnd) {
+      const terminal = binding.terminalState!
+      // The end carries the captured terminal state and a stale-date; a run replaced before the
+      // end is due still gets an end for the original terminal revision.
+      const aps = liveActivityEndAps({ ...terminal, hostDeviceId: binding.hostDeviceId })
+      binding.pushInFlight = true
+      binding.terminalEndRevision = terminal.revision
+      void Promise.resolve(sender(binding, terminal, aps))
+        .then(result => this.confirmLiveActivityEnd(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, binding.pushToken, result))
+        .catch(() => this.confirmLiveActivityEnd(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, binding.pushToken, { outcome: 'retryable' }))
+    }
+    return toEnd.length
+  }
+  /** Push one binding and record the classified outcome. The binding is marked in-flight first and
+   *  the in-flight flag is cleared on completion so a concurrent report or tick cannot double-push
+   *  the same pending revision. */
+  private pushLiveActivity(hostDeviceId: string, runRef: string, binding: LiveActivityBinding, state: LiveActivityRecord, aps: Record<string, unknown>): void {
+    const sender = this.liveActivityPushSender!
+    void Promise.resolve(sender(binding, state, aps))
+      .then(result => this.confirmLiveActivityDelivery(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, binding.pushToken, result))
+      .catch(() => this.confirmLiveActivityDelivery(hostDeviceId, runRef, binding.iosDeviceId, binding.activityId, binding.pushToken, { outcome: 'retryable' }))
+  }
+  /** Record the APNs verdict for a queued display push. Advances the binding's delivered revision
+   *  only when APNs accepted AND the response's pushToken still matches the binding's pending token
+   *  — a late response for a token that has since been rotated is a no-op and cannot move the new
+   *  binding's progress. A retryable failure keeps the pending revision and backs off; an
+   *  unregistered token revokes only that binding (the rotated binding survives); a permanent
+   *  credential/config error drops the pending state and logs the APNs reason so an operator can
+   *  locate a bad key or topic without retrying forever. */
+  confirmLiveActivityDelivery(hostDeviceId: string, runRef: string, iosDeviceId: string, activityId: string, pushToken: string, result: ApnsResult): void {
     const key = `${hostDeviceId}|${runRef}|${iosDeviceId}|${activityId}`
     const binding = this.state.liveActivityBindings[key]
     if (!binding || binding.pendingToken !== pushToken || binding.pendingRevision === undefined) return
-    if (accepted) {
+    binding.pushInFlight = false
+    if (result.outcome === 'accepted') {
       if (binding.revision < binding.pendingRevision) binding.revision = binding.pendingRevision
       delete binding.pendingRevision
       delete binding.pendingToken
+      delete binding.nextRetryAt
+      delete binding.retryCount
+      // A terminal display being accepted leaves its captured terminalState/endDueAt in place; the
+      // retry loop's deliverPendingLiveActivityEnd sends the `end` once its window elapses. A
+      // non-terminal display never sets terminalState (only endLiveActivity does), so no clearing
+      // is needed here.
+    } else if (result.outcome === 'unregistered') {
+      // Only this binding's dead token is removed; a rotated binding for the same phone is kept.
+      this.revokeLiveActivityToken(hostDeviceId, { runRef, iosDeviceId, pushToken })
+      return
+    } else if (result.outcome === 'retryable') {
+      binding.retryCount = (binding.retryCount ?? 0) + 1
+      binding.nextRetryAt = this.liveActivityNowMs() + this.liveActivityBackoffMs(binding.retryCount)
+      // pendingRevision/pendingToken stay in place for the retry loop.
+    } else { // permanent: credential/config — stop retrying and log the reason.
+      delete binding.pendingRevision
+      delete binding.pendingToken
+      delete binding.nextRetryAt
+      delete binding.retryCount
     }
-    // On a retryable failure the pending fields are left in place for a later retry.
     try { this.save() } catch { /* pending stays; a later retry re-delivers */ }
+  }
+  /** Record the APNs verdict for a delayed terminal end push. An acceptance clears the end state;
+   *  a retryable failure reschedules the end after a backoff; an unregistered token revokes the
+   *  binding. The end never re-pushes once the binding's delivered revision has moved past the
+   *  terminal revision the end targets. */
+  confirmLiveActivityEnd(hostDeviceId: string, runRef: string, iosDeviceId: string, activityId: string, pushToken: string, result: ApnsResult): void {
+    const key = `${hostDeviceId}|${runRef}|${iosDeviceId}|${activityId}`
+    const binding = this.state.liveActivityBindings[key]
+    if (!binding || binding.pushToken !== pushToken || binding.terminalEndRevision === undefined) return
+    binding.pushInFlight = false
+    if (result.outcome === 'accepted') {
+      delete binding.terminalEndRevision
+      delete binding.endDueAt
+      delete binding.terminalState
+    } else if (result.outcome === 'unregistered') {
+      this.revokeLiveActivityToken(hostDeviceId, { runRef, iosDeviceId, pushToken })
+      return
+    } else {
+      binding.endDueAt = this.liveActivityNowMs() + this.liveActivityBackoffMs((binding.retryCount ?? 0) + 1)
+      binding.retryCount = (binding.retryCount ?? 0) + 1
+    }
+    try { this.save() } catch { /* end stays pending; a later tick re-delivers */ }
   }
 }

@@ -60,10 +60,10 @@ async function device(token: string, role: 'client' | 'host') {
 }
 const report = (runRef: string, revision: number, state: string) => ({ runRef, revision, state, occurredAt: 1700000000123 })
 
-type Push = { binding: LiveActivityBinding; state: LiveActivityRecord }
+type Push = { binding: LiveActivityBinding; state: LiveActivityRecord; aps: Record<string, unknown> }
 
 /** A sender that records pushes and reports an APNs acceptance, advancing the delivered revision. */
-const acceptingSender = (pushes: Push[]) => (binding: LiveActivityBinding, state: LiveActivityRecord) => { pushes.push({ binding, state }); return true }
+const acceptingSender = (pushes: Push[]) => (binding: LiveActivityBinding, state: LiveActivityRecord, aps: Record<string, unknown> = {}) => { pushes.push({ binding, state, aps }); return { outcome: 'accepted' as const } }
 
 describe('live activity delivery (protocol sections 3.3, 3.4)', () => {
   it('delivers the current state to a phone that registers after the Host has already reported', async () => {
@@ -138,18 +138,21 @@ describe('live activity delivery (protocol sections 3.3, 3.4)', () => {
     expect(remaining.map(b => b.pushToken)).toContain('token-NEW')
     expect(remaining.some(b => b.pushToken === 'token-OLD')).toBe(false)
   })
-  it('advances the delivered revision only after a failed push is retried and accepted', async () => {
+  it('auto-retries a failed waiting_approval push once the backoff elapses, with no new Host event', async () => {
     const accountToken = (await login()).token
     const host = await device(accountToken, 'host')
     const ios = await device(accountToken, 'client')
     const runRef = randomUUID()
     const flush = () => new Promise(resolve => setImmediate(resolve))
     const pushed: Push[] = []
-    // Verdict sequence: accept (register catch-up of rev 1), reject (first push of rev 2),
-    // accept (retry of rev 2). A retryable failure must hold the pending revision; only the
-    // accepted retry advances the delivered revision.
+    // A controllable clock drives the retry loop's backoff without touching the real timer.
+    let clockMs = 1_700_000_000_000
+    app.store.setLiveActivityClock(() => clockMs)
+    // Verdict sequence: accept (register catch-up of rev 1), retryable (first push of rev 2),
+    // accept (the loop's auto-retry of rev 2). A retryable failure must hold the pending revision;
+    // only the accepted retry advances the delivered revision. The Host sends no further event.
     let attempts = 0
-    app.store.setLiveActivityPushSender((binding, state) => { const ok = attempts !== 1; attempts++; pushed.push({ binding, state }); return ok })
+    app.store.setLiveActivityPushSender((binding, state, aps = {}) => { const ok = attempts !== 1; attempts++; pushed.push({ binding, state, aps }); return ok ? { outcome: 'accepted' as const } : { outcome: 'retryable' as const } })
     // The Host reports revision 1 before the phone registers (no binding yet, so no push).
     expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
     expect((await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: ios.deviceId })).data).toEqual({ granted: true })
@@ -161,25 +164,106 @@ describe('live activity delivery (protocol sections 3.3, 3.4)', () => {
     expect(pushed).toHaveLength(1)
     expect(pushed[0].state.state).toBe('running')
     // The first push of revision 2 (waiting_approval) fails; the delivered revision must NOT
-    // advance, and the binding stays pending for a later retry.
+    // advance, the binding stays pending, and the backoff arms a later retry.
     await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'waiting_approval'))
     await flush()
     binding = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
     expect(binding.revision).toBe(1)
     expect(binding.pendingRevision).toBe(2)
+    expect(binding.nextRetryAt).toBeGreaterThan(clockMs)
     expect(pushed).toHaveLength(2)
     expect(pushed[1].state.state).toBe('waiting_approval')
-    // Retry the pending push; APNs accepts this time and only now does the revision advance.
-    app.store.redeliverPendingLiveActivity(host.deviceId, runRef)
+    // Advance the clock past the backoff and run the production retry loop once. No new Host
+    // event has occurred — the tick re-drives the still-pending revision.
+    clockMs = (binding.nextRetryAt ?? 0) + 1
+    app.store.tickLiveActivityDelivery()
     await flush()
     binding = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
     expect(binding.revision).toBe(2)
     expect(binding.pendingRevision).toBeUndefined()
+    expect(binding.nextRetryAt).toBeUndefined()
     expect(pushed).toHaveLength(3)
     // A repeat of the same revision must not re-push — the delivered revision is already current.
     await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'waiting_approval'))
     await flush()
     expect(binding.revision).toBe(2)
+    expect(pushed).toHaveLength(3)
+  })
+  it('keeps a rotated binding and ignores a late 410 for the old token, then keeps delivering updates', async () => {
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const ios = await device(accountToken, 'client')
+    const runRef = randomUUID()
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    const pushed: Push[] = []
+    // The first push (the catch-up with token-OLD) is held by the sender; the phone rotates before
+    // APNs answers. The held 410 must not disturb the rotated binding.
+    let oldPush: { resolve: (result: { outcome: 'unregistered'; reason: string }) => void } | undefined
+    app.store.setLiveActivityPushSender((binding, state, aps = {}) => {
+      pushed.push({ binding, state, aps })
+      if (binding.pushToken === 'token-OLD') return new Promise(resolve => { oldPush = { resolve } })
+      return { outcome: 'accepted' as const }
+    })
+    await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: ios.deviceId })
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+    // Register with token-OLD; the catch-up push is captured and held (a 410 is coming).
+    expect((await api('/ios/liveActivity/register', ios.accessToken, { runRef, activityId: 'act-1', pushToken: 'token-OLD', environment: 'development' })).data).toEqual({ bound: true })
+    expect(pushed).toHaveLength(1)
+    // Rotate: the same activity re-registers with a new token. The binding now carries token-NEW
+    // and is re-caught-up to revision 1.
+    expect((await api('/ios/liveActivity/register', ios.accessToken, { runRef, activityId: 'act-1', pushToken: 'token-NEW', environment: 'development' })).data).toEqual({ bound: true })
+    await flush()
+    expect(app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!.pushToken).toBe('token-NEW')
+    expect(app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!.revision).toBe(1)
+    // The old token's APNs response finally arrives as 410. It targets the (already replaced)
+    // token-OLD binding only; the rotated token-NEW binding must survive untouched.
+    oldPush!.resolve({ outcome: 'unregistered', reason: 'DeviceTokenExpired' })
+    await flush()
+    const remaining = app.store.liveActivityBindingsFor(host.deviceId, runRef)
+    expect(remaining.map(b => b.pushToken)).toContain('token-NEW')
+    expect(remaining.some(b => b.pushToken === 'token-OLD')).toBe(false)
+    // A newer revision still reaches the phone through the rotated binding.
+    await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'waiting_approval'))
+    await flush()
+    expect(pushed.at(-1)?.binding.pushToken).toBe('token-NEW')
+    expect(app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!.revision).toBe(2)
+  })
+  it('displays a terminal state and sends the delayed end once its window elapses', async () => {
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const ios = await device(accountToken, 'client')
+    const runRef = randomUUID()
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    const pushed: Push[] = []
+    let clockMs = 1_700_000_000_000
+    app.store.setLiveActivityClock(() => clockMs)
+    app.store.setLiveActivityPushSender(acceptingSender(pushed))
+    await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: ios.deviceId })
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+    expect((await api('/ios/liveActivity/register', ios.accessToken, { runRef, activityId: 'act-1', pushToken: 'token-1', environment: 'development' })).data).toEqual({ bound: true })
+    await flush()
+    // The Host reports the terminal state. The display update (event=update) is pushed now.
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'done'))).data).toEqual({ stored: true })
+    await flush()
+    expect(pushed.at(-1)?.state.state).toBe('done')
+    expect(pushed.at(-1)?.aps.event).toBe('update')
+    // The delayed end is armed but its window has not elapsed; no end is sent yet.
+    const binding = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
+    expect(binding.endDueAt).toBeGreaterThan(clockMs)
+    app.store.tickLiveActivityDelivery()
+    await flush()
+    expect(pushed).toHaveLength(2)
+    // Advance the clock past the end window; the production loop sends the `end` carrying the
+    // captured terminal state, with no further Host event.
+    clockMs = (binding.endDueAt ?? 0) + 1
+    app.store.tickLiveActivityDelivery()
+    await flush()
+    expect(pushed).toHaveLength(3)
+    expect(pushed.at(-1)?.aps.event).toBe('end')
+    expect(pushed.at(-1)?.state.state).toBe('done')
+    // The end is not re-sent on a later tick.
+    app.store.tickLiveActivityDelivery()
+    await flush()
     expect(pushed).toHaveLength(3)
   })
   it('stops delivery after the device unbinds', async () => {
@@ -205,16 +289,21 @@ describe('live activity delivery (protocol sections 3.3, 3.4)', () => {
 
 describe('live activity APNs encoding', () => {
   it('encodes a content-state with exactly the three keys and no runRef in the push body', async () => {
-    const { liveActivityAps, createApnsSender } = await import('../src/apns.js')
+    const { liveActivityAps, liveActivityEndAps, createApnsSender } = await import('../src/apns.js')
     const { LIVE_ACTIVITY_CONTENT_STATE_KEYS } = await import('@dsh-remote/protocol')
-    // Direct aps encoder: an update has no stale-date; a terminal state gets an end + stale-date.
+    // Direct display encoder: every state change is an `update` (even a terminal one, which is
+    // first DISPLAYED as an update per protocol section 4) and carries no stale-date.
     const runningAps = liveActivityAps({ hostDeviceId: 'h', revision: 1, state: 'running', occurredAt: 1700000000123 })
     expect(runningAps['event']).toBe('update')
     expect('stale-date' in runningAps).toBe(false)
     expect(Object.keys(runningAps['content-state'] as object).sort()).toEqual([...LIVE_ACTIVITY_CONTENT_STATE_KEYS].sort())
-    const doneAps = liveActivityAps({ hostDeviceId: 'h', revision: 4, state: 'done', occurredAt: 1700000060000 })
-    expect(doneAps['event']).toBe('end')
-    expect(doneAps['stale-date']).toBe(1700000060)
+    // The display of a terminal state is also an update — the activity stays on screen.
+    const doneDisplayAps = liveActivityAps({ hostDeviceId: 'h', revision: 4, state: 'done', occurredAt: 1700000060000 })
+    expect(doneDisplayAps['event']).toBe('update')
+    // The delayed end that terminates the activity carries the stale-date Apple requires.
+    const doneEndAps = liveActivityEndAps({ hostDeviceId: 'h', revision: 4, state: 'done', occurredAt: 1700000060000 })
+    expect(doneEndAps['event']).toBe('end')
+    expect(doneEndAps['stale-date']).toBe(1700000060)
     // The sender's on-the-wire body: capture what fetch actually receives and assert the
     // mutable content-state is exactly the three keys — runRef is NOT in the body.
     const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' })
@@ -234,7 +323,7 @@ describe('live activity APNs encoding', () => {
     const sender = createApnsSender(config, fetchImplementation)
     const accepted = await sender({ hostDeviceId: 'h', runRef: 'run-1', iosDeviceId: 'ios-1', activityId: 'act-1', pushToken: 'token-1', environment: 'development', revision: 1 },
       { hostDeviceId: 'h', revision: 2, state: 'waiting_approval', occurredAt: 1700000000456 })
-    expect(accepted).toBe(true)
+    expect(accepted).toEqual({ outcome: 'accepted' })
     expect(captured).toHaveLength(1)
     expect(captured[0]!.url).toBe('https://api.sandbox.push.apple.com/3/device/token-1')
     expect(captured[0]!.headers['apns-push-type']).toBe('liveactivity')

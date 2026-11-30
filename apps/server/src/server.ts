@@ -194,6 +194,7 @@ export function createRemoteServer(config: Config) {
   const store = new Store(config.dataFile, config.account.trim(), config.password)
   // APNs Live Activity delivery is opt-in: without a configured sender the Server still stores
   // state, permissions and bindings, but the delivery fan-out sends nothing (local-only).
+  let liveActivityRetryTimer: ReturnType<typeof setInterval> | undefined
   if (config.liveActivityApns !== undefined) {
     const apns: ApnsConfig = {
       teamId: config.liveActivityApns.teamId,
@@ -205,6 +206,12 @@ export function createRemoteServer(config: Config) {
       ...(config.liveActivityApns.host === undefined ? {} : { host: config.liveActivityApns.host }),
     }
     store.setLiveActivityPushSender(createApnsSender(apns))
+    // The retry loop re-drives pending pushes whose backoff has elapsed and sends the delayed
+    // terminal `end` once its window passes. A 1s period matches the initial backoff; the tick is
+    // a no-op until a push is pending or an end is due. A restart reprocesses existing pending
+    // records because the backoff state is persisted with the binding.
+    liveActivityRetryTimer = setInterval(() => { store.tickLiveActivityDelivery() }, 1_000)
+    liveActivityRetryTimer.unref?.()
   }
   const assets = readAssets()
   const provider = config.identityProvider ?? new XcodexProvider(config.xcodexOrigin ?? 'https://xcodex.vip', config.xcodexSupabaseOrigin ?? 'https://ahsurstleqvxlfxmawor.supabase.co')
@@ -508,7 +515,7 @@ export function createRemoteServer(config: Config) {
     }
     throw new ApiError('METHOD_NOT_FOUND', 404)
   }
-  return { server, store, gateway, logger, close: async () => { identities?.close(); gateway.close(); server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) } }
+  return { server, store, gateway, logger, close: async () => { identities?.close(); gateway.close(); if (liveActivityRetryTimer !== undefined) clearInterval(liveActivityRetryTimer); server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) } }
 }
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value))
