@@ -27,6 +27,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
 export function authMessage(code: string): string {
   const messages: Record<string, string> = {
     AUTH_INVALID: '登录信息无效，请检查密码或验证码后重试。',
+    AUTH_NOT_REGISTERED: '该邮箱尚未注册，请先注册后再登录。',
     ACCOUNT_AUTH_REQUIRED: '登录已过期，请重新登录。', REAUTH_REQUIRED: '登录已过期，请重新登录。',
     RATE_LIMITED: '请求频繁，请稍后重试。', ACCOUNT_DISABLED: '账号已停用，请联系 xcodex 支持。',
     EMAIL_NOT_VERIFIED: '请先完成邮箱验证。', AUTH_ACCESS_DENIED: '当前账号暂时无法使用服务。',
