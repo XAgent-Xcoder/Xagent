@@ -18,7 +18,7 @@ const tokenSchema = z.object({
 const savedDeviceSchema = z.object({ ownerId: z.string(), descriptor: accountDeviceDescriptorSchema, revoked: z.boolean(), lastSeenAt: z.number() })
 const liveActivityRecordSchema = z.object({ hostDeviceId: z.string(), revision: z.number().int().positive().safe(), state: liveActivityStateSchema, occurredAt: z.number().int().positive().safe() })
 const liveActivityPermissionSchema = z.object({ hostDeviceId: z.string(), devices: z.array(z.string().min(1)) })
-const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), iosDeviceId: z.string(), activityId: z.string(), pushToken: z.string(), environment: z.string(), revision: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pendingToken: z.string().optional(), nextRetryAt: z.number().int().nonnegative().safe().optional(), retryCount: z.number().int().nonnegative().safe().optional(), terminalEndRevision: z.number().int().nonnegative().safe().optional(), endDueAt: z.number().int().nonnegative().safe().optional(), terminalState: liveActivityRecordSchema.optional(), pushInFlight: z.boolean().optional() })
+const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), iosDeviceId: z.string(), activityId: z.string(), pushToken: z.string(), environment: z.string(), revision: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pendingToken: z.string().optional(), permanentRevision: z.number().int().nonnegative().safe().optional(), permanentReason: z.string().max(64).optional(), nextRetryAt: z.number().int().nonnegative().safe().optional(), retryCount: z.number().int().nonnegative().safe().optional(), terminalEndRevision: z.number().int().nonnegative().safe().optional(), endDueAt: z.number().int().nonnegative().safe().optional(), terminalState: liveActivityRecordSchema.optional(), pushInFlight: z.boolean().optional() })
 const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex']), grant: z.string().optional() })
 const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}), liveActivityBindings: z.record(z.string(), liveActivityBindingSchema).default({}) })
 type SavedDevice = z.infer<typeof savedDeviceSchema>
@@ -468,8 +468,12 @@ export class Store {
     const state = this.state.liveActivity[runRef]
     if (!state) return 0
     const now = this.liveActivityNowMs()
+    // A binding that permanently failed at a given revision (TopicDisallowed, ExpiredProviderToken,
+    // …) is not auto-resent for that exact revision — the live state is still that failed version,
+    // so re-driving it would loop forever on a credential/config error. A future, higher revision
+    // is a distinct delivery and is not blocked by the marker.
     const toRetry = this.liveActivityBindingsFor(hostDeviceId, runRef)
-      .filter(binding => binding.revision < state.revision && binding.pushInFlight !== true && (binding.nextRetryAt === undefined || binding.nextRetryAt <= now))
+      .filter(binding => binding.revision < state.revision && binding.pushInFlight !== true && binding.permanentRevision !== state.revision && (binding.nextRetryAt === undefined || binding.nextRetryAt <= now))
     if (toRetry.length === 0) return 0
     // Mark each retried binding in-flight and re-target its pending revision at the live state,
     // so a concurrent tick or report cannot double-push the same revision.
@@ -576,18 +580,29 @@ export class Store {
       binding.retryCount = (binding.retryCount ?? 0) + 1
       binding.nextRetryAt = this.liveActivityNowMs() + this.liveActivityBackoffMs(binding.retryCount)
       // pendingRevision/pendingToken stay in place for the retry loop.
-    } else { // permanent: credential/config — stop retrying and log the reason.
+    } else { // permanent: credential/config (TopicDisallowed, ExpiredProviderToken, …) — stop auto-
+      // resending THIS version for this binding and token. The delivered revision has NOT advanced,
+      // so the retry loop's `binding.revision < state.revision` would keep re-driving it forever;
+      // the permanentRevision marker (the exact revision that failed) is what the retry loop checks
+      // to skip it. A future, higher revision is a distinct delivery and is not blocked. The reason
+      // is the sanitized APNs machine category (never the token or key), capped so it stays in the
+      // binding schema.
+      binding.permanentRevision = binding.pendingRevision
+      if (result.reason !== undefined) binding.permanentReason = result.reason.slice(0, 64)
       delete binding.pendingRevision
       delete binding.pendingToken
       delete binding.nextRetryAt
       delete binding.retryCount
     }
-    try { this.save() } catch { /* pending stays; a later retry re-delivers */ }
+    try { this.save() } catch { /* permanent marker persists; a later tick re-checks it */ }
   }
   /** Record the APNs verdict for a delayed terminal end push. An acceptance clears the end state;
    *  a retryable failure reschedules the end after a backoff; an unregistered token revokes the
    *  binding. The end never re-pushes once the binding's delivered revision has moved past the
-   *  terminal revision the end targets. */
+   *  terminal revision the end targets. A permanent failure (TopicDisallowed, ExpiredProviderToken,
+   *  …) stops auto-resending this end for this binding, token, and version: it clears the end
+   *  state but records the terminal revision as permanently failed so the end filter skips it
+   *  forever (a future, higher terminal revision is a distinct delivery and is not blocked). */
   confirmLiveActivityEnd(hostDeviceId: string, runRef: string, iosDeviceId: string, activityId: string, pushToken: string, result: ApnsResult): void {
     const key = `${hostDeviceId}|${runRef}|${iosDeviceId}|${activityId}`
     const binding = this.state.liveActivityBindings[key]
@@ -600,10 +615,17 @@ export class Store {
     } else if (result.outcome === 'unregistered') {
       this.revokeLiveActivityToken(hostDeviceId, { runRef, iosDeviceId, pushToken })
       return
-    } else {
+    } else if (result.outcome === 'retryable') {
       binding.endDueAt = this.liveActivityNowMs() + this.liveActivityBackoffMs((binding.retryCount ?? 0) + 1)
       binding.retryCount = (binding.retryCount ?? 0) + 1
+    } else { // permanent: stop auto-resending this end for this binding, token, and version.
+      binding.permanentRevision = binding.terminalEndRevision
+      if (result.reason !== undefined) binding.permanentReason = result.reason.slice(0, 64)
+      delete binding.terminalEndRevision
+      delete binding.endDueAt
+      delete binding.terminalState
+      delete binding.retryCount
     }
-    try { this.save() } catch { /* end stays pending; a later tick re-delivers */ }
+    try { this.save() } catch { /* permanent marker persists; a later tick re-checks it */ }
   }
 }

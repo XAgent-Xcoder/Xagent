@@ -26,6 +26,7 @@ import { createRemoteServer } from '../src/server.js'
 import type { IdentityProvider } from '../src/xcodex-auth.js'
 import { ApiError, type Store } from '../src/store.js'
 import type { LiveActivityBinding, LiveActivityRecord } from '../src/store.js'
+import { TERMINAL_STATES } from '../src/apns.js'
 
 let app: ReturnType<typeof createRemoteServer>, base: string, dir: string
 const account = 'owner@example.com'
@@ -474,6 +475,115 @@ describe('live activity delivery (protocol sections 3.3, 3.4)', () => {
     expect(aAfter.endDueAt).toBe(aBefore.endDueAt) // A's window was not rescheduled by B's late registration
     expect(bAfter.endDueAt).toBe(clockMs + END_DELAY_MS) // B anchors to its own acceptance
     expect(bAfter.pushToken).toBe('token-B')
+  })
+  it('a TopicDisallowed update is not auto-resent on repeated ticks, but a higher revision still sends', async () => {
+    // permanent (TopicDisallowed) must stop auto-resending the failed revision for this binding,
+    // token, and version. The delivered revision has not advanced, so the retry loop's
+    // `binding.revision < state.revision` would keep re-driving it forever; the permanentRevision
+    // marker is what stops it. A future, higher revision is a distinct delivery and is not blocked.
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const ios = await device(accountToken, 'client')
+    const runRef = randomUUID()
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    let clockMs = 1_700_000_000_000
+    app.store.setLiveActivityClock(() => clockMs)
+    expect((await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: ios.deviceId })).data).toEqual({ granted: true })
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+    // The first push returns a permanent credential/config error.
+    const pushes: LiveActivityRecord[] = []
+    app.store.setLiveActivityPushSender((binding, state) => { pushes.push(state); return { outcome: 'permanent' as const, reason: 'TopicDisallowed' } })
+    expect((await api('/ios/liveActivity/register', ios.accessToken, { runRef, activityId: 'act-1', pushToken: 'token-1', environment: 'development' })).data).toEqual({ bound: true })
+    await flush(); await flush()
+    expect(pushes).toHaveLength(1) // one push was attempted
+    // The first attempt permanently failed; record it.
+    let binding = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
+    expect(binding.permanentRevision).toBe(1)
+    expect(binding.permanentReason).toBe('TopicDisallowed')
+    // Advance the clock repeatedly and tick. The failed revision must NOT be auto-resent.
+    for (let i = 0; i < 5; i++) {
+      clockMs += 60_000
+      app.store.tickLiveActivityDelivery()
+      await flush()
+    }
+    expect(pushes).toHaveLength(1) // still exactly one push — the retry loop skipped the permanent revision
+    binding = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
+    expect(binding.revision).toBe(0) // the delivered revision never advanced
+    // A higher revision is a distinct delivery and IS sent. Switch back to an accepting sender
+    // that records into the same `pushes` array so the test can assert the count.
+    app.store.setLiveActivityPushSender(acceptingSender(pushes))
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'waiting_approval'))).data).toEqual({ stored: true })
+    await flush()
+    expect(pushes).toHaveLength(2) // the higher revision sent exactly once
+    expect(app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!.revision).toBe(2)
+  })
+  it('a TopicDisallowed end is not auto-resent on repeated ticks, but a higher terminal still sends', async () => {
+    // The delayed end must also stop auto-resending after a permanent failure for this binding,
+    // token, and version. The end is cleared on a permanent verdict (not rescheduled like a
+    // retryable one), and the terminal revision is recorded as permanently failed so the end
+    // filter skips it forever. A future, higher terminal revision is a distinct delivery and
+    // still arms its own end.
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const ios = await device(accountToken, 'client')
+    const runRef = randomUUID()
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    let clockMs = 1_700_000_000_000
+    const END_DELAY_MS = 3_600_000
+    app.store.setLiveActivityClock(() => clockMs)
+    expect((await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: ios.deviceId })).data).toEqual({ granted: true })
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+    // Accept the display, then permanently fail the end. The display and the end both carry the
+    // terminal state (state.state === 'done'), so they are distinguished by aps.event: the
+    // display is an `update` (accepted, advancing the binding to the terminal revision), the end
+    // is an `end` (permanently failing here).
+    const endPushes: LiveActivityRecord[] = []
+    app.store.setLiveActivityPushSender((binding, state, aps = {}) => {
+      const isEnd = aps.event === 'end'
+      if (isEnd) endPushes.push(state)
+      return isEnd ? { outcome: 'permanent' as const, reason: 'TopicDisallowed' } : { outcome: 'accepted' as const }
+    })
+    expect((await api('/ios/liveActivity/register', ios.accessToken, { runRef, activityId: 'act-1', pushToken: 'token-1', environment: 'development' })).data).toEqual({ bound: true })
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'done'))).data).toEqual({ stored: true })
+    await flush(); await flush()
+    expect(endPushes).toHaveLength(0) // display accepted, end not yet due
+    let binding = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
+    expect(binding.revision).toBe(2) // the terminal display was accepted
+    expect(binding.terminalEndRevision).toBe(2)
+    // Advance past the end window; the end is due and attempts a push, which permanently fails.
+    clockMs += END_DELAY_MS + 1
+    app.store.tickLiveActivityDelivery()
+    await flush(); await flush()
+    expect(endPushes).toHaveLength(1)
+    binding = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
+    expect(binding.permanentRevision).toBe(2)
+    expect(binding.permanentReason).toBe('TopicDisallowed')
+    expect(binding.terminalEndRevision).toBeUndefined() // the end was cleared, not rescheduled
+    // Advance the clock repeatedly and tick. The permanently-failed end must NOT be auto-resent.
+    for (let i = 0; i < 5; i++) {
+      clockMs += 60_000
+      app.store.tickLiveActivityDelivery()
+      await flush()
+    }
+    expect(endPushes).toHaveLength(1) // still exactly one end attempt — the end filter skipped it
+    // A higher terminal revision is a distinct delivery and arms its own end. An accepting sender
+    // that records only end pushes (aps.event === 'end') into endPushes — the terminal display
+    // (an update) is accepted but not counted as an end.
+    app.store.setLiveActivityPushSender((binding, state, aps = {}) => {
+      if (aps.event === 'end') endPushes.push(state)
+      return { outcome: 'accepted' as const }
+    })
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 3, 'failed'))).data).toEqual({ stored: true })
+    await flush(); await flush()
+    const newBinding = app.store.liveActivityBindingsFor(host.deviceId, runRef)[0]!
+    expect(newBinding.revision).toBe(3)
+    expect(newBinding.terminalEndRevision).toBe(3)
+    // The new terminal end is now due and sends.
+    clockMs += END_DELAY_MS + 1
+    app.store.tickLiveActivityDelivery()
+    await flush(); await flush()
+    expect(endPushes).toHaveLength(2)
+    expect(endPushes.at(-1)?.revision).toBe(3)
   })
 })
 
