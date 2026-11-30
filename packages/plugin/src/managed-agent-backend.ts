@@ -115,7 +115,7 @@ export class ManagedAgentBackend {
     const deviceId = this.peerDeviceResolver?.(peer)
     if (typeof deviceId !== 'string' || deviceId === '') throw new Error('MANAGED_DEVICE_IDENTITY_REQUIRED')
     const capture = this.liveState.get(sessionId)
-    if (capture === undefined) throw new Error('MANAGED_TURN_NOT_ACTIVE')
+    if (capture === undefined) throw Object.assign(new Error('This turn has ended and its capture was cleared.'), { code: 'MANAGED_TURN_NOT_ACTIVE' })
     if (this.livePermissionRegistrar !== undefined) await this.livePermissionRegistrar(capture.runRef, deviceId)
     signal.throwIfAborted()
     const current = this.liveState.get(sessionId)

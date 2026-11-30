@@ -117,7 +117,10 @@ describe('managedAgent/trackLiveActivity (protocol section 3.0)', () => {
     const resumed = await f.track(sessionId, peer)
     expect(resumed.state).toBe('running')
     f.emit({ type: 'turn-completed', status: 'completed' })
-    await expect(f.track(sessionId, peer)).rejects.toThrow('MANAGED_TURN_NOT_ACTIVE')
+    // The Host must surface the dedicated protocol code (not a generic
+    // `managed-agent/rejected`) so the iOS tracker untracks the card; the
+    // message is human-readable and the code is the machine-readable contract.
+    await expect(f.track(sessionId, peer)).rejects.toMatchObject({ code: 'MANAGED_TURN_NOT_ACTIVE' })
   })
   it('threads the authenticated peer through both gateway entry points to trackLiveActivity', async () => {
     const agent: any = {

@@ -286,6 +286,57 @@ describe('live activity delivery (protocol sections 3.3, 3.4)', () => {
     await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'done'))
     expect(pushes).toHaveLength(1)
   })
+  it('removes only this device binding on dismissed without pushToken (the iOS body shape)', async () => {
+    // The iOS app's /end sends { runRef, activityId, reason: 'dismissed' } — no pushToken. The
+    // Server schema is pushToken: string().min(1).max(2048).optional(), so a null value would fail
+    // validation and the binding would never be removed (the old card keeps receiving pushes). The
+    // iOS app must omit the field entirely. This test uses the exact iOS body shape.
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const ios = await device(accountToken, 'client')
+    const runRef = randomUUID()
+    const pushes: Push[] = []
+    app.store.setLiveActivityPushSender(acceptingSender(pushes))
+    expect((await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: ios.deviceId })).data).toEqual({ granted: true })
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+    expect((await api('/ios/liveActivity/register', ios.accessToken, { runRef, activityId: 'act-1', pushToken: 'token-1', environment: 'development' })).data).toEqual({ bound: true })
+    expect(pushes).toHaveLength(1)
+    // The iOS app dismisses the card. The body has NO pushToken field (omitted, not null).
+    expect((await api('/ios/liveActivity/end', ios.accessToken, { runRef, activityId: 'act-1', reason: 'dismissed' })).data).toEqual({ ended: true })
+    expect(app.store.liveActivityBindingsFor(host.deviceId, runRef)).toHaveLength(0)
+    // A subsequent report must not reach the dismissed phone.
+    await api('/host/liveActivity/state', host.accessToken, report(runRef, 2, 'done'))
+    expect(pushes).toHaveLength(1)
+  })
+  it('dismissed removes only the matching activityId binding, leaving other activities', async () => {
+    // Same Host, same phone, two Live Activities (two runRefs). Dismissing one must remove only
+    // that binding; the other keeps receiving pushes.
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const ios = await device(accountToken, 'client')
+    const runRefA = randomUUID()
+    const runRefB = randomUUID()
+    const pushes: Push[] = []
+    app.store.setLiveActivityPushSender(acceptingSender(pushes))
+    expect((await api('/host/liveActivity/permission', host.accessToken, { runRef: runRefA, deviceId: ios.deviceId })).data).toEqual({ granted: true })
+    expect((await api('/host/liveActivity/permission', host.accessToken, { runRef: runRefB, deviceId: ios.deviceId })).data).toEqual({ granted: true })
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRefA, 1, 'running'))).data).toEqual({ stored: true })
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRefB, 1, 'running'))).data).toEqual({ stored: true })
+    expect((await api('/ios/liveActivity/register', ios.accessToken, { runRef: runRefA, activityId: 'act-A', pushToken: 'token-A', environment: 'development' })).data).toEqual({ bound: true })
+    expect((await api('/ios/liveActivity/register', ios.accessToken, { runRef: runRefB, activityId: 'act-B', pushToken: 'token-B', environment: 'development' })).data).toEqual({ bound: true })
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    await flush(); await flush()
+    expect(pushes).toHaveLength(2)
+    // Dismiss activity A only.
+    expect((await api('/ios/liveActivity/end', ios.accessToken, { runRef: runRefA, activityId: 'act-A', reason: 'dismissed' })).data).toEqual({ ended: true })
+    expect(app.store.liveActivityBindingsFor(host.deviceId, runRefA)).toHaveLength(0)
+    expect(app.store.liveActivityBindingsFor(host.deviceId, runRefB)).toHaveLength(1)
+    // Activity B keeps receiving updates.
+    await api('/host/liveActivity/state', host.accessToken, report(runRefB, 2, 'waiting_approval'))
+    await flush(); await flush()
+    expect(pushes).toHaveLength(3)
+    expect(pushes.at(-1)?.state.state).toBe('waiting_approval')
+  })
   it('unbinds one phone without deleting another Host\'s bindings', async () => {
     // P0: a single phone unbinding must not drop every other Host's bindings. Two independent
     // Hosts, each with its own phone. Host B's phone has a live binding; unbinding Host A's phone
