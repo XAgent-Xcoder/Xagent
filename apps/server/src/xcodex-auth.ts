@@ -64,6 +64,7 @@ export class XcodexProvider implements IdentityProvider {
     this.log?.warn('identity_upstream_rejected', { stage: verifying ? 'verify' : 'login', httpStatus: status, upstreamError: this.excerpt(data) })
     if (status === 429) throw new ApiError('RATE_LIMITED', 429)
     if (status === 403 && data.error_code === 'otp_expired') throw new ApiError('AUTH_INVALID', 401)
+    if (data.error_code === 'otp_disabled') throw unavailable()
     if (['flow_state_expired', 'flow_state_not_found', 'bad_code_verifier'].includes(String(data.error_code)) && status >= 400 && status < 500) throw new ApiError('AUTH_FLOW_EXPIRED', 401)
     if (status >= 500 || status >= 300 && status < 400) throw unavailable()
     if (status === 409) throw new ApiError('ACCOUNT_IDENTITY_CONFLICT', 409)
@@ -136,6 +137,7 @@ export class XcodexProvider implements IdentityProvider {
   }
   async login(email: string, password: string): Promise<IdentityGrant> {
     const cfg = await this.settings()
+    let notLocal = false
     if (cfg.local_auth) {
       const r = await this.call(this.issuer + '/api/portal/auth/login', { email, password })
       if (r.status === 200) {
@@ -146,10 +148,16 @@ export class XcodexProvider implements IdentityProvider {
       }
       // A route 404 or a different business error must never trigger another login provider.
       if (!(r.status === 404 && r.data.error === '该邮箱不是本地账户')) this.failure(r.status, r.data)
+      notLocal = true
     }
     if (!cfg.supabase.enabled) throw new ApiError('AUTH_INVALID', 401)
     const r = await this.call(this.supabase + '/auth/v1/token?grant_type=password', { email, password }, { apikey: cfg.supabase.publishable_key })
-    if (r.status !== 200) this.failure(r.status, r.data)
+    if (r.status !== 200) {
+      // The portal already confirmed this email has no local account; a Supabase
+      // invalid-credential rejection then means the email is not registered anywhere.
+      if (notLocal && r.status === 400 && String(r.data.error ?? r.data.error_code) === 'invalid_credentials') throw new ApiError('AUTH_NOT_REGISTERED', 404)
+      this.failure(r.status, r.data)
+    }
     const tokens = this.tokens(r.data), user = await this.me(tokens.token)
     return { issuer: this.issuer, subject: user.id, email: user.email, provider: 'supabase', ...tokens }
   }

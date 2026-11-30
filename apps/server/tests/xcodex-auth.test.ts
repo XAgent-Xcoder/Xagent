@@ -40,6 +40,11 @@ describe('xcodex identity adapter',()=>{
   await expect(auth.login('alice@example.com','test-password')).rejects.toMatchObject({code})
   expect(calls.some(c=>c.url.startsWith(supabase))).toBe(false)
  })
+ it('reports an unregistered email when the portal has no local account and Supabase rejects the credential',async()=>{
+  const {auth,calls}=provider(url=>url.endsWith('/config')?[200,config]:url.endsWith('/auth/login')?[404,{error:'该邮箱不是本地账户'}]:url.includes('/token?')?[400,{error_code:'invalid_credentials',msg:'Invalid login credentials'}]:[200,user])
+  await expect(auth.login('nobody@example.com','test-password')).rejects.toMatchObject({code:'AUTH_NOT_REGISTERED',status:404})
+  expect(calls.some(c=>c.url.endsWith('/me'))).toBe(false)
+ })
  it('pins the Supabase destination before forwarding any password',async()=>{
   const {auth,calls}=provider(()=>[200,{...config,supabase:{...config.supabase,url:'https://attacker.example'}}])
   await expect(auth.login('alice@example.com','test-password')).rejects.toMatchObject({code:'AUTH_SERVICE_UNAVAILABLE'})
