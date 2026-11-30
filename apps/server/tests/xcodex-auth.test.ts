@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { ApiError, Store } from '../src/store.js'
-import { IdentitySessions, XcodexProvider, externalUserId, type IdentityGrant, type IdentityProvider } from '../src/xcodex-auth.js'
+import { IdentitySessions, XcodexProvider, externalUserId, type IdentityGrant, type IdentityProvider, type UpstreamLogger } from '../src/xcodex-auth.js'
 const issuer='https://xcodex.example', supabase='https://identity.example', subject=randomUUID()
 const user={id:subject,email:'alice@example.com'}
 const grant=():IdentityGrant=>({issuer,subject,email:user.email,provider:'local',token:'upstream-private-token',expiresAt:Date.now()+86400000})
@@ -12,10 +12,10 @@ const dirs:string[]=[],sessions:IdentitySessions[]=[]
 afterEach(()=>{for(const s of sessions.splice(0))s.close();for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});vi.restoreAllMocks();vi.useRealTimers()})
 function fixture(){const dir=mkdtempSync(join(tmpdir(),'remote-identity-'));dirs.push(dir);const file=join(dir,'state.json');return {file,store:new Store(file,'admin@example.com','legacy-password-123')}}
 const device=()=>({deviceId:randomUUID(),identityKey:Buffer.alloc(32,1).toString('base64url'),name:'device',role:'client' as const,platform:'linux',clientVersion:'0.6.4'})
-function provider(routes:(url:string,init:RequestInit)=>[number,unknown]){
+function provider(routes:(url:string,init:RequestInit)=>[number,unknown],log?:UpstreamLogger){
  const calls:{url:string,init:RequestInit}[]=[]
  const request=vi.fn(async(input: string|URL|Request,init:RequestInit={})=>{const url=String(input);calls.push({url,init});const [status,data]=routes(url,init);return new Response(JSON.stringify(data),{status})}) as typeof fetch
- return {auth:new XcodexProvider(issuer,supabase,request),calls}
+ return {auth:new XcodexProvider(issuer,supabase,request,log),calls}
 }
 const config={local_auth:true,supabase:{enabled:true,url:supabase,publishable_key:'public-key'}}
 describe('xcodex identity adapter',()=>{
@@ -92,6 +92,39 @@ describe('encrypted credential lifecycle and tenant storage',()=>{
   error=new ApiError('ACCOUNT_DISABLED',403)
   await expect(manager.ensure(id,true)).rejects.toMatchObject({code:error.code})
   expect(()=>store.authenticate(token.accessToken)).toThrow('AUTH_INVALID')
+ })
+ it('treats a portal /me business rejection as retryable and preserves sessions and devices',async()=>{
+  const {store}=fixture();let meStatus=400
+  const {auth}=provider(url=>{
+   if(url.endsWith('/config'))return [200,config]
+   if(url.endsWith('/me'))return [meStatus,meStatus===400?{error:'计费服务拒绝请求，请检查应用币种和业务配置'}:user]
+   return [200,{access_token:'access',refresh_token:'refresh',expires_in:3600}]
+  })
+  const manager=new IdentitySessions(store,auth,'a'.repeat(64));sessions.push(manager)
+  const id=await manager.accept(grant()),d=device(),token=store.register(d,id)
+  await expect(manager.ensure(id,true)).rejects.toMatchObject({code:'AUTH_SERVICE_UNAVAILABLE',status:503})
+  expect(store.authenticate(token.accessToken).ownerId).toBe(id);expect(store.list(id)).toHaveLength(1)
+  meStatus=200;await manager.ensure(id,true)
+  expect(()=>manager.requireCached(id)).not.toThrow();expect(store.authenticate(token.accessToken).ownerId).toBe(id)
+ })
+ it('still invalidates the user when the portal rejects the credential itself',async()=>{
+  const {store}=fixture()
+  const {auth}=provider(url=>url.endsWith('/config')?[200,config]:[401,{error:'登录已失效，请重新登录'}])
+  const manager=new IdentitySessions(store,auth,'a'.repeat(64));sessions.push(manager)
+  const id=await manager.accept(grant()),token=store.register(device(),id)
+  await expect(manager.ensure(id,true)).rejects.toMatchObject({code:'REAUTH_REQUIRED'})
+  expect(()=>manager.requireCached(id)).toThrow('REAUTH_REQUIRED')
+  expect(()=>store.authenticate(token.accessToken)).toThrow('AUTH_INVALID')
+ })
+ it('logs upstream failure detail for diagnosis without exposing it to clients',async()=>{
+  const log={warn:vi.fn()} satisfies UpstreamLogger
+  const {auth}=provider(url=>url.endsWith('/config')?[200,config]:url.endsWith('/me')?[400,{error:'计费服务拒绝请求，请检查应用币种和业务配置'}]:[200,{access_token:'access',refresh_token:'refresh',expires_in:3600}],log)
+  await expect(auth.oauthExchange('code','verifier')).rejects.toMatchObject({code:'AUTH_SERVICE_UNAVAILABLE'})
+  const event=log.warn.mock.calls.map(c=>c[0])
+  expect(event).toContain('identity_portal_me_rejected')
+  const meta=log.warn.mock.calls.find(c=>c[0]==='identity_portal_me_rejected')![1] as Record<string,unknown>
+  expect(meta.httpStatus).toBe(400);expect(meta.upstreamError).toContain('计费服务拒绝请求')
+  expect(JSON.stringify(log.warn.mock.calls)).not.toContain('upstream-private-token')
  })
 
  it('persists a rotated upstream refresh token before a retryable profile lookup failure',async()=>{

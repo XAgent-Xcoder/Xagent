@@ -18,6 +18,10 @@ export interface IdentityProvider {
   passwordLogin?(email: string, password: string): Promise<IdentityGrant>
 }
 const unavailable = () => new ApiError('AUTH_SERVICE_UNAVAILABLE', 503)
+/** Server-side diagnostics sink; upstream detail goes to logs, never to clients. */
+export interface UpstreamLogger {
+  warn(event: string, meta?: Record<string, unknown>): void
+}
 function origin(value: string) {
   const u = new URL(value)
   if (u.protocol !== 'https:' || u.username || u.password || u.pathname !== '/' || u.search || u.hash) throw Error('Identity endpoints must be HTTPS origins')
@@ -27,21 +31,37 @@ function origin(value: string) {
 export class XcodexProvider implements IdentityProvider {
   readonly issuer: string
   readonly supabase: string
-  constructor(portalOrigin: string, supabaseOrigin: string, private readonly request: typeof fetch = fetch) {
+  constructor(portalOrigin: string, supabaseOrigin: string, private readonly request: typeof fetch = fetch, private readonly log?: UpstreamLogger) {
     this.issuer = origin(portalOrigin); this.supabase = origin(supabaseOrigin)
   }
+  private excerpt(data: Record<string, unknown> | undefined): string {
+    const raw = data?.error ?? data?.error_code ?? data?.msg
+    return typeof raw === 'string' ? raw.slice(0, 200) : ''
+  }
   private async call(url: string, body?: unknown, headers: Record<string, string> = {}) {
+    let response: Response
     try {
-      const response = await this.request(url, { method: body === undefined ? 'GET' : 'POST', redirect: 'error',
+      response = await this.request(url, { method: body === undefined ? 'GET' : 'POST', redirect: 'error',
         headers: { 'Content-Type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(5000) })
-      const text = await response.text()
-      if (text.length > 262144) throw unavailable()
+    } catch (error) {
+      this.log?.warn('identity_upstream_unreachable', { url, message: error instanceof Error ? error.message : 'fetch failed' })
+      throw unavailable()
+    }
+    let text: string
+    try {
+      text = await response.text()
+      if (text.length > 262144) throw Error('response too large')
       const data = JSON.parse(text) as Record<string, unknown>
-      if (!data || typeof data !== 'object' || Array.isArray(data)) throw unavailable()
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('unexpected response shape')
       return { status: response.status, data }
-    } catch { throw unavailable() }
+    } catch (error) {
+      this.log?.warn('identity_upstream_invalid_response', { url, httpStatus: response.status,
+        message: error instanceof Error ? error.message : 'parse failed' })
+      throw unavailable()
+    }
   }
   private failure(status: number, data: Record<string, unknown>, verifying = false): never {
+    this.log?.warn('identity_upstream_rejected', { stage: verifying ? 'verify' : 'login', httpStatus: status, upstreamError: this.excerpt(data) })
     if (status === 429) throw new ApiError('RATE_LIMITED', 429)
     if (status === 403 && data.error_code === 'otp_expired') throw new ApiError('AUTH_INVALID', 401)
     if (['flow_state_expired', 'flow_state_not_found', 'bad_code_verifier'].includes(String(data.error_code)) && status >= 400 && status < 500) throw new ApiError('AUTH_FLOW_EXPIRED', 401)
@@ -64,7 +84,16 @@ export class XcodexProvider implements IdentityProvider {
   }
   private async me(token: string) {
     const { status, data } = await this.call(this.issuer + '/api/portal/me', undefined, { Authorization: 'Bearer ' + token })
-    if (status !== 200) this.failure(status, data, true)
+    if (status !== 200) {
+      // The portal bundles wallet/payment queries into /me. A 400 there is an upstream
+      // business-config failure (e.g. payment-channel/currency mismatch), not a credential
+      // problem — fail retryable so IdentitySessions keeps the user's sessions and devices.
+      if (status === 400) {
+        this.log?.warn('identity_portal_me_rejected', { httpStatus: status, upstreamError: this.excerpt(data) })
+        throw unavailable()
+      }
+      this.failure(status, data, true)
+    }
     const parsed = z.object({ id: z.string().uuid(), email: z.string().email() }).safeParse(data)
     if (!parsed.success) throw unavailable()
     return parsed.data

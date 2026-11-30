@@ -178,7 +178,8 @@ export function createRemoteServer(config: Config) {
   if (config.authMode === 'xcodex' && !/^[a-f0-9]{64}$/i.test(config.xcodexCredentialKey ?? '')) throw new Error('DSH_XCODEX_CREDENTIAL_KEY must be 32 bytes encoded as hex')
   const store = new Store(config.dataFile, config.account.trim(), config.password)
   const assets = readAssets()
-  const provider = config.identityProvider ?? new XcodexProvider(config.xcodexOrigin ?? 'https://xcodex.vip', config.xcodexSupabaseOrigin ?? 'https://ahsurstleqvxlfxmawor.supabase.co')
+  const logger = new Logger('server', config.logLevel ?? 'info')
+  const provider = config.identityProvider ?? new XcodexProvider(config.xcodexOrigin ?? 'https://xcodex.vip', config.xcodexSupabaseOrigin ?? 'https://ahsurstleqvxlfxmawor.supabase.co', fetch, logger.child('identity'))
   const identities = config.authMode === 'xcodex' ? new IdentitySessions(store, provider, config.xcodexCredentialKey ?? '') : undefined
   if (!identities && store.users().some(([, u]) => u.provider === 'xcodex')) throw new Error('External identities require xcodex mode; restore the pre-migration backup to roll back')
   const deviceLogins = new DeviceLogins(store, url.origin, config.deviceLoginRedirectUris)
@@ -240,7 +241,6 @@ export function createRemoteServer(config: Config) {
         retryable: e.status === 429 || e.status >= 500, ...(details ? { details } : {}) } })
     })
   })
-  const logger = new Logger('server', config.logLevel ?? 'info')
   // Normalize at this boundary as well: a programmatic caller may pass NaN,
   // Infinity or a negative value straight through the Config object.
   const timing = normalizeGatewayOptions({
