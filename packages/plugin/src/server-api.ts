@@ -136,9 +136,12 @@ export class HostServerApi {
     }
   }
 
-  /** Report a managed-agent turn state to the Server (protocol section 3.2). The Server keeps the latest revision per runRef; a dropped or rejected report is the caller's to reconcile. */
-  async reportLiveActivity(report: LiveActivityStateReport): Promise<void> {
-    await this.request('/api/v1/host/liveActivity/state', { method: 'POST', body: JSON.stringify(report) })
+  /** Report a managed-agent turn state to the Server (protocol section 3.2). The Server keeps the
+   * latest revision per runRef and reports whether it stored this one (`stored: true`) or already
+   * had a newer one (`stored: false`). A dropped or rejected report (network, 5xx, …) throws; the
+   * caller keeps its own copy and reconciles. */
+  async reportLiveActivity(report: LiveActivityStateReport): Promise<{ stored: boolean }> {
+    return this.request<{ stored: boolean }>('/api/v1/host/liveActivity/state', { method: 'POST', body: JSON.stringify(report) })
   }
   /** Idempotently register a (runRef, iosDeviceId) subscription permission (protocol section 3.1). */
   async registerLiveActivityPermission(runRef: string, deviceId: string): Promise<void> {

@@ -156,6 +156,10 @@ export class HostServerConnection {
     await this.dropTunnels()
   }
 
+  /** Invoked on every fresh online transition (each successful hello.ack, including reconnects).
+   *  Used by the Host to flush any work that was held back while the Server was unreachable. */
+  onOnline?: () => void
+
   isOnline(): boolean { return this.online }
 
   recoveryExpiresAt(): number | undefined {
@@ -533,6 +537,10 @@ export class HostServerConnection {
               connectionSessionId: shortId(payload.connectionSessionId),
             })
             for (const tunnel of this.tunnels.values()) tunnel.lease?.tick(true)
+            // Flush work held while the Server was unreachable (e.g. a managed-agent turn state
+            // that ended during an offline window). Run after the connection is fully online so
+            // the flush sees a live channel; a throw here must not break the connection loop.
+            try { this.onOnline?.() } catch { /* a flush failure must not drop the connection */ }
             return
           }
           // WHY: Connection-level `error` frames legitimately arrive before

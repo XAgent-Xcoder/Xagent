@@ -264,11 +264,65 @@ export class HostPluginRuntime {
     }
   }
 
-  /** Report a managed-agent turn state to the authenticated Server (protocol section 3.2).
+  /** Report a managed-agent turn state to the authenticated Server (protocol section 3.2). The
+   * latest report per runRef is held as a pending item; it is flushed when the Server is reachable
+   * and cleared once the Server confirms it stored that revision or a newer one. A report that
+   * fails (Server offline, transport error) stays pending and is retried on backoff and again on
+   * the next reconnect — so a terminal state that occurs during an offline window is still delivered
+   * once the connection recovers, even after the backend has deleted its in-memory turn capture.
    * No-op when the Host is unconfigured or unauthorized; the backend keeps capturing either way. */
   reportLiveActivity(report: LiveActivityStateReport): void {
     if (this.serverApi === undefined) return
-    void this.serverApi.reportLiveActivity(report).catch(() => undefined)
+    this.liveActivityPending.set(report.runRef, report)
+    void this.flushPendingLiveActivity()
+  }
+  private readonly liveActivityPending = new Map<string, LiveActivityStateReport>()
+  private liveActivityRetryTimer?: ReturnType<typeof setTimeout>
+  private liveActivityRetryCount = 0
+  private liveActivityFlushInFlight = false
+  /** Send every pending report the Server has not yet confirmed. Successful responses (stored or
+   * a newer revision already there) clear their item; failures keep it and arm a backoff retry.
+   * One in-flight flush at a time so concurrent reports merge into a single send pass. */
+  private async flushPendingLiveActivity(): Promise<void> {
+    if (this.serverApi === undefined || this.closed || this.liveActivityFlushInFlight) return
+    this.liveActivityFlushInFlight = true
+    try {
+      const reports = [...this.liveActivityPending.values()]
+      for (const report of reports) {
+        try {
+          const { stored } = await this.serverApi.reportLiveActivity(report)
+          // stored=true: the Server stored exactly this revision. stored=false: the Server already
+          // has a newer one. Either way this pending item is reconciled — clear it and disarm retry.
+          this.liveActivityPending.delete(report.runRef)
+          if (this.liveActivityPending.size === 0) { this.liveActivityRetryCount = 0; this.clearLiveActivityRetryTimer() }
+        } catch (error) {
+          // A permanent rejection (the runRef is owned by another Host, an auth failure, or a bad
+          // credential) will not resolve on retry — drop the pending item so it does not loop, and
+          // log the Server's reason so an operator can locate the bad key, revoked device, or
+          // cross-account runRef. A transient failure (Server offline, transport error, 5xx) keeps
+          // the report pending and schedules a backoff retry. Reports are independent per runRef,
+          // so keep sending the rest of the pass either way.
+          const code = error instanceof ServerApiError ? error.code : undefined
+          if (code === 'RUN_NOT_OWNED_BY_HOST' || code === 'AUTH_INVALID' || code === 'TOKEN_EXPIRED' || code === 'DEVICE_REVOKED' || code === 'IDENTITY_INVALID') {
+            this.liveActivityPending.delete(report.runRef)
+            this.logger.warn('live-activity report permanently rejected, pending dropped', { code, runRef: shortId(report.runRef) })
+            if (this.liveActivityPending.size === 0) { this.liveActivityRetryCount = 0; this.clearLiveActivityRetryTimer() }
+          } else {
+            this.scheduleLiveActivityRetry()
+          }
+        }
+      }
+    } finally { this.liveActivityFlushInFlight = false }
+  }
+  private scheduleLiveActivityRetry(): void {
+    if (this.liveActivityRetryTimer !== undefined || this.closed) return
+    this.liveActivityRetryCount += 1
+    const delayMs = Math.min(30_000, Math.max(1_000, 1_000 * 2 ** (this.liveActivityRetryCount - 1)))
+    this.liveActivityRetryTimer = setTimeout(() => { this.liveActivityRetryTimer = undefined; void this.flushPendingLiveActivity() }, delayMs)
+  }
+  private clearLiveActivityRetryTimer(): void {
+    if (this.liveActivityRetryTimer !== undefined) clearTimeout(this.liveActivityRetryTimer)
+    this.liveActivityRetryTimer = undefined
   }
 
   /** Idempotently register a (runRef, iosDeviceId) subscription permission (protocol section 3.1). */
@@ -512,6 +566,8 @@ export class HostPluginRuntime {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.clearLiveActivityRetryTimer()
+    this.liveActivityPending.clear()
     this.pairing?.close()
     this.serverApi?.close()
     await this.serverConnection?.stop()
@@ -546,7 +602,7 @@ export class HostPluginRuntime {
   }
 
   private createServerConnection(identity: HostIdentity): HostServerConnection {
-    return new HostServerConnection(
+    const connection = new HostServerConnection(
       this.config,
       identity,
       this.identities,
@@ -560,6 +616,11 @@ export class HostPluginRuntime {
       () => this.hostCapabilities(),
       this.harnessVersion,
     )
+    // Flush any managed-agent turn state that was held back while the Server was unreachable.
+    // This is the recovery path for a terminal state reached during an offline window: it fires on
+    // every fresh online transition, including a reconnect, so no user action or new turn is needed.
+    connection.onOnline = () => { void this.flushPendingLiveActivity() }
+    return connection
   }
 
   private async readHarnessVersion(): Promise<string | undefined> {
