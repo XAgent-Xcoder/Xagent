@@ -1,3 +1,4 @@
+import { panelControl } from './panel-control.js'
 import type { ControlResult } from './control-result.js'
 import { AgentAcpClient, CodexRemoteClient } from '@dsh-remote/client-core'
 import type { PluginRouteCallResult } from '@dsh-remote/protocol'
@@ -154,6 +155,23 @@ export class ClientModeRuntime {
       get identities() { return owner.identities },
     })
     this.control = new ClientControl({
+      panel: async (action, payload, signal) => {
+        this.assertHostAuthorizationForDeviceDiscovery()
+        const hostId = (payload as { hostId?: unknown } | null)?.hostId
+        if (typeof hostId !== 'string' || !hostId) throw new ClientModeError('INVALID_MESSAGE', 'Select a remote computer.')
+        if (this.gatewaySwitch.status().mode === 'remote' && this.connected?.target.deviceId !== hostId)
+          throw new ClientModeError('INVALID_MESSAGE', 'Leave the active remote desktop first.')
+        const remote = action === 'catalog' || action === 'reconnect' ? await this.ensureConnected(hostId, signal) : this.connected
+        if (!remote || remote.target.deviceId !== hostId) throw new ClientModeError('TRANSPORT_CLOSED', 'Reconnect to the selected computer.')
+        const active = AbortSignal.any([signal, this.remoteLifetime.signal, this.selectionLifetime.signal])
+        if (action === 'reconnect') {
+          this.assertRemoteCurrent(remote, active)
+          return { connected: true }
+        }
+        const result = await panelControl(new RemoteTypertGateway(remote.client), action, payload, active)
+        this.assertRemoteCurrent(remote, active)
+        return result
+      },
       detailedStatus: (...args) => owner.detailedStatus(...args),
       devices: (...args) => owner.devices(...args),
       get server() { return owner.server },

@@ -1,0 +1,208 @@
+import type { ClientReact, PluginSettingsView, RemoteDevice, RemoteStatus } from './types.js'
+import type { Translate } from '../client-locale.js'
+import type { StatusFeed } from '../status-stream.js'
+import { createBrowserLogin } from './browser-login.js'
+
+type Call = <T>(endpoint: string, payload?: unknown) => Promise<T>
+interface Session { sessionId: string; title: string; agent: string }
+interface Workspace { workspaceId: string; title: string; path: string; sessions: Session[] }
+interface Selection { provider: string; model: string }
+interface Models { groups: { id: string; name: string; models: { id: string; name: string }[] }[]; current?: Selection }
+interface Message { seq: number; role: string; text: string }
+interface History { messages: Message[]; cursor: { beforeSeq: number; throughSeq: number } | null }
+const reason = (e: unknown) => e instanceof Error ? e.message : String(e)
+const badge = (id: string) => ['claude', 'claude-code'].includes(id) ? 'CC' : id === 'dsh' ? 'DSH' : id === 'codex' ? 'Codex' : id
+
+export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFeed<RemoteStatus>, t: Translate, chinese: boolean) {
+  const h = React.createElement
+  const l = (zh: string, en: string) => chinese ? zh : en
+  const Login = createBrowserLogin(React)
+  const errorBox = (error: string) => error ? h('p', { role: 'alert', className: 'xaError' }, error) : null
+  const button = (label: string, click: () => void, disabled = false, className = '') =>
+    h('button', { type: 'button', onClick: click, disabled, className }, label)
+  const back = (label: string, click: () => void) => button('‹  ' + label, click, false, 'xaBack')
+  const icon = (phone = false) => h('svg', { viewBox: '0 0 24 24', width: 25, height: 25, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, 'aria-hidden': true },
+    h('rect', phone ? { x: 6, y: 2, width: 12, height: 20, rx: 2 } : { x: 2, y: 3, width: 20, height: 14, rx: 2 }),
+    h('path', { d: phone ? 'M10 19h4' : 'M12 17v4m-5 0h10' }))
+  const state = (online: boolean, label?: string) => h('small', { className: 'xaState', 'data-online': online }, label ?? (online ? t('online') : t('offline')))
+  const retry = (action: () => void) => button(l('重试', 'Retry'), action)
+  function useRead<T>(read: () => Promise<T>, deps: unknown[]) {
+    const [data, setData] = React.useState<T | undefined>(undefined)
+    const [error, setError] = React.useState('')
+    const [version, setVersion] = React.useState(0)
+    React.useEffect(() => {
+      let active = true
+      setError(''); setData(undefined)
+      void read().then(value => { if (active) setData(value) }, e => { if (active) setError(reason(e)) })
+      return () => { active = false }
+    }, [...deps, version])
+    return { data, error, reload: () => setVersion(n => n + 1) }
+  }
+  function Chat({ host, workspace, session }: { host: RemoteDevice; workspace: Workspace; session: Session }) {
+    const target = { hostId: host.deviceId, workspaceId: workspace.workspaceId, sessionId: session.sessionId }
+    const models = useRead(() => call<Models>('panel.models', target), [])
+    const [history, setHistory] = React.useState<Message[]>([])
+    const [cursor, setCursor] = React.useState<History['cursor']>(null)
+    const [loaded, setLoaded] = React.useState(false)
+    const [draft, setDraft] = React.useState('')
+    const [error, setError] = React.useState('')
+    const [historyError, setHistoryError] = React.useState('')
+    const [refresh, setRefresh] = React.useState(0)
+    const [busy, setBusy] = React.useState(false)
+    const [paging, setPaging] = React.useState(false)
+    const [chosen, setChosen] = React.useState<Selection | undefined>(undefined)
+    const sending = React.useRef(false)
+    const attempt = React.useRef<{ text: string; requestId: string } | null>(null)
+    const firstPage = React.useRef(true)
+    const merge = (messages: Message[]) => setHistory(old => [...new Map([...old, ...messages].map(m => [m.seq, m])).values()].sort((a, b) => a.seq - b.seq))
+    React.useEffect(() => {
+      let active = true
+      let timer: ReturnType<typeof setTimeout>
+      const load = async () => {
+        try {
+          const page = await call<History>('panel.history', target)
+          if (!active) return
+          merge(page.messages)
+          if (firstPage.current) { setCursor(page.cursor); firstPage.current = false }
+          setLoaded(true); setHistoryError('')
+          timer = setTimeout(() => { if (active) void load() }, 5000)
+        } catch (e) { if (active) setHistoryError(reason(e)) }
+      }
+      void load()
+      return () => { active = false; clearTimeout(timer) }
+    }, [refresh])
+    const reconnect = async () => {
+      if (busy) return
+      setBusy(true); setError('')
+      try {
+        await call('panel.reconnect', { hostId: host.deviceId })
+        setChosen(undefined)
+        models.reload()
+        setRefresh(n => n + 1)
+      } catch (e) { setHistoryError(reason(e)) } finally { setBusy(false) }
+    }
+    const older = async () => {
+      if (!cursor || paging) return
+      setPaging(true)
+      try { const page = await call<History>('panel.history', { ...target, cursor }); merge(page.messages); setCursor(page.cursor) }
+      catch (e) { setError(reason(e)) } finally { setPaging(false) }
+    }
+    const send = async () => {
+      const text = draft.trim()
+      if (!text || sending.current) return
+      sending.current = true; setBusy(true); setError('')
+      if (attempt.current?.text !== text) attempt.current = { text, requestId: crypto.randomUUID() }
+      try { await call('panel.send', { ...target, ...attempt.current }); attempt.current = null; setDraft(''); setRefresh(n => n + 1) }
+      catch (e) { setError(reason(e)) } finally { sending.current = false; setBusy(false) }
+    }
+    const select = async (value: string) => {
+      if (!value) return
+      const [provider, model] = JSON.parse(value) as [string, string]
+      setBusy(true); setError('')
+      try { const result = await call<{ selected: Selection }>('panel.selectModel', { ...target, provider, model }); setChosen(result.selected) }
+      catch (e) { setError(reason(e)) } finally { setBusy(false) }
+    }
+    const selected = chosen ?? models.data?.current
+    return h('section', { className: 'xaChat' },
+      h('h2', null, session.title || l('未命名对话', 'Untitled conversation')),
+      h('div', { className: 'xaTranscript' }, cursor && button(l('加载更早的消息', 'Earlier messages'), () => void older(), paging),
+        !loaded && !historyError && h('p', null, l('读取对话中…', 'Loading conversation…')),
+        loaded && !history.length && h('p', null, l('还没有消息', 'No messages yet')),
+        ...history.map(m => h('article', { key: m.seq, 'data-role': m.role }, h('small', null, m.role === 'user' ? l('我', 'You') : m.role === 'tool' ? l('工具', 'Tool') : badge(session.agent)), h('p', null, m.text))),
+        errorBox(historyError), historyError && button(l('重新连接这台电脑', 'Reconnect to this computer'), () => void reconnect(), busy)),
+      errorBox(error), h('div', { className: 'xaComposer' },
+        h('textarea', { value: draft, disabled: busy, placeholder: l('继续这段对话…', 'Continue this conversation…'), 'aria-label': l('消息', 'Message'),
+          onChange: (e: Event) => setDraft((e.target as HTMLTextAreaElement).value) }),
+        h('div', { className: 'xaRow' }, h('small', null, host.name + ' · ' + badge(session.agent)),
+          h('select', { 'aria-label': l('远程模型', 'Remote model'), disabled: busy || !models.data?.groups.length,
+            value: selected ? JSON.stringify([selected.provider, selected.model]) : '', onChange: (e: Event) => void select((e.target as HTMLSelectElement).value) },
+          h('option', { value: '' }, models.error ? l('模型读取失败', 'Model lookup failed') : models.data ? l('选择模型', 'Choose model') : l('读取模型中…', 'Loading models…')),
+          ...(models.data?.groups ?? []).map(g => h('optgroup', { key: g.id, label: g.name }, ...g.models.map(m => h('option', { key: m.id, value: JSON.stringify([g.id, m.id]) }, m.name))))),
+          models.error && retry(models.reload), button(l('发送', 'Send'), () => void send(), busy || !loaded || !draft.trim() || !!historyError, 'xaPrimary')),
+        errorBox(models.error)))
+  }
+  function Tree({ host, open, selected }: { host: RemoteDevice; selected?: string; open: (w: Workspace, s: Session) => void }) {
+    const catalog = useRead(() => call<Workspace[]>('panel.catalog', { hostId: host.deviceId }), [])
+    const [adding, setAdding] = React.useState(false)
+    const [path, setPath] = React.useState('')
+    const [busy, setBusy] = React.useState(false)
+    const [error, setError] = React.useState('')
+    const create = async () => {
+      setBusy(true); setError('')
+      try { await call('panel.createWorkspace', { hostId: host.deviceId, path: path.trim() }); setAdding(false); catalog.reload() }
+      catch (e) { setError(reason(e)) } finally { setBusy(false) }
+    }
+    return h('section', { className: 'xaCard xaTree' },
+      h('header', { className: 'xaRow' }, icon(), h('h2', null, host.name), state(!catalog.error && host.online)),
+      h('div', { className: 'xaRow' }, h('h3', null, l('工作区', 'Workspaces')), button(l('刷新', 'Refresh'), catalog.reload, busy || !catalog.data), button(l('＋ 新建工作区', '+ Workspace'), () => setAdding(!adding), busy || !catalog.data)),
+      adding && h('form', { onSubmit: (e: Event) => { e.preventDefault(); if (path.trim() && !busy) void create() } },
+        h('input', { value: path, autoFocus: true, placeholder: l('远程电脑上的绝对路径', 'Absolute path on remote computer'), 'aria-label': l('工作目录', 'Working directory'), onChange: (e: Event) => setPath((e.target as HTMLInputElement).value) }),
+        h('button', { disabled: busy || !path.trim() }, l('创建', 'Create'))),
+      errorBox(error), catalog.error && h('div', null, h('strong', null, l('无法连接这台电脑', 'Unable to reach this computer')), errorBox(catalog.error), retry(catalog.reload)),
+      !catalog.data && !catalog.error && h('p', null, l('正在读取远程工作区…', 'Loading remote workspaces…')),
+      catalog.data?.length === 0 && h('p', null, l('这台电脑还没有工作区', 'No workspaces on this computer')),
+      ...(catalog.data ?? []).map((w, i) => h('details', { key: w.workspaceId, open: selected ? w.sessions.some(s => s.sessionId === selected) : i === 0 || undefined },
+        h('summary', { title: w.path }, w.title, h('small', null, String(w.sessions.length))),
+        !w.sessions.length && h('p', null, l('这个工作区还没有对话', 'No conversations in this workspace')),
+        ...w.sessions.map(s => h('button', { type: 'button', className: 'xaSession', key: s.sessionId, 'aria-current': selected === s.sessionId ? 'page' : undefined, onClick: () => open(w, s) },
+          h('span', null, s.title || l('未命名对话', 'Untitled conversation')), h('small', { 'data-agent': s.agent }, badge(s.agent)))))))
+  }
+  function Devices({ onBack, localId }: { onBack: () => void; localId?: string }) {
+    const devices = useRead(() => call<RemoteDevice[]>('devices'), [])
+    const hosts = devices.data?.filter(d => d.deviceId !== localId) ?? []
+    const [id, setId] = React.useState('')
+    const host = hosts.find(d => d.deviceId === id) ?? hosts.find(d => d.online) ?? hosts[0]
+    const [chat, setChat] = React.useState<{ host: RemoteDevice; w: Workspace; s: Session } | null>(null)
+    const tree = host?.online ? h(Tree, { key: host.deviceId, host, selected: chat?.s.sessionId,
+      open: (w: Workspace, s: Session) => setChat({ host, w, s }) }) : null
+    if (chat) return h(React.Fragment, null,
+      back(chat.host.name + ' / ' + chat.w.title, () => setChat(null)),
+      h('div', { className: 'xaConversation' }, tree, h(Chat, { key: chat.s.sessionId, host: chat.host, workspace: chat.w, session: chat.s })))
+    return h(React.Fragment, null, back('Xagent', onBack), h('h1', null, l('连接其他电脑', 'Connect to a computer')),
+      h('div', { className: 'xaSplit' }, h('nav', { className: 'xaCard xaHosts' },
+        h('div', { className: 'xaRow' }, h('h3', null, l('设备', 'Devices')), button(l('刷新', 'Refresh'), devices.reload)),
+        errorBox(devices.error), !hosts.length && !devices.error && h('p', null, devices.data ? l('没有其他电脑', 'No other computers') : l('正在查找设备…', 'Finding devices…')),
+        ...hosts.map(d => h('button', { type: 'button', key: d.deviceId, 'aria-pressed': host?.deviceId === d.deviceId, onClick: () => setId(d.deviceId) }, icon(), h('span', null, d.name, state(d.online))))),
+        host && (host.online ? tree :
+          h('section', { className: 'xaCard' }, h('h2', null, host.name), state(false), h('p', null, l('请确认远程电脑已开机并登录 Xagent。', 'Check that the computer is on and signed in to Xagent.')), retry(devices.reload)))))
+  }
+  return function Panel() {
+    const [status, setStatus] = React.useState<RemoteStatus | undefined>(undefined)
+    React.useEffect(() => feed.subscribe(setStatus), [])
+    const info = useRead(() => call<PluginSettingsView>('settings.get'), [status?.serverUrl, status?.deviceId, status?.host?.account, status?.host?.authorized])
+    const [remote, setRemote] = React.useState(false)
+    const [busy, setBusy] = React.useState(false)
+    const [error, setError] = React.useState('')
+    const invoke = async (action: string, payload?: unknown) => {
+      setError(''); setBusy(true)
+      try { await call(action, payload); setStatus(await call<RemoteStatus>('status')); info.reload() }
+      catch (e) { setError(reason(e)) } finally { setBusy(false) }
+    }
+    const enterDevices = async () => {
+      setError(''); setBusy(true)
+      try {
+        if (!info.data?.associations?.client && info.data?.associations?.host) await call('settings.role.set', { role: 'client' })
+        setRemote(true)
+      } catch (e) { setError(reason(e)) } finally { setBusy(false) }
+    }
+    const account = info.data?.associations?.client ?? info.data?.associations?.host ?? info.data?.association
+    const name = status?.deviceName || info.data?.deviceName || l('本机', 'This computer')
+    const clients = status?.host?.connectedClients ?? []
+    const loading = !info.data || !status
+    return h('main', { className: 'xaPanel' }, h('div', { className: 'xaContent' },
+      loading ? h('div', null, info.error ? errorBox(info.error) : l('正在读取设备信息…', 'Loading device…'), info.error && retry(info.reload)) :
+      status.startupError || status.controlUnavailable ? h('section', {className: 'xaCard'}, errorBox(status.startupError?.message || t('remoteControlUnavailable')), retry(() => void invoke('settings.startup.retry'))) :
+      !account && !status.host?.account ? h('section', { className: 'xaLogin' }, h('div', null, h('h1', null, 'Xagent'), h(Login, { t, control: call, serverUrl: status.serverUrl, hostOnly: status.host?.pairingHostOnly === true, onComplete: info.reload })), h('aside', null, icon(), h('h3', null, name), state(false, l('待授权', 'Awaiting authorization')))) :
+      remote ? h(Devices, { localId: status.host?.deviceId ?? status.deviceId, onBack: () => setRemote(false) }) :
+      h(React.Fragment, null, h('h1', null, 'Xagent'),
+        h('section', { className: 'xaCard xaRow' }, icon(), h('div', null, h('h2', null, name), state(!!status.host?.online)),
+          status.hostAuthorizationAvailable && h('label', { className: 'xaSwitch' }, l('允许其他设备连接', 'Allow other devices to connect'), h('input', { type: 'checkbox', role: 'switch', checked: !!status.host?.authorized, disabled: busy, onChange: (e: Event) => void invoke('host.authorization.set', { enabled: (e.target as HTMLInputElement).checked }) }))),
+        h('section', { className: 'xaCard' }, h('h3', null, l('已连接设备', 'Connected devices') + ' · ' + clients.length),
+          clients.length ? clients.map(d => h('div', { className: 'xaClient', key: d.deviceId }, icon(/android|ios|iphone|ipad/i.test(d.platform ?? '')), h('span', null, d.name), state(true, d.mode ?? t('connected')))) :
+          h('p', null, l('在手机上登录同一账号，选择「' + name + '」即可连接。', 'Sign in on your phone and select ' + name + ' to connect.')),
+          !status.host?.pairingHostOnly && button(l('连接其他电脑 →', 'Connect to another computer →'), () => { void enterDevices() }, busy, 'xaLink')),
+        h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('账号', 'Account')), account?.account ?? status.host?.account ?? t('connected')), button(l('退出登录', 'Sign out'), () => void invoke('settings.logout'), busy)),
+        status.mode === 'remote' && button(l('退出旧版远程模式', 'Leave remote desktop mode'), () => { void call('mode.set', { mode: 'local' }).then(() => window.location.reload(), e => setError(reason(e))) }),
+        errorBox(error))))
+  }
+}

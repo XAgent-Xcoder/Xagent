@@ -1704,6 +1704,360 @@ Minimum version required to store current data is: ` + bestVersion + `.
     };
   }
 
+  // packages/plugin/src/client/browser-login.ts
+  function createBrowserLogin(React) {
+    return function(props) {
+      let [flow, setFlow] = React.useState(void 0), [email, setEmail] = React.useState(""), [password, setPassword] = React.useState(""), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(void 0), run = React.useRef(0), prefix = props.hostOnly ? "host.browser." : "account.browser.", callbacks = React.useRef(props);
+      callbacks.current = props, React.useEffect(() => (run.current++, setFlow(void 0), setBusy(!1), setError(void 0), () => {
+        run.current++;
+      }), [props.serverUrl, props.disabled]), React.useEffect(() => {
+        if (!flow) return;
+        let active = !0, timer, delay = 2e3, finished = !1, poll = async () => {
+          try {
+            if (Date.now() >= flow.expiresAt) throw Error(props.t("browserLoginExpired"));
+            let result = await props.control(prefix + "poll", { requestId: flow.requestId });
+            if (!active) return;
+            if (result.status === "complete") {
+              finished = !0, await callbacks.current.onComplete(), active && setFlow(void 0);
+              return;
+            }
+            if (result.status !== "pending") throw Error(props.t("browserLoginExpired"));
+            delay = 2e3;
+          } catch (reason2) {
+            if (!active) return;
+            if (setError(reason2 instanceof Error ? reason2.message : String(reason2)), delay = Math.min(delay * 2, 3e4), Date.now() >= flow.expiresAt) {
+              setFlow(void 0);
+              return;
+            }
+          }
+          active && (timer = setTimeout(() => void poll(), delay));
+        };
+        return timer = setTimeout(() => void poll(), 2e3), () => {
+          active = !1, clearTimeout(timer), finished || props.control(prefix + "cancel", { requestId: flow.requestId }).catch(() => {
+          });
+        };
+      }, [flow, prefix]);
+      let start = async () => {
+        let popup = window.open("about:blank", "_blank");
+        popup && (popup.opener = null);
+        let generation = ++run.current;
+        setBusy(!0), setError(void 0);
+        try {
+          let result = await props.control(prefix + "start", {});
+          if (generation !== run.current) {
+            popup?.close(), props.control(prefix + "cancel", { requestId: result.requestId }).catch(() => {
+            });
+            return;
+          }
+          let url = new URL(result.loginUrl), fragment = new URLSearchParams(url.hash.slice(1));
+          fragment.set("login_provider", "google"), url.hash = fragment.toString(), result.loginUrl = url.href, popup && popup.location.replace(result.loginUrl), setFlow(result);
+        } catch (reason2) {
+          popup?.close(), generation === run.current && setError(reason2 instanceof Error ? reason2.message : String(reason2));
+        } finally {
+          generation === run.current && setBusy(!1);
+        }
+      }, signIn = async () => {
+        if (!(busy || flow || props.disabled || !email.trim() || !password)) {
+          setBusy(!0), setError(void 0);
+          try {
+            props.hostOnly ? await props.control("host.account.login", { email: email.trim(), password }) : await props.control("settings.configure", { role: "client", serverUrl: props.serverUrl || "https://agent.xcodex.vip", email: email.trim(), password }), setPassword(""), await callbacks.current.onComplete();
+          } catch (reason2) {
+            let message = reason2 instanceof Error ? reason2.message : String(reason2);
+            setError(message.includes("AUTH_INVALID") ? props.t("xcodexInvalidLogin") : message);
+          } finally {
+            setBusy(!1);
+          }
+        }
+      };
+      return React.createElement(
+        "div",
+        { className: "xcodexRemoteBrowserLogin" },
+        React.createElement("strong", null, props.t("browserLoginStart")),
+        React.createElement(
+          "form",
+          { className: "xcodexRemoteClientLogin", onSubmit: (event) => {
+            event.preventDefault(), signIn();
+          } },
+          React.createElement("input", { type: "email", required: !0, value: email, autoComplete: "username", placeholder: props.t("account"), "aria-label": props.t("account"), disabled: busy || !!flow || props.disabled, onChange: (event) => setEmail(event.target.value) }),
+          React.createElement("input", { type: "password", required: !0, value: password, autoComplete: "current-password", placeholder: props.t("password"), "aria-label": props.t("password"), disabled: busy || !!flow || props.disabled, onChange: (event) => setPassword(event.target.value) }),
+          React.createElement("button", { type: "submit", disabled: busy || !!flow || props.disabled || !email.trim() || !password }, props.t(busy ? "signingIn" : "startSignIn"))
+        ),
+        flow ? React.createElement(
+          React.Fragment,
+          null,
+          React.createElement("a", { href: flow.loginUrl, target: "_blank", rel: "noopener noreferrer" }, props.t("browserLoginOpen")),
+          React.createElement("p", { role: "status" }, props.t("browserLoginWaiting")),
+          React.createElement("button", { type: "button", onClick: () => setFlow(void 0) }, props.t("browserLoginCancel"))
+        ) : React.createElement("button", { type: "button", disabled: busy || props.disabled, onClick: () => void start() }, props.t(busy ? "signingIn" : "xcodexGoogleLogin")),
+        error ? React.createElement("p", { role: "alert", className: "xcodexRemoteError" }, error) : null
+      );
+    };
+  }
+
+  // packages/plugin/src/client/panel.ts
+  var reason = (e) => e instanceof Error ? e.message : String(e), badge = (id) => ["claude", "claude-code"].includes(id) ? "CC" : id === "dsh" ? "DSH" : id === "codex" ? "Codex" : id;
+  function createXagentPanel(React, call, feed, t, chinese) {
+    let h = React.createElement, l = (zh2, en2) => chinese ? zh2 : en2, Login = createBrowserLogin(React), errorBox = (error) => error ? h("p", { role: "alert", className: "xaError" }, error) : null, button = (label, click, disabled = !1, className = "") => h("button", { type: "button", onClick: click, disabled, className }, label), back = (label, click) => button("\u2039  " + label, click, !1, "xaBack"), icon = (phone = !1) => h(
+      "svg",
+      { viewBox: "0 0 24 24", width: 25, height: 25, fill: "none", stroke: "currentColor", strokeWidth: 1.6, "aria-hidden": !0 },
+      h("rect", phone ? { x: 6, y: 2, width: 12, height: 20, rx: 2 } : { x: 2, y: 3, width: 20, height: 14, rx: 2 }),
+      h("path", { d: phone ? "M10 19h4" : "M12 17v4m-5 0h10" })
+    ), state = (online, label) => h("small", { className: "xaState", "data-online": online }, label ?? t(online ? "online" : "offline")), retry = (action) => button(l("\u91CD\u8BD5", "Retry"), action);
+    function useRead(read, deps) {
+      let [data, setData] = React.useState(void 0), [error, setError] = React.useState(""), [version, setVersion] = React.useState(0);
+      return React.useEffect(() => {
+        let active = !0;
+        return setError(""), setData(void 0), read().then((value) => {
+          active && setData(value);
+        }, (e) => {
+          active && setError(reason(e));
+        }), () => {
+          active = !1;
+        };
+      }, [...deps, version]), { data, error, reload: () => setVersion((n) => n + 1) };
+    }
+    function Chat({ host, workspace, session }) {
+      let target = { hostId: host.deviceId, workspaceId: workspace.workspaceId, sessionId: session.sessionId }, models = useRead(() => call("panel.models", target), []), [history, setHistory] = React.useState([]), [cursor, setCursor] = React.useState(null), [loaded, setLoaded] = React.useState(!1), [draft, setDraft] = React.useState(""), [error, setError] = React.useState(""), [historyError, setHistoryError] = React.useState(""), [refresh, setRefresh] = React.useState(0), [busy, setBusy] = React.useState(!1), [paging, setPaging] = React.useState(!1), [chosen, setChosen] = React.useState(void 0), sending = React.useRef(!1), attempt = React.useRef(null), firstPage = React.useRef(!0), merge = (messages) => setHistory((old) => [...new Map([...old, ...messages].map((m) => [m.seq, m])).values()].sort((a, b) => a.seq - b.seq));
+      React.useEffect(() => {
+        let active = !0, timer, load = async () => {
+          try {
+            let page = await call("panel.history", target);
+            if (!active) return;
+            merge(page.messages), firstPage.current && (setCursor(page.cursor), firstPage.current = !1), setLoaded(!0), setHistoryError(""), timer = setTimeout(() => {
+              active && load();
+            }, 5e3);
+          } catch (e) {
+            active && setHistoryError(reason(e));
+          }
+        };
+        return load(), () => {
+          active = !1, clearTimeout(timer);
+        };
+      }, [refresh]);
+      let reconnect = async () => {
+        if (!busy) {
+          setBusy(!0), setError("");
+          try {
+            await call("panel.reconnect", { hostId: host.deviceId }), setChosen(void 0), models.reload(), setRefresh((n) => n + 1);
+          } catch (e) {
+            setHistoryError(reason(e));
+          } finally {
+            setBusy(!1);
+          }
+        }
+      }, older = async () => {
+        if (!(!cursor || paging)) {
+          setPaging(!0);
+          try {
+            let page = await call("panel.history", { ...target, cursor });
+            merge(page.messages), setCursor(page.cursor);
+          } catch (e) {
+            setError(reason(e));
+          } finally {
+            setPaging(!1);
+          }
+        }
+      }, send = async () => {
+        let text = draft.trim();
+        if (!(!text || sending.current)) {
+          sending.current = !0, setBusy(!0), setError(""), attempt.current?.text !== text && (attempt.current = { text, requestId: crypto.randomUUID() });
+          try {
+            await call("panel.send", { ...target, ...attempt.current }), attempt.current = null, setDraft(""), setRefresh((n) => n + 1);
+          } catch (e) {
+            setError(reason(e));
+          } finally {
+            sending.current = !1, setBusy(!1);
+          }
+        }
+      }, select = async (value) => {
+        if (!value) return;
+        let [provider, model] = JSON.parse(value);
+        setBusy(!0), setError("");
+        try {
+          let result = await call("panel.selectModel", { ...target, provider, model });
+          setChosen(result.selected);
+        } catch (e) {
+          setError(reason(e));
+        } finally {
+          setBusy(!1);
+        }
+      }, selected = chosen ?? models.data?.current;
+      return h(
+        "section",
+        { className: "xaChat" },
+        h("h2", null, session.title || l("\u672A\u547D\u540D\u5BF9\u8BDD", "Untitled conversation")),
+        h(
+          "div",
+          { className: "xaTranscript" },
+          cursor && button(l("\u52A0\u8F7D\u66F4\u65E9\u7684\u6D88\u606F", "Earlier messages"), () => void older(), paging),
+          !loaded && !historyError && h("p", null, l("\u8BFB\u53D6\u5BF9\u8BDD\u4E2D\u2026", "Loading conversation\u2026")),
+          loaded && !history.length && h("p", null, l("\u8FD8\u6CA1\u6709\u6D88\u606F", "No messages yet")),
+          ...history.map((m) => h("article", { key: m.seq, "data-role": m.role }, h("small", null, m.role === "user" ? l("\u6211", "You") : m.role === "tool" ? l("\u5DE5\u5177", "Tool") : badge(session.agent)), h("p", null, m.text))),
+          errorBox(historyError),
+          historyError && button(l("\u91CD\u65B0\u8FDE\u63A5\u8FD9\u53F0\u7535\u8111", "Reconnect to this computer"), () => void reconnect(), busy)
+        ),
+        errorBox(error),
+        h(
+          "div",
+          { className: "xaComposer" },
+          h("textarea", {
+            value: draft,
+            disabled: busy,
+            placeholder: l("\u7EE7\u7EED\u8FD9\u6BB5\u5BF9\u8BDD\u2026", "Continue this conversation\u2026"),
+            "aria-label": l("\u6D88\u606F", "Message"),
+            onChange: (e) => setDraft(e.target.value)
+          }),
+          h(
+            "div",
+            { className: "xaRow" },
+            h("small", null, host.name + " \xB7 " + badge(session.agent)),
+            h(
+              "select",
+              {
+                "aria-label": l("\u8FDC\u7A0B\u6A21\u578B", "Remote model"),
+                disabled: busy || !models.data?.groups.length,
+                value: selected ? JSON.stringify([selected.provider, selected.model]) : "",
+                onChange: (e) => void select(e.target.value)
+              },
+              h("option", { value: "" }, models.error ? l("\u6A21\u578B\u8BFB\u53D6\u5931\u8D25", "Model lookup failed") : models.data ? l("\u9009\u62E9\u6A21\u578B", "Choose model") : l("\u8BFB\u53D6\u6A21\u578B\u4E2D\u2026", "Loading models\u2026")),
+              ...(models.data?.groups ?? []).map((g) => h("optgroup", { key: g.id, label: g.name }, ...g.models.map((m) => h("option", { key: m.id, value: JSON.stringify([g.id, m.id]) }, m.name))))
+            ),
+            models.error && retry(models.reload),
+            button(l("\u53D1\u9001", "Send"), () => void send(), busy || !loaded || !draft.trim() || !!historyError, "xaPrimary")
+          ),
+          errorBox(models.error)
+        )
+      );
+    }
+    function Tree({ host, open, selected }) {
+      let catalog = useRead(() => call("panel.catalog", { hostId: host.deviceId }), []), [adding, setAdding] = React.useState(!1), [path, setPath] = React.useState(""), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(""), create = async () => {
+        setBusy(!0), setError("");
+        try {
+          await call("panel.createWorkspace", { hostId: host.deviceId, path: path.trim() }), setAdding(!1), catalog.reload();
+        } catch (e) {
+          setError(reason(e));
+        } finally {
+          setBusy(!1);
+        }
+      };
+      return h(
+        "section",
+        { className: "xaCard xaTree" },
+        h("header", { className: "xaRow" }, icon(), h("h2", null, host.name), state(!catalog.error && host.online)),
+        h("div", { className: "xaRow" }, h("h3", null, l("\u5DE5\u4F5C\u533A", "Workspaces")), button(l("\u5237\u65B0", "Refresh"), catalog.reload, busy || !catalog.data), button(l("\uFF0B \u65B0\u5EFA\u5DE5\u4F5C\u533A", "+ Workspace"), () => setAdding(!adding), busy || !catalog.data)),
+        adding && h(
+          "form",
+          { onSubmit: (e) => {
+            e.preventDefault(), path.trim() && !busy && create();
+          } },
+          h("input", { value: path, autoFocus: !0, placeholder: l("\u8FDC\u7A0B\u7535\u8111\u4E0A\u7684\u7EDD\u5BF9\u8DEF\u5F84", "Absolute path on remote computer"), "aria-label": l("\u5DE5\u4F5C\u76EE\u5F55", "Working directory"), onChange: (e) => setPath(e.target.value) }),
+          h("button", { disabled: busy || !path.trim() }, l("\u521B\u5EFA", "Create"))
+        ),
+        errorBox(error),
+        catalog.error && h("div", null, h("strong", null, l("\u65E0\u6CD5\u8FDE\u63A5\u8FD9\u53F0\u7535\u8111", "Unable to reach this computer")), errorBox(catalog.error), retry(catalog.reload)),
+        !catalog.data && !catalog.error && h("p", null, l("\u6B63\u5728\u8BFB\u53D6\u8FDC\u7A0B\u5DE5\u4F5C\u533A\u2026", "Loading remote workspaces\u2026")),
+        catalog.data?.length === 0 && h("p", null, l("\u8FD9\u53F0\u7535\u8111\u8FD8\u6CA1\u6709\u5DE5\u4F5C\u533A", "No workspaces on this computer")),
+        ...(catalog.data ?? []).map((w, i) => h(
+          "details",
+          { key: w.workspaceId, open: selected ? w.sessions.some((s) => s.sessionId === selected) : i === 0 || void 0 },
+          h("summary", { title: w.path }, w.title, h("small", null, String(w.sessions.length))),
+          !w.sessions.length && h("p", null, l("\u8FD9\u4E2A\u5DE5\u4F5C\u533A\u8FD8\u6CA1\u6709\u5BF9\u8BDD", "No conversations in this workspace")),
+          ...w.sessions.map((s) => h(
+            "button",
+            { type: "button", className: "xaSession", key: s.sessionId, "aria-current": selected === s.sessionId ? "page" : void 0, onClick: () => open(w, s) },
+            h("span", null, s.title || l("\u672A\u547D\u540D\u5BF9\u8BDD", "Untitled conversation")),
+            h("small", { "data-agent": s.agent }, badge(s.agent))
+          ))
+        ))
+      );
+    }
+    function Devices({ onBack, localId }) {
+      let devices = useRead(() => call("devices"), []), hosts = devices.data?.filter((d) => d.deviceId !== localId) ?? [], [id, setId] = React.useState(""), host = hosts.find((d) => d.deviceId === id) ?? hosts.find((d) => d.online) ?? hosts[0], [chat, setChat] = React.useState(null), tree = host?.online ? h(Tree, {
+        key: host.deviceId,
+        host,
+        selected: chat?.s.sessionId,
+        open: (w, s) => setChat({ host, w, s })
+      }) : null;
+      return chat ? h(
+        React.Fragment,
+        null,
+        back(chat.host.name + " / " + chat.w.title, () => setChat(null)),
+        h("div", { className: "xaConversation" }, tree, h(Chat, { key: chat.s.sessionId, host: chat.host, workspace: chat.w, session: chat.s }))
+      ) : h(
+        React.Fragment,
+        null,
+        back("Xagent", onBack),
+        h("h1", null, l("\u8FDE\u63A5\u5176\u4ED6\u7535\u8111", "Connect to a computer")),
+        h(
+          "div",
+          { className: "xaSplit" },
+          h(
+            "nav",
+            { className: "xaCard xaHosts" },
+            h("div", { className: "xaRow" }, h("h3", null, l("\u8BBE\u5907", "Devices")), button(l("\u5237\u65B0", "Refresh"), devices.reload)),
+            errorBox(devices.error),
+            !hosts.length && !devices.error && h("p", null, devices.data ? l("\u6CA1\u6709\u5176\u4ED6\u7535\u8111", "No other computers") : l("\u6B63\u5728\u67E5\u627E\u8BBE\u5907\u2026", "Finding devices\u2026")),
+            ...hosts.map((d) => h("button", { type: "button", key: d.deviceId, "aria-pressed": host?.deviceId === d.deviceId, onClick: () => setId(d.deviceId) }, icon(), h("span", null, d.name, state(d.online))))
+          ),
+          host && (host.online ? tree : h("section", { className: "xaCard" }, h("h2", null, host.name), state(!1), h("p", null, l("\u8BF7\u786E\u8BA4\u8FDC\u7A0B\u7535\u8111\u5DF2\u5F00\u673A\u5E76\u767B\u5F55 Xagent\u3002", "Check that the computer is on and signed in to Xagent.")), retry(devices.reload)))
+        )
+      );
+    }
+    return function() {
+      let [status, setStatus] = React.useState(void 0);
+      React.useEffect(() => feed.subscribe(setStatus), []);
+      let info = useRead(() => call("settings.get"), [status?.serverUrl, status?.deviceId, status?.host?.account, status?.host?.authorized]), [remote, setRemote] = React.useState(!1), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(""), invoke = async (action, payload) => {
+        setError(""), setBusy(!0);
+        try {
+          await call(action, payload), setStatus(await call("status")), info.reload();
+        } catch (e) {
+          setError(reason(e));
+        } finally {
+          setBusy(!1);
+        }
+      }, enterDevices = async () => {
+        setError(""), setBusy(!0);
+        try {
+          !info.data?.associations?.client && info.data?.associations?.host && await call("settings.role.set", { role: "client" }), setRemote(!0);
+        } catch (e) {
+          setError(reason(e));
+        } finally {
+          setBusy(!1);
+        }
+      }, account = info.data?.associations?.client ?? info.data?.associations?.host ?? info.data?.association, name = status?.deviceName || info.data?.deviceName || l("\u672C\u673A", "This computer"), clients = status?.host?.connectedClients ?? [], loading = !info.data || !status;
+      return h("main", { className: "xaPanel" }, h(
+        "div",
+        { className: "xaContent" },
+        loading ? h("div", null, info.error ? errorBox(info.error) : l("\u6B63\u5728\u8BFB\u53D6\u8BBE\u5907\u4FE1\u606F\u2026", "Loading device\u2026"), info.error && retry(info.reload)) : status.startupError || status.controlUnavailable ? h("section", { className: "xaCard" }, errorBox(status.startupError?.message || t("remoteControlUnavailable")), retry(() => void invoke("settings.startup.retry"))) : !account && !status.host?.account ? h("section", { className: "xaLogin" }, h("div", null, h("h1", null, "Xagent"), h(Login, { t, control: call, serverUrl: status.serverUrl, hostOnly: status.host?.pairingHostOnly === !0, onComplete: info.reload })), h("aside", null, icon(), h("h3", null, name), state(!1, l("\u5F85\u6388\u6743", "Awaiting authorization")))) : remote ? h(Devices, { localId: status.host?.deviceId ?? status.deviceId, onBack: () => setRemote(!1) }) : h(
+          React.Fragment,
+          null,
+          h("h1", null, "Xagent"),
+          h(
+            "section",
+            { className: "xaCard xaRow" },
+            icon(),
+            h("div", null, h("h2", null, name), state(!!status.host?.online)),
+            status.hostAuthorizationAvailable && h("label", { className: "xaSwitch" }, l("\u5141\u8BB8\u5176\u4ED6\u8BBE\u5907\u8FDE\u63A5", "Allow other devices to connect"), h("input", { type: "checkbox", role: "switch", checked: !!status.host?.authorized, disabled: busy, onChange: (e) => void invoke("host.authorization.set", { enabled: e.target.checked }) }))
+          ),
+          h(
+            "section",
+            { className: "xaCard" },
+            h("h3", null, l("\u5DF2\u8FDE\u63A5\u8BBE\u5907", "Connected devices") + " \xB7 " + clients.length),
+            clients.length ? clients.map((d) => h("div", { className: "xaClient", key: d.deviceId }, icon(/android|ios|iphone|ipad/i.test(d.platform ?? "")), h("span", null, d.name), state(!0, d.mode ?? t("connected")))) : h("p", null, l("\u5728\u624B\u673A\u4E0A\u767B\u5F55\u540C\u4E00\u8D26\u53F7\uFF0C\u9009\u62E9\u300C" + name + "\u300D\u5373\u53EF\u8FDE\u63A5\u3002", "Sign in on your phone and select " + name + " to connect.")),
+            !status.host?.pairingHostOnly && button(l("\u8FDE\u63A5\u5176\u4ED6\u7535\u8111 \u2192", "Connect to another computer \u2192"), () => {
+              enterDevices();
+            }, busy, "xaLink")
+          ),
+          h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u8D26\u53F7", "Account")), account?.account ?? status.host?.account ?? t("connected")), button(l("\u9000\u51FA\u767B\u5F55", "Sign out"), () => void invoke("settings.logout"), busy)),
+          status.mode === "remote" && button(l("\u9000\u51FA\u65E7\u7248\u8FDC\u7A0B\u6A21\u5F0F", "Leave remote desktop mode"), () => {
+            call("mode.set", { mode: "local" }).then(() => window.location.reload(), (e) => setError(reason(e)));
+          }),
+          errorBox(error)
+        )
+      ));
+    };
+  }
+
   // packages/plugin/src/client/chat-actions.ts
   function createChatActions(React, call, chinese) {
     return function({ sessionId }) {
@@ -1717,8 +2071,8 @@ Minimum version required to store current data is: ` + bestVersion + `.
             try {
               let value = await call("managedAgent.chatState", { sessionId });
               live && setState(value);
-            } catch (reason) {
-              live && (setState(void 0), unavailable = String(reason).includes("MANAGED_SESSION_NOT_FOUND"));
+            } catch (reason2) {
+              live && (setState(void 0), unavailable = String(reason2).includes("MANAGED_SESSION_NOT_FOUND"));
             } finally {
               pending = !1;
             }
@@ -1745,8 +2099,8 @@ Minimum version required to store current data is: ` + bestVersion + `.
             await call(endpoint, { sessionId, ...values });
             let value = await call("managedAgent.chatState", { sessionId });
             activeId.current === sessionId && (setState(value), setAnswers({}));
-          } catch (reason) {
-            activeId.current === sessionId && setError(reason instanceof Error ? reason.message : String(reason));
+          } catch (reason2) {
+            activeId.current === sessionId && setError(reason2 instanceof Error ? reason2.message : String(reason2));
           } finally {
             flight.current = !1, activeId.current === sessionId && setBusy(!1);
           }
@@ -1869,8 +2223,8 @@ Minimum version required to store current data is: ` + bestVersion + `.
               return typeof p.id == "string" && typeof p.label == "string" ? [{ id: p.id, label: p.label }] : [];
             }) : [] }] : [];
           }));
-        }).catch((reason) => {
-          active && setError(reason instanceof Error ? reason.message : String(reason));
+        }).catch((reason2) => {
+          active && setError(reason2 instanceof Error ? reason2.message : String(reason2));
         }).finally(() => {
           active && setLoading(!1);
         }), () => {
@@ -1897,8 +2251,8 @@ Minimum version required to store current data is: ` + bestVersion + `.
           if (typeof result.sessionId != "string") throw new Error(ctx.chinese ? "\u521B\u5EFA\u4F1A\u8BDD\u5931\u8D25" : "Session creation failed");
           if (await ctx.sessions.refresh?.(), !mounted.current || !ctx.workspaces.list.getSnapshot().items.some((item) => item.workspaceId === request.workspaceId)) return;
           ctx.open(result.sessionId), setAttempt(void 0), setExpanded(!1);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
+        } catch (reason2) {
+          setError(reason2 instanceof Error ? reason2.message : String(reason2));
         } finally {
           creating.current = !1, mounted.current && setBusy(!1);
         }
@@ -1914,7 +2268,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
           disabled: busy,
           title: ctx.chinese ? "\u9009\u62E9 Agent \u5E76\u65B0\u5EFA\u5BF9\u8BDD" : "Choose an Agent and create a session",
           onClick: () => setExpanded((value) => !value)
-        }, wide === !1 ? "+" : ctx.chinese ? "+ Agent \u5BF9\u8BDD" : "+ Agent session"),
+        }, wide === !1 ? "+" : ctx.chinese ? "\uFF0B \u65B0\u5EFA Agent \u5BF9\u8BDD" : "+ New Agent session"),
         expanded ? React.createElement(
           "div",
           { role: "menu", className: "xcodexManagedAgentMenu" },
@@ -1933,7 +2287,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
                 onChange: (event) => setChosenWorkspace(event.target.value || void 0)
               },
               React.createElement("option", { value: "" }, ctx.chinese ? "\u8BF7\u9009\u62E9\u5DE5\u4F5C\u533A" : "Choose workspace"),
-              ...workspaces.map((item) => React.createElement("option", { key: item.workspaceId, value: item.workspaceId }, item.path ?? item.title ?? item.workspaceId))
+              ...workspaces.map((item) => React.createElement("option", { key: item.workspaceId, value: item.workspaceId }, item.title || item.path || item.workspaceId))
             )
           ),
           loading ? React.createElement("div", { className: "xcodexManagedAgentStatus", role: "status" }, spinner(React), ctx.chinese ? "\u6B63\u5728\u52A0\u8F7D Agent\u2026" : "Loading Agents\u2026") : null,
@@ -1992,96 +2346,6 @@ Minimum version required to store current data is: ` + bestVersion + `.
       );
     }
     return { NewSession, SessionLogo };
-  }
-
-  // packages/plugin/src/client/browser-login.ts
-  function createBrowserLogin(React) {
-    return function(props) {
-      let [flow, setFlow] = React.useState(void 0), [email, setEmail] = React.useState(""), [password, setPassword] = React.useState(""), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(void 0), run = React.useRef(0), prefix = props.hostOnly ? "host.browser." : "account.browser.", callbacks = React.useRef(props);
-      callbacks.current = props, React.useEffect(() => (run.current++, setFlow(void 0), setBusy(!1), setError(void 0), () => {
-        run.current++;
-      }), [props.serverUrl, props.disabled]), React.useEffect(() => {
-        if (!flow) return;
-        let active = !0, timer, delay = 2e3, finished = !1, poll = async () => {
-          try {
-            if (Date.now() >= flow.expiresAt) throw Error(props.t("browserLoginExpired"));
-            let result = await props.control(prefix + "poll", { requestId: flow.requestId });
-            if (!active) return;
-            if (result.status === "complete") {
-              finished = !0, await callbacks.current.onComplete(), active && setFlow(void 0);
-              return;
-            }
-            if (result.status !== "pending") throw Error(props.t("browserLoginExpired"));
-            delay = 2e3;
-          } catch (reason) {
-            if (!active) return;
-            if (setError(reason instanceof Error ? reason.message : String(reason)), delay = Math.min(delay * 2, 3e4), Date.now() >= flow.expiresAt) {
-              setFlow(void 0);
-              return;
-            }
-          }
-          active && (timer = setTimeout(() => void poll(), delay));
-        };
-        return timer = setTimeout(() => void poll(), 2e3), () => {
-          active = !1, clearTimeout(timer), finished || props.control(prefix + "cancel", { requestId: flow.requestId }).catch(() => {
-          });
-        };
-      }, [flow, prefix]);
-      let start = async () => {
-        let popup = window.open("about:blank", "_blank");
-        popup && (popup.opener = null);
-        let generation = ++run.current;
-        setBusy(!0), setError(void 0);
-        try {
-          let result = await props.control(prefix + "start", {});
-          if (generation !== run.current) {
-            popup?.close(), props.control(prefix + "cancel", { requestId: result.requestId }).catch(() => {
-            });
-            return;
-          }
-          let url = new URL(result.loginUrl), fragment = new URLSearchParams(url.hash.slice(1));
-          fragment.set("login_provider", "google"), url.hash = fragment.toString(), result.loginUrl = url.href, popup && popup.location.replace(result.loginUrl), setFlow(result);
-        } catch (reason) {
-          popup?.close(), generation === run.current && setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          generation === run.current && setBusy(!1);
-        }
-      }, signIn = async () => {
-        if (!(busy || flow || props.disabled || !email.trim() || !password)) {
-          setBusy(!0), setError(void 0);
-          try {
-            props.hostOnly ? await props.control("host.account.login", { email: email.trim(), password }) : await props.control("settings.configure", { role: "client", serverUrl: props.serverUrl || "https://agent.xcodex.vip", email: email.trim(), password }), setPassword(""), await callbacks.current.onComplete();
-          } catch (reason) {
-            let message = reason instanceof Error ? reason.message : String(reason);
-            setError(message.includes("AUTH_INVALID") ? props.t("xcodexInvalidLogin") : message);
-          } finally {
-            setBusy(!1);
-          }
-        }
-      };
-      return React.createElement(
-        "div",
-        { className: "xcodexRemoteBrowserLogin" },
-        React.createElement("strong", null, props.t("browserLoginStart")),
-        React.createElement(
-          "form",
-          { className: "xcodexRemoteClientLogin", onSubmit: (event) => {
-            event.preventDefault(), signIn();
-          } },
-          React.createElement("input", { type: "email", required: !0, value: email, autoComplete: "username", placeholder: props.t("account"), "aria-label": props.t("account"), disabled: busy || !!flow || props.disabled, onChange: (event) => setEmail(event.target.value) }),
-          React.createElement("input", { type: "password", required: !0, value: password, autoComplete: "current-password", placeholder: props.t("password"), "aria-label": props.t("password"), disabled: busy || !!flow || props.disabled, onChange: (event) => setPassword(event.target.value) }),
-          React.createElement("button", { type: "submit", disabled: busy || !!flow || props.disabled || !email.trim() || !password }, props.t(busy ? "signingIn" : "startSignIn"))
-        ),
-        flow ? React.createElement(
-          React.Fragment,
-          null,
-          React.createElement("a", { href: flow.loginUrl, target: "_blank", rel: "noopener noreferrer" }, props.t("browserLoginOpen")),
-          React.createElement("p", { role: "status" }, props.t("browserLoginWaiting")),
-          React.createElement("button", { type: "button", onClick: () => setFlow(void 0) }, props.t("browserLoginCancel"))
-        ) : React.createElement("button", { type: "button", disabled: busy || props.disabled, onClick: () => void start() }, props.t(busy ? "signingIn" : "xcodexGoogleLogin")),
-        error ? React.createElement("p", { role: "alert", className: "xcodexRemoteError" }, error) : null
-      );
-    };
   }
 
   // packages/plugin/src/client/portal.ts
@@ -2150,7 +2414,7 @@ If a code was sent, recover the original submission without changing it.`,
     previewLocalOnly: "Preview requires Desktop or a browser connected to Harness on this computer.",
     settings: "Settings",
     pluginTitle: "Xagent",
-    pluginDescription: "P2P-based, end-to-end encrypted remote access to DeepSeek Harness, CodeX, Claude Code, Pi, and other workspaces from web and mobile clients.",
+    pluginDescription: "Connect your work computer and continue your agent sessions from your phone.",
     openPluginSettings: "Remote settings",
     expandSettings: "Show settings: {name}",
     collapseSettings: "Hide settings: {name}",
@@ -2509,15 +2773,15 @@ If a code was sent, recover the original submission without changing it.`,
     previewPort: "Host \u7AEF\u53E3",
     previewLocalOnly: "\u9884\u89C8\u9700\u8981 Desktop\uFF0C\u6216\u8FDE\u63A5\u5230\u672C\u673A Harness \u7684\u6D4F\u89C8\u5668\u3002",
     settings: "\u8BBE\u7F6E",
-    pluginTitle: "DeepSeek \u8FDC\u7A0B\u8FDE\u63A5",
-    pluginDescription: "\u57FA\u4E8E P2P \u7F51\u7EDC\uFF0C\u4F7F\u7528\u7AEF\u5230\u7AEF\u52A0\u5BC6\u8FDC\u7A0B\u8BBF\u95EE DeepSeek Harness\u3001CodeX\u3001Claude Code\u3001Pi \u7B49\u5DE5\u4F5C\u533A\uFF0C\u652F\u6301Web\u548C\u79FB\u52A8\u7AEF\u3002",
+    pluginTitle: "Xagent",
+    pluginDescription: "\u8FDE\u63A5\u5DE5\u4F5C\u7535\u8111\uFF0C\u4ECE\u624B\u673A\u7EE7\u7EED\u5DF2\u6709\u7684 Agent \u4F1A\u8BDD\u3002",
     openPluginSettings: "\u8FDC\u7A0B\u8BBE\u7F6E",
     expandSettings: "\u5C55\u5F00\u8BBE\u7F6E\uFF1A{name}",
     collapseSettings: "\u6536\u8D77\u8BBE\u7F6E\uFF1A{name}",
     unsaved: "\u672A\u4FDD\u5B58",
     associated: "\u5DF2\u6388\u6743",
     authorizationComplete: "\u5DF2\u5B8C\u6210\u6388\u6743",
-    loadingSettings: "\u6B63\u5728\u52A0\u8F7D DeepSeek \u8FDC\u7A0B\u8FDE\u63A5\u8BBE\u7F6E\u2026",
+    loadingSettings: "\u6B63\u5728\u52A0\u8F7D Xagent \u8BBE\u7F6E\u2026",
     mode: "\u6A21\u5F0F",
     pluginMode: "\u63D2\u4EF6\u6A21\u5F0F",
     host: "\u4E3B\u673A",
@@ -2951,19 +3215,19 @@ If a code was sent, recover the original submission without changing it.`,
     let match = /^Remote storage ownership could not be verified; nothing was moved\. Inspect the legacy directory manually\. Unexpected entry "([A-Za-z0-9._-]{1,160})" was found\.$/.exec(message);
     return match === null ? t("storageConflict") : t("storageConflictEntry", { name: match[1] });
   }
-  function messageOf(reason, t) {
-    if (typeof reason == "object" && reason !== null && "code" in reason && typeof reason.code == "string") {
-      if (reason.code === "CONNECTION_FAILED") return t("serverUnavailableError");
-      if (reason.code === "IDENTITY_INVALID") return t("identityCorrupted");
-      if (reason.code === "SERVER_CREDENTIALS_INVALID") return t("credentialsCorrupted");
-      if (reason.code === "IDENTITY_LOCKED") return t("identityLocked");
-      if (reason.code === "STORAGE_CONFLICT") {
-        let message = "message" in reason && typeof reason.message == "string" ? reason.message : "";
+  function messageOf(reason2, t) {
+    if (typeof reason2 == "object" && reason2 !== null && "code" in reason2 && typeof reason2.code == "string") {
+      if (reason2.code === "CONNECTION_FAILED") return t("serverUnavailableError");
+      if (reason2.code === "IDENTITY_INVALID") return t("identityCorrupted");
+      if (reason2.code === "SERVER_CREDENTIALS_INVALID") return t("credentialsCorrupted");
+      if (reason2.code === "IDENTITY_LOCKED") return t("identityLocked");
+      if (reason2.code === "STORAGE_CONFLICT") {
+        let message = "message" in reason2 && typeof reason2.message == "string" ? reason2.message : "";
         return storageConflictMessage(message, t);
       }
-      if (reason.code === "SERVER_CREDENTIALS_BUSY") return t("connectionCredentialsBusy");
+      if (reason2.code === "SERVER_CREDENTIALS_BUSY") return t("connectionCredentialsBusy");
     }
-    return reason instanceof Error ? reason.message : String(reason);
+    return reason2 instanceof Error ? reason2.message : String(reason2);
   }
   function formatPlatform(value) {
     let normalized = value.toLowerCase();
@@ -3357,9 +3621,9 @@ If a code was sent, recover the original submission without changing it.`,
               sessionId: view?.sessionId,
               ...action === "confirm" && !retry2 ? { verificationCode: code } : {}
             }));
-          } catch (reason) {
+          } catch (reason2) {
             if (mounted.current) {
-              let e = reason;
+              let e = reason2;
               setError(t(e.code === "PAIRING_UNSUPPORTED" || e.details?.remoteCode === "PAIRING_UNSUPPORTED" ? "pairingUnsupported" : "pairingError"));
             }
           } finally {
@@ -3442,10 +3706,6 @@ If a code was sent, recover the original submission without changing it.`,
 
   // packages/plugin/src/client/settings.ts
   var import_qrcode2 = __toESM(require_browser(), 1);
-  var sidebarEntryChoices = [
-    { value: "standard", label: "sidebarEntryStandard" },
-    { value: "compact", label: "sidebarEntryCompact" }
-  ];
   function createRemotePluginOptions(React) {
     let BrowserLogin = createBrowserLogin(React), ServerNotice = createServerNotice(React), HostPairingPanel = createHostPairingPanel(React);
     function RemotePluginOptions(props) {
@@ -3455,7 +3715,7 @@ If a code was sent, recover the original submission without changing it.`,
         subscribeStatus,
         getStatusSnapshot,
         getStatusSnapshot
-      ), [open, setOpen] = React.useState(props.view === "page"), [serverUrl, setServerUrl] = React.useState(""), [savingServer, setSavingServer] = React.useState(!1), [editingServer, setEditingServer] = React.useState(!1), serverDraftEdited = React.useRef(!1), [remoteToolsBusy, setRemoteToolsBusy] = React.useState(!1), [remoteToolsEnabled, setRemoteToolsEnabled] = React.useState(!0), [associations, setAssociations] = React.useState({}), [loaded, setLoaded] = React.useState(!1), [writable, setWritable] = React.useState(!1), [busy, setBusy] = React.useState(!1), [terminalEnabled, setTerminalEnabled] = React.useState(!1), [debugBusy, setDebugBusy] = React.useState(!1), [debugLogging, setDebugLogging] = React.useState(!1), [resetBusy, setResetBusy] = React.useState(!1), [retryStartupBusy, setRetryStartupBusy] = React.useState(!1), [terminalBusy, setTerminalBusy] = React.useState(!1), [sidebarEntry, setSidebarEntry] = React.useState(() => props.sidebarEntry?.read?.() ?? "standard"), [sidebarEntryBusy, setSidebarEntryBusy] = React.useState(!1), [acpBackends, setAcpBackends] = React.useState([]), [acpAvailability, setAcpAvailability] = React.useState({}), [acpChecking, setAcpChecking] = React.useState({}), [acpInstalling, setAcpInstalling] = React.useState({}), [acpCheckResults, setAcpCheckResults] = React.useState({}), [reconnectBusy, setReconnectBusy] = React.useState(!1), [hostStatus, setHostStatus] = React.useState(void 0), [hostName, setHostName] = React.useState(""), [hostDeviceId, setHostDeviceId] = React.useState(""), [notice, setNotice] = React.useState(void 0), [error, setError] = React.useState(void 0), [settingsView, setSettingsView] = React.useState(void 0), [signInOpen, setSignInOpen] = React.useState(!1), [loginEmail, setLoginEmail] = React.useState(""), [loginPassword, setLoginPassword] = React.useState(""), [loginMethod, setLoginMethod] = React.useState("password"), [oauthProviders, setOAuthProviders] = React.useState([]), [providersLoading, setProvidersLoading] = React.useState(!1), [providersFailed, setProvidersFailed] = React.useState(!1), [pairingServerUrl, setPairingServerUrl] = React.useState(void 0), [qrSession, setQrSession] = React.useState(void 0), [qrImage, setQrImage] = React.useState(void 0), [qrExpired, setQrExpired] = React.useState(!1), [qrFailed, setQrFailed] = React.useState(!1), [qrBusy, setQrBusy] = React.useState(!1), [qrCompleted, setQrCompleted] = React.useState(!1), [providerReload, setProviderReload] = React.useState(0), [completionReload, setCompletionReload] = React.useState(0), qrFlowRun = React.useRef(0), providerRequestRun = React.useRef(0), loginMethodManuallySelected = React.useRef(!1), associationReadRun = React.useRef(0), association = associations.client ?? associations.host;
+      ), [open, setOpen] = React.useState(props.view === "page"), [serverUrl, setServerUrl] = React.useState(""), [savingServer, setSavingServer] = React.useState(!1), [editingServer, setEditingServer] = React.useState(!1), serverDraftEdited = React.useRef(!1), [remoteToolsBusy, setRemoteToolsBusy] = React.useState(!1), [remoteToolsEnabled, setRemoteToolsEnabled] = React.useState(!0), [associations, setAssociations] = React.useState({}), [loaded, setLoaded] = React.useState(!1), [writable, setWritable] = React.useState(!1), [busy, setBusy] = React.useState(!1), [terminalEnabled, setTerminalEnabled] = React.useState(!1), [debugBusy, setDebugBusy] = React.useState(!1), [debugLogging, setDebugLogging] = React.useState(!1), [resetBusy, setResetBusy] = React.useState(!1), [retryStartupBusy, setRetryStartupBusy] = React.useState(!1), [terminalBusy, setTerminalBusy] = React.useState(!1), [acpBackends, setAcpBackends] = React.useState([]), [acpAvailability, setAcpAvailability] = React.useState({}), [acpChecking, setAcpChecking] = React.useState({}), [acpInstalling, setAcpInstalling] = React.useState({}), [acpCheckResults, setAcpCheckResults] = React.useState({}), [reconnectBusy, setReconnectBusy] = React.useState(!1), [hostStatus, setHostStatus] = React.useState(void 0), [hostName, setHostName] = React.useState(""), [hostDeviceId, setHostDeviceId] = React.useState(""), [notice, setNotice] = React.useState(void 0), [error, setError] = React.useState(void 0), [settingsView, setSettingsView] = React.useState(void 0), [signInOpen, setSignInOpen] = React.useState(!1), [loginEmail, setLoginEmail] = React.useState(""), [loginPassword, setLoginPassword] = React.useState(""), [loginMethod, setLoginMethod] = React.useState("password"), [oauthProviders, setOAuthProviders] = React.useState([]), [providersLoading, setProvidersLoading] = React.useState(!1), [providersFailed, setProvidersFailed] = React.useState(!1), [pairingServerUrl, setPairingServerUrl] = React.useState(void 0), [qrSession, setQrSession] = React.useState(void 0), [qrImage, setQrImage] = React.useState(void 0), [qrExpired, setQrExpired] = React.useState(!1), [qrFailed, setQrFailed] = React.useState(!1), [qrBusy, setQrBusy] = React.useState(!1), [qrCompleted, setQrCompleted] = React.useState(!1), [providerReload, setProviderReload] = React.useState(0), [completionReload, setCompletionReload] = React.useState(0), qrFlowRun = React.useRef(0), providerRequestRun = React.useRef(0), loginMethodManuallySelected = React.useRef(!1), associationReadRun = React.useRef(0), association = associations.client ?? associations.host;
       React.useEffect(() => {
         association !== void 0 && setSignInOpen(!1);
       }, [association]);
@@ -3466,7 +3726,7 @@ If a code was sent, recover the original submission without changing it.`,
       let applyAssociations = (view) => {
         setAssociations(view.associations ?? (view.association === void 0 ? {} : { host: view.association }));
       }, applyView = (view, updateAssociations = !0) => {
-        setSettingsView(view), serverDraftEdited.current || setServerUrl(view.config.serverUrl ?? "https://agent.xcodex.vip"), setTerminalEnabled(view.config.terminal?.enabled ?? !0), setDebugLogging(view.config.logLevel === "debug"), setRemoteToolsEnabled(view.config.remoteTools?.enabled ?? !0), setSidebarEntry(view.config.sidebar?.entry ?? "standard"), props.sidebarEntry?.publish(view.config.sidebar?.entry ?? "standard"), setAcpBackends((view.config.acp?.backends ?? []).map((item) => ({ id: item.id, enabled: item.enabled !== !1 }))), setAcpAvailability(view.acpAvailability ?? {}), updateAssociations && applyAssociations(view), setWritable(view.writable), setLoaded(!0);
+        setSettingsView(view), serverDraftEdited.current || setServerUrl(view.config.serverUrl ?? "https://agent.xcodex.vip"), setTerminalEnabled(view.config.terminal?.enabled ?? !0), setDebugLogging(view.config.logLevel === "debug"), setRemoteToolsEnabled(view.config.remoteTools?.enabled ?? !0), setAcpBackends((view.config.acp?.backends ?? []).map((item) => ({ id: item.id, enabled: item.enabled !== !1 }))), setAcpAvailability(view.acpAvailability ?? {}), updateAssociations && applyAssociations(view), setWritable(view.writable), setLoaded(!0);
       }, load = async () => {
         let run = ++associationReadRun.current, [view, status] = await Promise.all([
           props.control("settings.get"),
@@ -3476,7 +3736,7 @@ If a code was sent, recover the original submission without changing it.`,
         applyView(view, run === associationReadRun.current), setHostStatus(status?.host), setHostName(status?.deviceName ?? ""), setHostDeviceId(status?.host?.deviceId ?? "");
       };
       React.useEffect(() => {
-        load().catch((reason) => setError(messageOf(reason, t)));
+        load().catch((reason2) => setError(messageOf(reason2, t)));
       }, []), React.useEffect(() => {
         let active = !0, authorizationKey, unsubscribe = props.statusFeed.subscribe((status) => {
           setHostStatus(status.host), setHostName(status.deviceName ?? ""), setHostDeviceId(status.host?.deviceId ?? "");
@@ -3510,8 +3770,8 @@ If a code was sent, recover the original submission without changing it.`,
             errorCorrectionLevel: "L"
           });
           !active || run !== qrFlowRun.current || (setQrSession(session), setQrImage(image));
-        }).catch((reason) => {
-          !active || run !== qrFlowRun.current || (setQrFailed(!0), setError(messageOf(reason, t)));
+        }).catch((reason2) => {
+          !active || run !== qrFlowRun.current || (setQrFailed(!0), setError(messageOf(reason2, t)));
         }).finally(() => {
           active && run === qrFlowRun.current && setQrBusy(!1);
         }), () => {
@@ -3522,8 +3782,8 @@ If a code was sent, recover the original submission without changing it.`,
         let active = !0, polling = !1, settled = !1, run = qrFlowRun.current, timer, poll = () => {
           polling || settled || !active || run !== qrFlowRun.current || (polling = !0, props.control("client.account.qr.poll", { qrId: qrSession.qrId }).then((result) => {
             !active || settled || run !== qrFlowRun.current || (result.status === "complete" ? (settled = !0, timer !== void 0 && clearInterval(timer), setError(void 0), setQrExpired(!1), setQrCompleted(!0), setQrSession(void 0), setQrImage(void 0), setQrBusy(!1)) : result.status === "expired" && (settled = !0, timer !== void 0 && clearInterval(timer), setQrExpired(!0), setQrSession(void 0), setQrImage(void 0), setQrBusy(!1)));
-          }).catch((reason) => {
-            active && !settled && run === qrFlowRun.current && setError(messageOf(reason, t));
+          }).catch((reason2) => {
+            active && !settled && run === qrFlowRun.current && setError(messageOf(reason2, t));
           }).finally(() => {
             polling = !1;
           }));
@@ -3536,8 +3796,8 @@ If a code was sent, recover the original submission without changing it.`,
         let active = !0;
         return setError(void 0), props.control("settings.get").then((view) => {
           active && (applyView(view), setSignInOpen(!1), setQrCompleted(!1), setLoginPassword(""), setNotice({ key: "authorizationComplete" }));
-        }).catch((reason) => {
-          active && setError(messageOf(reason, t));
+        }).catch((reason2) => {
+          active && setError(messageOf(reason2, t));
         }), () => {
           active = !1;
         };
@@ -3549,8 +3809,8 @@ If a code was sent, recover the original submission without changing it.`,
           try {
             let view = await props.control("settings.server.set", { serverUrl: nextServerUrl });
             serverDraftEdited.current = !1, setEditingServer(!1), applyView(view), setLoginPassword(""), setLoginEmail(""), setHostStatus(void 0), setProviderReload((value) => value + 1), setNotice({ key: view.applies === "live" ? "serverSavedLive" : "serverSaved" });
-          } catch (reason) {
-            setError(messageOf(reason, t));
+          } catch (reason2) {
+            setError(messageOf(reason2, t));
           } finally {
             setSavingServer(!1), setBusy(!1);
           }
@@ -3566,8 +3826,8 @@ If a code was sent, recover the original submission without changing it.`,
               password: loginPassword
             });
             applyView(result.settings), setSignInOpen(!1), setLoginPassword(""), setNotice({ key: "authorizationComplete" });
-          } catch (reason) {
-            setError(messageOf(reason, t));
+          } catch (reason2) {
+            setError(messageOf(reason2, t));
           } finally {
             setBusy(!1);
           }
@@ -3580,8 +3840,8 @@ If a code was sent, recover the original submission without changing it.`,
         try {
           let view = await props.control("settings.logout");
           applyView(view, run === associationReadRun.current), setSignInOpen(!1), setNotice({ key: "signedOut" });
-        } catch (reason) {
-          setError(messageOf(reason, t));
+        } catch (reason2) {
+          setError(messageOf(reason2, t));
         } finally {
           setBusy(!1);
         }
@@ -3590,8 +3850,8 @@ If a code was sent, recover the original submission without changing it.`,
         try {
           let status = await props.control("host.reconnect");
           setHostStatus(status.host), setNotice({ key: "reconnectStarted" });
-        } catch (reason) {
-          setError(messageOf(reason, t));
+        } catch (reason2) {
+          setError(messageOf(reason2, t));
         } finally {
           setReconnectBusy(!1);
         }
@@ -3600,8 +3860,8 @@ If a code was sent, recover the original submission without changing it.`,
         try {
           let status = await props.control("host.authorization.set", { enabled });
           setHostStatus(status.host);
-        } catch (reason) {
-          setError(messageOf(reason, t));
+        } catch (reason2) {
+          setError(messageOf(reason2, t));
         } finally {
           setBusy(!1);
         }
@@ -3611,30 +3871,18 @@ If a code was sent, recover the original submission without changing it.`,
         try {
           let view = await props.control("settings.development.set", { terminalEnabled: enabled });
           applyView(view), setNotice({ key: "terminalSaved" });
-        } catch (reason) {
-          setTerminalEnabled(previous), setError(messageOf(reason, t));
+        } catch (reason2) {
+          setTerminalEnabled(previous), setError(messageOf(reason2, t));
         } finally {
           setTerminalBusy(!1);
-        }
-      }, setSidebarEntryStyle = async (entry) => {
-        if (entry === sidebarEntry) return;
-        let previous = sidebarEntry;
-        setSidebarEntry(entry), setSidebarEntryBusy(!0), setError(void 0), setNotice(void 0);
-        try {
-          let view = await props.control("settings.appearance.set", { sidebarEntry: entry });
-          applyView(view), setNotice({ key: "sidebarEntrySaved" });
-        } catch (reason) {
-          setSidebarEntry(previous), setError(messageOf(reason, t));
-        } finally {
-          setSidebarEntryBusy(!1);
         }
       }, setRemoteTools = async (enabled) => {
         setRemoteToolsBusy(!0), setError(void 0), setNotice(void 0);
         try {
           let view = await props.control("settings.development.set", { remoteToolsEnabled: enabled, terminalEnabled });
           applyView(view), setNotice({ key: "remoteToolsSaved" });
-        } catch (reason) {
-          setRemoteToolsEnabled(!enabled), setError(messageOf(reason, t));
+        } catch (reason2) {
+          setRemoteToolsEnabled(!enabled), setError(messageOf(reason2, t));
         } finally {
           setRemoteToolsBusy(!1);
         }
@@ -3646,8 +3894,8 @@ If a code was sent, recover the original submission without changing it.`,
             applyView(view);
             let available = view.acpAvailability?.[backend] === !0;
             !available && view.writable && view.config.acp?.backends?.some((item) => item.id === backend && item.enabled !== !1) && applyView(await props.control("settings.acp.set", { backend, enabled: !1 })), setAcpCheckResults((current) => ({ ...current, [backend]: available })), setNotice({ key: available ? "acpAvailable" : "acpUnavailable" }), setTimeout(() => setAcpCheckResults((current) => ({ ...current, [backend]: void 0 })), 5e3);
-          } catch (reason) {
-            setError(messageOf(reason, t));
+          } catch (reason2) {
+            setError(messageOf(reason2, t));
           } finally {
             setAcpChecking((current) => ({ ...current, [backend]: !1 }));
           }
@@ -3657,8 +3905,8 @@ If a code was sent, recover the original submission without changing it.`,
         try {
           let view = await props.control("settings.acp.remove", { id: backend });
           applyView(view);
-        } catch (reason) {
-          setError(messageOf(reason, t));
+        } catch (reason2) {
+          setError(messageOf(reason2, t));
         } finally {
           setBusy(!1);
         }
@@ -3671,8 +3919,8 @@ If a code was sent, recover the original submission without changing it.`,
               key: "acpDownloadRequired",
               params: { backend: backend === "cursor" ? "Cursor" : backend === "antigravity" ? "Antigravity" : backend === "hermes" ? "Hermes" : backend, url: view.acpInstallResult.downloadUrl }
             }) : view.acpInstallResult?.action === "installed" ? setNotice({ key: "acpInstalledNotice" }) : setNotice({ key: "acpConfiguredNotice" });
-          } catch (reason) {
-            setError(messageOf(reason, t));
+          } catch (reason2) {
+            setError(messageOf(reason2, t));
           } finally {
             setAcpInstalling((current) => ({ ...current, [backend]: !1 }));
           }
@@ -3682,8 +3930,8 @@ If a code was sent, recover the original submission without changing it.`,
           setDebugBusy(!0), setError(void 0);
           try {
             applyView(await props.control("settings.development.set", { debugLogging: enabled }));
-          } catch (reason) {
-            setError(messageOf(reason, t));
+          } catch (reason2) {
+            setError(messageOf(reason2, t));
           } finally {
             setDebugBusy(!1);
           }
@@ -3756,8 +4004,8 @@ If a code was sent, recover the original submission without changing it.`,
           let view = await props.control("settings.identity.reset", {}), status = await props.control("status").catch(() => {
           });
           applyView(view, run === associationReadRun.current), status !== void 0 && (setHostStatus(status.host), setHostName(status.deviceName ?? ""), setHostDeviceId(status.host?.deviceId ?? "")), setSignInOpen(!1), setNotice({ key: "resetIdentitySuccess" });
-        } catch (reason) {
-          setError(messageOf(reason, t));
+        } catch (reason2) {
+          setError(messageOf(reason2, t));
         } finally {
           setResetBusy(!1);
         }
@@ -3769,8 +4017,8 @@ If a code was sent, recover the original submission without changing it.`,
           let view = await props.control("settings.startup.retry", {}), status = await props.control("status").catch(() => {
           });
           applyView(view, run === associationReadRun.current), setHostStatus(status?.host), setHostName(status?.deviceName ?? ""), setHostDeviceId(status?.host?.deviceId ?? ""), setNotice({ key: "retryStartupSuccess" });
-        } catch (reason) {
-          setError(messageOf(reason, t)), load().catch(() => {
+        } catch (reason2) {
+          setError(messageOf(reason2, t)), load().catch(() => {
           });
         } finally {
           setRetryStartupBusy(!1);
@@ -3800,29 +4048,7 @@ If a code was sent, recover the original submission without changing it.`,
           disabled: busy || resetBusy || retryStartupBusy,
           onClick: () => void retryStartup()
         }, t("retryStartup"))
-      ) : null, sidebarEntrySetting = React.createElement(
-        "div",
-        { className: "xcodexRemoteAuthorizationSetting" },
-        React.createElement(
-          "div",
-          null,
-          React.createElement("strong", null, t("sidebarEntry")),
-          React.createElement("p", null, t("sidebarEntryHint"))
-        ),
-        React.createElement("div", {
-          className: "xcodexRemoteEntryStyleChoices",
-          role: "radiogroup",
-          "aria-label": t("sidebarEntry")
-        }, sidebarEntryChoices.map((choice) => React.createElement("button", {
-          key: choice.value,
-          type: "button",
-          role: "radio",
-          "aria-checked": sidebarEntry === choice.value,
-          className: sidebarEntry === choice.value ? "isSelected" : void 0,
-          disabled: sidebarEntryBusy || !writable,
-          onClick: () => void setSidebarEntryStyle(choice.value)
-        }, t(choice.label))))
-      ), acpSetting = React.createElement(
+      ) : null, acpSetting = React.createElement(
         "details",
         { className: "xcodexRemoteAuthorizationSetting xcodexRemoteAcpSetting" },
         React.createElement(
@@ -3879,7 +4105,7 @@ If a code was sent, recover the original submission without changing it.`,
               disabled: busy || !writable || acpChecking[item.id] === !0 || acpAvailability[item.id] !== !0,
               onChange: (event) => void props.control("settings.acp.set", { backend: item.id, enabled: event.target.checked }).then((view) => {
                 applyView(view), setAcpBackends((view.config.acp?.backends ?? []).map((v) => ({ id: v.id, enabled: v.enabled !== !1 })));
-              }).catch((reason) => setError(messageOf(reason, t)))
+              }).catch((reason2) => setError(messageOf(reason2, t)))
             })
           ))
         )
@@ -3888,16 +4114,23 @@ If a code was sent, recover the original submission without changing it.`,
       if (settingsView?.config.managedAgents?.enabled === !0) return React.createElement(
         "div",
         {
-          className: "xcodexRemotePluginCard xcodexRemotePluginModern",
+          className: "xcodexRemotePluginCard xcodexRemotePluginModern xagentAccountPanel",
           "data-xcodex-remote-settings": ""
         },
-        React.createElement("strong", null, t("pluginTitle")),
         startupErrorBanner,
+        association && props.legacyPicker?.(),
         association === void 0 ? React.createElement(BrowserLogin, { control: props.control, t, serverUrl, disabled: busy, onComplete: load }) : React.createElement(
           "div",
           { className: "xcodexRemoteAssociation" },
+          React.createElement("span", null, t("account")),
           React.createElement("strong", null, association.account === void 0 ? t("authorizationComplete") : displayRemoteAccount(association.account)),
-          React.createElement("p", null, serverUrl),
+          React.createElement(
+            "dl",
+            { className: "xagentAccountFacts" },
+            React.createElement("div", null, React.createElement("dt", null, t("hostName")), React.createElement("dd", null, hostName || "\u2014")),
+            React.createElement("div", null, React.createElement("dt", null, t("connection")), React.createElement("dd", null, connectionStatusLabel(hostStatus, t))),
+            React.createElement("div", null, React.createElement("dt", null, t("serverUrl")), React.createElement("dd", null, serverUrl))
+          ),
           React.createElement("button", { type: "button", disabled: busy, onClick: () => {
             logout();
           } }, t(busy ? "signingOut" : "signOut"))
@@ -4065,7 +4298,7 @@ If a code was sent, recover the original submission without changing it.`,
             ),
             startupErrorBanner,
             developmentSetting,
-            sidebarEntrySetting,
+            props.legacyPicker?.(),
             resetIdentitySetting,
             acpSetting,
             React.createElement(
@@ -4155,7 +4388,7 @@ If a code was sent, recover the original submission without changing it.`,
               )
             ),
             developmentSetting,
-            sidebarEntrySetting,
+            props.legacyPicker?.(),
             resetIdentitySetting,
             acpSetting,
             React.createElement(
@@ -4189,6 +4422,22 @@ If a code was sent, recover the original submission without changing it.`,
     }
     return RemotePluginOptions;
   }
+
+  // packages/plugin/src/client/panel-style.ts
+  var panelStyle = `
+.xaPanel{height:100%;min-height:0;overflow:auto;box-sizing:border-box;background:var(--dsw-alias-bg-layer-1,#14161b);color:var(--dsw-alias-label-primary,#f2f3f6);font:inherit;container-type:inline-size;--xa-edge:var(--dsw-alias-border-l2,#343741);--xa-surface:var(--dsw-alias-bg-layer-2,#20232a);--xa-muted:var(--dsw-alias-label-secondary,#a3a9b5);--xa-blue:#3778ec}
+.xaContent{box-sizing:border-box;max-width:1060px;margin:0 auto;padding:clamp(20px,4cqw,52px);display:grid;align-content:start;gap:16px;min-height:100%}
+.xaPanel h1,.xaPanel h2,.xaPanel h3,.xaPanel p{margin:0}.xaPanel h1{font-size:27px;letter-spacing:-.035em;margin-bottom:8px}.xaPanel h2{font-size:18px}.xaPanel h3{font-size:14px}.xaPanel small,.xaPanel p{color:var(--xa-muted)}.xaPanel small{font-size:12px}.xaCard,.xaLogin,.xaComposer{min-width:0;border:1px solid var(--xa-edge);border-radius:12px;background:var(--xa-surface);padding:20px}.xaCard{display:grid;align-content:start;gap:16px}
+.xaRow,.xaClient,.xaSwitch,.xaPanel form{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.xaRow>button:last-child,.xaSwitch{margin-inline-start:auto}.xaPanel button,.xaPanel select,.xaPanel input,.xaPanel textarea{font:inherit;color:inherit}.xaPanel button,.xaPanel select{border:1px solid var(--xa-edge);border-radius:7px;background:var(--xa-surface);padding:7px 11px;cursor:pointer}.xaPanel button:hover:enabled{background:var(--dsw-alias-interactive-bg-hover)}.xaPanel button:disabled{opacity:.5;cursor:default}.xaPanel :focus-visible{outline:2px solid var(--xa-blue);outline-offset:2px}.xaPanel .xaBack,.xaPanel .xaLink{justify-self:start;background:transparent;border:0;padding-inline:0}.xaPanel .xaLink{color:var(--dsw-alias-brand-primary,#639afa)}.xaPanel .xaBack{color:var(--xa-muted)}
+.xaSwitch input{appearance:none;width:34px;height:20px;position:relative;background:var(--xa-edge);border:0;border-radius:12px;cursor:pointer}.xaSwitch input:checked{background:var(--xa-blue)}.xaSwitch input:before{content:'';position:absolute;inset:3px auto 3px 3px;width:14px;border-radius:50%;background:white}.xaSwitch input:checked:before{transform:translateX(14px)}.xaState{display:flex;align-items:center;gap:6px;margin-top:3px}.xaState:before{content:'';width:7px;height:7px;border-radius:50%;background:#868b96}.xaState[data-online=true]:before{background:#3db979}
+.xaLogin{align-self:center;display:grid;grid-template-columns:minmax(0,360px) 1fr;align-items:center;gap:36px;padding:clamp(20px,5cqw,60px)}.xaLogin h1{margin-bottom:20px}.xaLogin aside{display:grid;justify-items:center;gap:10px}.xaLogin aside svg{width:44px;height:44px}.xaLogin .xcodexRemoteClientLogin{display:grid}
+.xaSplit{display:grid;grid-template-columns:minmax(160px,1fr) minmax(0,2.4fr);gap:14px;align-items:start}.xaHosts{gap:5px;padding:10px}.xaHosts .xaRow{padding:4px}.xaHosts>button,.xaPanel .xaSession{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:12px;width:100%}.xaHosts>button[aria-pressed=true]{background:color-mix(in srgb,var(--xa-blue) 21%,transparent)}.xaTree header{padding-bottom:16px;border-bottom:1px solid var(--xa-edge)}.xaTree details{border-top:1px solid var(--xa-edge);padding-top:10px}.xaTree summary{cursor:pointer;font-weight:600;padding:6px}.xaTree summary small{float:right}.xaSession small{margin-left:auto;border-radius:5px;background:var(--xa-edge);padding:2px 6px}.xaSession [data-agent=codex]{color:#96b4ee}.xaSession [data-agent^=claude]{color:#e9a984}.xaSession span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.xaPanel .xaError{color:var(--dsw-alias-state-error-primary,#ee8c82);overflow-wrap:anywhere}
+.xaChat{display:flex;flex-direction:column;gap:16px;min-height:0;height:calc(100dvh - 145px)}.xaChat>.xaBack{align-self:flex-start}.xaTranscript{flex:1;min-height:70px;overflow:auto;display:flex;flex-direction:column;gap:16px}.xaTranscript article{border-radius:10px;padding:12px 15px;max-width:86%;background:var(--xa-surface);align-self:flex-start}.xaTranscript article[data-role=user]{align-self:flex-end;background:color-mix(in srgb,var(--xa-blue) 22%,var(--xa-surface))}.xaTranscript article p{color:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:5px}.xaComposer{padding:12px}.xaComposer textarea,.xaTree input{box-sizing:border-box;background:transparent;border:0;padding:6px}.xaComposer textarea{width:100%;resize:vertical;min-height:50px}.xaPanel .xaPrimary,.xaPanel .xaPrimary:hover:enabled{background:var(--xa-blue);color:#fff}.xaTree input{border:1px solid var(--xa-edge);border-radius:5px;min-width:0}
+.xcodexManagedAgentButton[aria-expanded=true]{background:#245fb2;color:white}.xcodexManagedAgentMenu{padding:10px}.xcodexManagedAgentItemIcon,.xcodexManagedAgentItemAvatar{width:22px;height:22px;flex-basis:22px}
+.xaConversation{display:grid;grid-template-columns:minmax(170px,1fr) minmax(0,2.5fr);gap:18px;align-items:start}.xaConversation>.xaTree{max-height:calc(100dvh - 145px);overflow:auto}.xaSession[aria-current=page]{background:color-mix(in srgb,var(--xa-blue) 20%,transparent)}
+@container(max-width:750px){.xaConversation{display:block}.xaConversation>.xaTree{display:none}}
+@container(max-width:600px){.xaSplit,.xaLogin{grid-template-columns:1fr}.xaLogin aside{display:none}.xaContent{padding:16px}.xaSwitch{margin-left:0}.xaHosts{max-height:200px;overflow:auto}.xaCard{padding:14px}}
+`;
 
   // packages/plugin/src/client/shell.ts
   function installStyle(clientModuleId2) {
@@ -4325,7 +4574,40 @@ If a code was sent, recover the original submission without changing it.`,
       ".xcodexRemoteConnection{border-top:1px solid var(--dsw-alias-border-l2);display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0}.xcodexRemoteConnectionSummary{min-width:0;display:flex;flex-direction:column;gap:4px}.xcodexRemoteConnectionSummary>span{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:1.5}.xcodexRemoteConnectionSummary strong{display:flex;align-items:center;gap:7px;color:var(--dsw-alias-label-primary);font-size:14px;font-weight:500;line-height:1.5}.xcodexRemoteConnectionSummary p,.xcodexRemoteConnectionIssue{color:var(--dsw-alias-label-tertiary);margin:0;font-size:12px;line-height:1.5}.xcodexRemoteConnectionDot{width:8px;height:8px;flex:0 0 auto;border-radius:999px;background:var(--dsw-alias-label-tertiary)}.xcodexRemoteConnectionDot.isOnline{background:var(--dsw-alias-state-success-primary)}.xcodexRemoteConnectionDot.isReconnecting{background:var(--dsw-alias-state-warn-primary)}.xcodexRemoteConnectionDot.isOffline{background:var(--dsw-alias-state-error-primary)}.xcodexRemoteConnectionIssue{color:var(--dsw-alias-state-error-primary);padding:0 0 12px}.xcodexRemoteReconnect{appearance:none;flex:0 0 auto;font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);min-height:34px;padding:5px 14px;font-size:13px;line-height:1.5}.xcodexRemoteReconnect:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-label-dimmed);background:var(--dsw-alias-interactive-bg-hover)}.xcodexRemoteReconnect:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}.xcodexRemoteReconnect:disabled{opacity:.4;cursor:default}",
       ".xcodexRemoteSettingsFooter{border-top:1px solid var(--dsw-alias-border-l2);display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:12px 0 4px}.xcodexRemoteSettingsFooter .xcodexRemoteError,.xcodexRemoteNotice{min-width:0;flex:1;margin:0;font-size:12px;line-height:1.5}.xcodexRemoteNotice{color:var(--dsw-alias-label-tertiary)}.xcodexRemoteDiscard,.xcodexRemoteSave{appearance:none;font:inherit;cursor:pointer;border:1px solid transparent;border-radius:8px;padding:5px 14px;font-size:13px;line-height:1.5}.xcodexRemoteDiscard{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);background:transparent}.xcodexRemoteDiscard:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-label-dimmed)}.xcodexRemoteSave{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-layer-3)}.xcodexRemoteDiscard:disabled,.xcodexRemoteSave:disabled{opacity:.4;cursor:default}.xcodexRemoteDiscard:focus-visible,.xcodexRemoteSave:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}",
       "@media(max-width:620px){.xcodexRemotePluginCardStatus{display:none}.xcodexRemoteSettingsTop{gap:10px}.xcodexRemoteConnection{align-items:flex-start}.xcodexRemoteReconnect{min-height:40px}.xcodexRemotePortsRow{flex-direction:column}.xcodexRemoteAcpAddForm{grid-template-columns:1fr}.xcodexRemoteAcpAddForm button{min-height:40px}}",
-      ".xcodexRemoteBrowserLogin{display:flex;flex-direction:column;gap:14px;width:100%;min-width:0}.xcodexRemoteBrowserLogin>.xcodexRemoteClientLogin{height:auto;min-height:0;padding:0;gap:10px}.xcodexRemoteBrowserLogin>button{box-sizing:border-box;width:100%;min-height:40px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font:inherit;padding:8px 14px;cursor:pointer}.xcodexRemoteBrowserLogin button:disabled{opacity:.5;cursor:default}"
+      ".xcodexRemoteBrowserLogin{display:flex;flex-direction:column;gap:14px;width:100%;min-width:0}.xcodexRemoteBrowserLogin>.xcodexRemoteClientLogin{height:auto;min-height:0;padding:0;gap:10px}.xcodexRemoteBrowserLogin>button{box-sizing:border-box;width:100%;min-height:40px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font:inherit;padding:8px 14px;cursor:pointer}.xcodexRemoteBrowserLogin button:disabled{opacity:.5;cursor:default}",
+      `
+    .xcodexRemotePluginCard.xagentAccountPanel, .xcodexRemotePluginCard.xagentAccountPanel:hover {
+      width: min(100%, 600px); padding: 0; border: 0; background: transparent;
+      color: var(--dsw-alias-label-primary);
+    }
+    .xagentAccountPanel .xagentAccountFacts {
+      padding-inline: 16px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2);
+    }
+    .xagentAccountPanel .xagentAccountFacts div:first-child { border: 0; }
+    .xagentAccountPanel > .xcodexRemoteAssociation > span { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+    .xagentAccountPanel > .xcodexRemoteAssociation > strong { font-size: 18px; line-height: 1.4; }
+    .xagentAccountPanel > .xcodexRemoteBrowserLogin, .xagentAccountPanel > .xcodexRemoteAssociation {
+      box-sizing: border-box; width: 100%; padding: 8px 0 16px; margin: 0;
+    }
+    .xagentAccountPanel > .xcodexRemoteAssociation { display: grid; gap: 7px; overflow-wrap: anywhere; }
+    .xagentAccountPanel > .xcodexRemoteAssociation > button {
+      justify-self: start; padding: 6px 12px; font: inherit; font-size: 13px;
+      border-radius: 7px; color: var(--dsw-alias-label-secondary);
+      border: 1px solid var(--dsw-alias-border-l2); background: transparent; cursor: pointer;
+    }
+    .xagentAccountFacts { display: grid; gap: 0; margin: 8px 0; }
+    .xagentAccountFacts div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l2); }
+    .xagentAccountFacts dt { color: var(--dsw-alias-label-secondary); }
+    .xagentAccountFacts dd { min-width: 0; margin: 0; }
+    .xcodexRemoteBrowserLogin > .xcodexRemoteClientLogin { width: 100%; }
+    .xcodexRemoteBrowserLogin .xcodexRemoteClientLogin > button { color: white; background: #3158c5; font-weight: 600; }
+    .xcodexRemotePage .xcodexRemoteHostList { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
+    .xcodexRemoteHostList > button { padding-inline: 14px; }
+    .xcodexRemoteHostList > button:last-child { border-bottom: 0; }
+    .xcodexRemotePageTitleRow > strong { font-size: 19px; letter-spacing: -.025em; }
+    .xcodexRemoteBrowserLogin :focus-visible, .xagentAccountPanel button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+`,
+      panelStyle
     ].join(""), document.head.append(style), () => style.remove();
   }
   function installTerminalAvailabilityNotice(feed, t) {
@@ -4408,12 +4690,12 @@ If a code was sent, recover the original submission without changing it.`,
       }
     }
     function RemoteWorkspaceAction(props) {
-      let { t } = props, connectionErrorMessageFor = (reason, translate) => {
-        if (typeof reason == "object" && reason !== null && "code" in reason) {
-          let code = reason.code;
+      let { t } = props, connectionErrorMessageFor = (reason2, translate) => {
+        if (typeof reason2 == "object" && reason2 !== null && "code" in reason2) {
+          let code = reason2.code;
           if (typeof code == "string") return connectionErrorMessage(code, translate);
         }
-        return messageOf(reason, translate);
+        return messageOf(reason2, translate);
       }, [open, setOpen] = React.useState(!1), [status, setStatus] = React.useState(void 0), [devices, setDevices] = React.useState([]), [discoveryUnavailable, setDiscoveryUnavailable] = React.useState(!1), [selectedHost, setSelectedHost] = React.useState(void 0), [connectingHost, setConnectingHost] = React.useState(void 0), [workspaces, setWorkspaces] = React.useState([]), [codexWorkspaces, setCodexWorkspaces] = React.useState([]), [cursorWorkspaces, setCursorWorkspaces] = React.useState([]), [antigravityWorkspaces, setAntigravityWorkspaces] = React.useState([]), [piWorkspaces, setPiWorkspaces] = React.useState([]), [opencodeWorkspaces, setOpencodeWorkspaces] = React.useState([]), [claudeWorkspaces, setClaudeWorkspaces] = React.useState([]), [hermesWorkspaces, setHermesWorkspaces] = React.useState([]), [workspaceBackend, setWorkspaceBackend] = React.useState("harness"), [codexWorkspaceId, setCodexWorkspaceId] = React.useState(void 0), [cursorWorkspaceId, setCursorWorkspaceId] = React.useState(void 0), [antigravityWorkspaceId, setAntigravityWorkspaceId] = React.useState(void 0), [piWorkspaceId, setPiWorkspaceId] = React.useState(void 0), [opencodeWorkspaceId, setOpencodeWorkspaceId] = React.useState(void 0), [claudeWorkspaceId, setClaudeWorkspaceId] = React.useState(void 0), [hermesWorkspaceId, setHermesWorkspaceId] = React.useState(void 0), [directory, setDirectory] = React.useState(void 0), [path, setPath] = React.useState(""), [addingWorkspace, setAddingWorkspace] = React.useState(!1), [showAllWorkspaces, setShowAllWorkspaces] = React.useState(!1), [showAllCodexWorkspaces, setShowAllCodexWorkspaces] = React.useState(!1), [devicesOpen, setDevicesOpen] = React.useState(!1), [showAllCursorWorkspaces, setShowAllCursorWorkspaces] = React.useState(!1), [showAllAntigravityWorkspaces, setShowAllAntigravityWorkspaces] = React.useState(!1), [showAllPiWorkspaces, setShowAllPiWorkspaces] = React.useState(!1), [showAllOpencodeWorkspaces, setShowAllOpencodeWorkspaces] = React.useState(!1), [showAllClaudeWorkspaces, setShowAllClaudeWorkspaces] = React.useState(!1), [showAllHermesWorkspaces, setShowAllHermesWorkspaces] = React.useState(!1), workspaceListId = "xcodex-remote-workspace-list", codexWorkspaceHeadingId = "xcodex-remote-codex-workspace-heading", codexWorkspaceListId = "xcodex-remote-codex-workspace-list", cursorWorkspaceHeadingId = "xcodex-remote-cursor-workspace-heading", cursorWorkspaceListId = "xcodex-remote-cursor-workspace-list", antigravityWorkspaceHeadingId = "xcodex-remote-antigravity-workspace-heading", piWorkspaceHeadingId = "xcodex-remote-pi-workspace-heading", opencodeWorkspaceHeadingId = "xcodex-remote-opencode-workspace-heading", claudeWorkspaceHeadingId = "xcodex-remote-claude-workspace-heading", hermesWorkspaceHeadingId = "xcodex-remote-hermes-workspace-heading", antigravityWorkspaceListId = "xcodex-remote-antigravity-workspace-list", piWorkspaceListId = "xcodex-remote-pi-workspace-list", opencodeWorkspaceListId = "xcodex-remote-opencode-workspace-list", claudeWorkspaceListId = "xcodex-remote-claude-workspace-list", hermesWorkspaceListId = "xcodex-remote-hermes-workspace-list", [busy, setBusy] = React.useState(!1), [needsAuthorization, setNeedsAuthorization] = React.useState(void 0), [email, setEmail] = React.useState(""), [password, setPassword] = React.useState(""), [loginServerUrl, setLoginServerUrl] = React.useState("https://agent.xcodex.vip"), [editingServer, setEditingServer] = React.useState(!1), [savingServer, setSavingServer] = React.useState(!1), serverDirty = loginServerUrl.trim() !== (status?.serverUrl ?? ""), [loginMethod, setLoginMethod] = React.useState("password"), loginMethodManuallySelected = React.useRef(!1), [oauthProviders, setOAuthProviders] = React.useState([]), [providersLoading, setProvidersLoading] = React.useState(!1), [providersFailed, setProvidersFailed] = React.useState(!1), [pairingServerUrl, setPairingServerUrl] = React.useState(void 0), pairingAvailable = pairingServerUrl !== void 0 && pairingServerUrl === status?.serverUrl, [providerReload, setProviderReload] = React.useState(0), providerRequestRun = React.useRef(0), [qrSession, setQrSession] = React.useState(void 0), [qrImage, setQrImage] = React.useState(void 0), [qrExpired, setQrExpired] = React.useState(!1), [hostEmail, setHostEmail] = React.useState(""), [hostPassword, setHostPassword] = React.useState(""), [hostRegistrationCode, setHostRegistrationCode] = React.useState(""), [progress, setProgress] = React.useState(void 0), progressRun = React.useRef(0), qrFlowRun = React.useRef(0), pageRef = React.useRef(null), [notice, setNotice] = React.useState(void 0), [error, setError] = React.useState(void 0), [sidebarEntry, setSidebarEntry] = React.useState(() => props.sidebarEntry.read());
       React.useEffect(
         () => props.sidebarEntry.subscribe(() => setSidebarEntry(props.sidebarEntry.read())),
@@ -4470,8 +4752,8 @@ If a code was sent, recover the original submission without changing it.`,
           });
           if (run !== qrFlowRun.current) return;
           setQrSession(session), setQrImage(image);
-        } catch (reason) {
-          run === qrFlowRun.current && setError(messageOf(reason, t));
+        } catch (reason2) {
+          run === qrFlowRun.current && setError(messageOf(reason2, t));
         } finally {
           run === qrFlowRun.current && setBusy(!1);
         }
@@ -4491,14 +4773,14 @@ If a code was sent, recover the original submission without changing it.`,
                     props.control("status")
                   ]);
                   active && run === qrFlowRun.current && (setDevices(nextDevices), setStatus(nextStatus), setNeedsAuthorization(!1));
-                } catch (reason) {
-                  active && run === qrFlowRun.current && setError(connectionErrorMessageFor(reason, t));
+                } catch (reason2) {
+                  active && run === qrFlowRun.current && setError(connectionErrorMessageFor(reason2, t));
                 } finally {
                   run === qrFlowRun.current && (setQrSession(void 0), setQrImage(void 0), setBusy(!1));
                 }
               } else result.status === "expired" && (settled = !0, timer !== void 0 && window.clearInterval(timer), setQrExpired(!0), setQrSession(void 0), setQrImage(void 0));
-          }).catch((reason) => {
-            active && !settled && run === qrFlowRun.current && setError(messageOf(reason, t));
+          }).catch((reason2) => {
+            active && !settled && run === qrFlowRun.current && setError(messageOf(reason2, t));
           }).finally(() => {
             polling = !1;
           }));
@@ -4567,8 +4849,8 @@ If a code was sent, recover the original submission without changing it.`,
             (result2) => connectedProgress(result2.status)
           );
           setWorkspaces(result.workspaces), setCodexWorkspaces(result.codexWorkspaces), setCursorWorkspaces(result.cursorWorkspaces), setAntigravityWorkspaces(result.antigravityWorkspaces), setPiWorkspaces(result.piWorkspaces), setOpencodeWorkspaces(result.opencodeWorkspaces), setClaudeWorkspaces(result.claudeWorkspaces), setHermesWorkspaces(result.hermesWorkspaces), setWorkspaceBackend("harness"), setCodexWorkspaceId(void 0), setCursorWorkspaceId(void 0), setAntigravityWorkspaceId(void 0), setPiWorkspaceId(void 0), setOpencodeWorkspaceId(void 0), setClaudeWorkspaceId(void 0), setHermesWorkspaceId(void 0), setSelectedHost(host), setPath(""), setAddingWorkspace(!1), setDirectory(void 0);
-        } catch (reason) {
-          setError(connectionErrorMessageFor(reason, t));
+        } catch (reason2) {
+          setError(connectionErrorMessageFor(reason2, t));
         } finally {
           setConnectingHost(void 0), setBusy(!1);
         }
@@ -4581,8 +4863,8 @@ If a code was sent, recover the original submission without changing it.`,
               ...nextPath === void 0 ? {} : { path: nextPath }
             });
             setDirectory(listing), setCodexWorkspaceId(void 0), setCursorWorkspaceId(void 0), setAntigravityWorkspaceId(void 0), setPiWorkspaceId(void 0), setOpencodeWorkspaceId(void 0), setClaudeWorkspaceId(void 0), setHermesWorkspaceId(void 0), setPath(listing.path);
-          } catch (reason) {
-            setError(connectionErrorMessageFor(reason, t));
+          } catch (reason2) {
+            setError(connectionErrorMessageFor(reason2, t));
           } finally {
             setBusy(!1);
           }
@@ -4630,12 +4912,12 @@ If a code was sent, recover the original submission without changing it.`,
               }), props.control("hermes.workspaces.list", { targetDeviceId: nextSelectedHost.deviceId }).then((w) => setHermesWorkspaces(w)).catch(() => {
               }));
             }
-          } catch (reason) {
-            let code = typeof reason == "object" && reason !== null && "code" in reason ? String(reason.code) : "";
-            ["ACCOUNT_AUTH_REQUIRED", "AUTH_INVALID", "AUTH_REQUIRED", "TOKEN_EXPIRED", "DEVICE_REVOKED", "DEVICE_OWNERSHIP_REQUIRED"].includes(code) ? (setDevices([]), setNeedsAuthorization(!0), setSelectedHost(void 0), setWorkspaces([]), setCodexWorkspaces([]), setCursorWorkspaces([]), setAntigravityWorkspaces([]), setPiWorkspaces([]), setOpencodeWorkspaces([]), setClaudeWorkspaces([]), setHermesWorkspaces([]), setShowAllWorkspaces(!1), setShowAllCodexWorkspaces(!1), setShowAllCursorWorkspaces(!1), setShowAllAntigravityWorkspaces(!1), setShowAllPiWorkspaces(!1), setShowAllOpencodeWorkspaces(!1), setShowAllClaudeWorkspaces(!1), setShowAllHermesWorkspaces(!1), setWorkspaceBackend("harness"), setCodexWorkspaceId(void 0), setCursorWorkspaceId(void 0), setAntigravityWorkspaceId(void 0), setPiWorkspaceId(void 0), setOpencodeWorkspaceId(void 0), setClaudeWorkspaceId(void 0), setHermesWorkspaceId(void 0), setPath(""), setAddingWorkspace(!1), setDirectory(void 0)) : code === "CONNECTION_FAILED" || messageOf(reason, t) === t("serverUnavailableError") ? setDiscoveryUnavailable(!0) : setError(messageOf(reason, t));
+          } catch (reason2) {
+            let code = typeof reason2 == "object" && reason2 !== null && "code" in reason2 ? String(reason2.code) : "";
+            ["ACCOUNT_AUTH_REQUIRED", "AUTH_INVALID", "AUTH_REQUIRED", "TOKEN_EXPIRED", "DEVICE_REVOKED", "DEVICE_OWNERSHIP_REQUIRED"].includes(code) ? (setDevices([]), setNeedsAuthorization(!0), setSelectedHost(void 0), setWorkspaces([]), setCodexWorkspaces([]), setCursorWorkspaces([]), setAntigravityWorkspaces([]), setPiWorkspaces([]), setOpencodeWorkspaces([]), setClaudeWorkspaces([]), setHermesWorkspaces([]), setShowAllWorkspaces(!1), setShowAllCodexWorkspaces(!1), setShowAllCursorWorkspaces(!1), setShowAllAntigravityWorkspaces(!1), setShowAllPiWorkspaces(!1), setShowAllOpencodeWorkspaces(!1), setShowAllClaudeWorkspaces(!1), setShowAllHermesWorkspaces(!1), setWorkspaceBackend("harness"), setCodexWorkspaceId(void 0), setCursorWorkspaceId(void 0), setAntigravityWorkspaceId(void 0), setPiWorkspaceId(void 0), setOpencodeWorkspaceId(void 0), setClaudeWorkspaceId(void 0), setHermesWorkspaceId(void 0), setPath(""), setAddingWorkspace(!1), setDirectory(void 0)) : code === "CONNECTION_FAILED" || messageOf(reason2, t) === t("serverUnavailableError") ? setDiscoveryUnavailable(!0) : setError(messageOf(reason2, t));
           }
-        } catch (reason) {
-          setError(connectionErrorMessageFor(reason, t));
+        } catch (reason2) {
+          setError(connectionErrorMessageFor(reason2, t));
         } finally {
           setBusy(!1);
         }
@@ -4662,8 +4944,8 @@ If a code was sent, recover the original submission without changing it.`,
             }
             let nextStatus = await props.control("status");
             setStatus(nextStatus), setLoginServerUrl(nextStatus.serverUrl ?? loginServerUrl.trim()), setEditingServer(!1), setProviderReload((value) => value + 1);
-          } catch (reason) {
-            setError(messageOf(reason, t));
+          } catch (reason2) {
+            setError(messageOf(reason2, t));
           } finally {
             setSavingServer(!1), setBusy(!1);
           }
@@ -4678,8 +4960,8 @@ If a code was sent, recover the original submission without changing it.`,
               email: email.trim(),
               password
             }), setDevices(await props.control("devices")), setStatus(await props.control("status")), setNeedsAuthorization(!1), setPassword("");
-          } catch (reason) {
-            setError(connectionErrorMessageFor(reason, t));
+          } catch (reason2) {
+            setError(connectionErrorMessageFor(reason2, t));
           } finally {
             setBusy(!1);
           }
@@ -4689,8 +4971,8 @@ If a code was sent, recover the original submission without changing it.`,
           setBusy(!0), setError(void 0);
           try {
             kind === "account" ? (await props.control("host.account.login", { email: hostEmail.trim(), password: hostPassword }), setHostPassword("")) : (await props.control("host.registration-code.submit", { code: hostRegistrationCode.trim() }), setHostRegistrationCode("")), setStatus(await props.control("status"));
-          } catch (reason) {
-            setError(connectionErrorMessageFor(reason, t));
+          } catch (reason2) {
+            setError(connectionErrorMessageFor(reason2, t));
           } finally {
             setBusy(!1);
           }
@@ -4699,15 +4981,15 @@ If a code was sent, recover the original submission without changing it.`,
         setBusy(!0), setError(void 0);
         try {
           await props.control("mode.set", { mode: "local" }), window.location.reload();
-        } catch (reason) {
-          setError(messageOf(reason, t)), setBusy(!1);
+        } catch (reason2) {
+          setError(messageOf(reason2, t)), setBusy(!1);
         }
       }, setCurrentDeviceControl = async (enabled) => {
         setBusy(!0), setError(void 0);
         try {
           setStatus(await props.control("host.authorization.set", { enabled }));
-        } catch (reason) {
-          setError(messageOf(reason, t));
+        } catch (reason2) {
+          setError(messageOf(reason2, t));
         } finally {
           setBusy(!1);
         }
@@ -4715,8 +4997,8 @@ If a code was sent, recover the original submission without changing it.`,
         qrFlowRun.current += 1, progressRun.current += 1, setBusy(!0), setError(void 0);
         try {
           await props.control("settings.logout"), setDevices([]), setSelectedHost(void 0), setConnectingHost(void 0), setWorkspaces([]), setCodexWorkspaces([]), setCursorWorkspaces([]), setAntigravityWorkspaces([]), setPiWorkspaces([]), setOpencodeWorkspaces([]), setClaudeWorkspaces([]), setHermesWorkspaces([]), setDirectory(void 0), setPath(""), setPassword(""), setProgress(void 0), setNeedsAuthorization(!0), setQrSession(void 0), setQrImage(void 0), setQrExpired(!1), setStatus(await props.control("status"));
-        } catch (reason) {
-          setError(messageOf(reason, t));
+        } catch (reason2) {
+          setError(messageOf(reason2, t));
         } finally {
           setBusy(!1);
         }
@@ -4746,8 +5028,8 @@ If a code was sent, recover the original submission without changing it.`,
               path: targetPath
             }));
             setStatus(nextStatus), nextStatus.workspaceSelection !== void 0 && window.sessionStorage.setItem(pendingWorkspaceSelectionKey, JSON.stringify(nextStatus.workspaceSelection)), window.location.reload();
-          } catch (reason) {
-            setError(messageOf(reason, t)), setBusy(!1);
+          } catch (reason2) {
+            setError(messageOf(reason2, t)), setBusy(!1);
           }
         }
       }, reauth = status?.clientAuthRequired === !0, remoteLabel = reauth ? t("clientSignInAgain") : status?.mode === "remote" ? t("activeRemote", { name: status.target?.name ?? t("host") }) : t("remoteEntry"), remoteActionLabel = !reauth && status?.mode === "remote" ? `${remoteLabel} \xB7 ${t("exitRemote")}` : remoteLabel, visibleWorkspaces = showAllWorkspaces ? workspaces : workspaces.slice(0, 3), visibleCodexWorkspaces = showAllCodexWorkspaces ? codexWorkspaces : codexWorkspaces.slice(0, 3), visibleCursorWorkspaces = showAllCursorWorkspaces ? cursorWorkspaces : cursorWorkspaces.slice(0, 3), visibleAntigravityWorkspaces = showAllAntigravityWorkspaces ? antigravityWorkspaces : antigravityWorkspaces.slice(0, 3), visiblePiWorkspaces = showAllPiWorkspaces ? piWorkspaces : piWorkspaces.slice(0, 3), visibleOpencodeWorkspaces = showAllOpencodeWorkspaces ? opencodeWorkspaces : opencodeWorkspaces.slice(0, 3), visibleClaudeWorkspaces = showAllClaudeWorkspaces ? claudeWorkspaces : claudeWorkspaces.slice(0, 3), visibleHermesWorkspaces = showAllHermesWorkspaces ? hermesWorkspaces : hermesWorkspaces.slice(0, 3), codexAvailable = status?.remoteFeatures?.codex === !0, cursorAvailable = status?.remoteFeatures?.cursor === !0, antigravityAvailable = status?.remoteFeatures?.antigravity === !0, piAvailable = status?.remoteFeatures?.pi === !0, opencodeAvailable = status?.remoteFeatures?.opencode === !0, claudeAvailable = status?.remoteFeatures?.claude === !0, hermesAvailable = status?.remoteFeatures?.hermes === !0, rawUpdate = status?.update, updateInfo = rawUpdate !== void 0 && typeof rawUpdate.currentVersion == "string" && typeof rawUpdate.latestVersion == "string" ? rawUpdate : void 0, localUpdateAvailable = updateInfo !== void 0 && compareVersions(updateInfo.currentVersion, updateInfo.latestVersion) < 0, updateNotice = updateInfo !== void 0 && localUpdateAvailable ? t("updateAvailable", { latest: updateInfo.latestVersion, current: updateInfo.currentVersion }) : void 0, deviceUpdateAvailable = (device) => updateInfo !== void 0 && device.clientVersion !== void 0 && compareVersions(device.clientVersion, updateInfo.latestVersion) < 0, selectedHostDetails = selectedHost === void 0 ? void 0 : [
@@ -5986,8 +6268,8 @@ If a code was sent, recover the original submission without changing it.`,
         pollTimer !== void 0 && publish(next);
       }).catch(() => {
       });
-    }, fallbackToPolling = (reason) => {
-      pollTimer !== void 0 || listeners.size === 0 || (openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), source?.close(), source = void 0, options.onFallback?.(reason), poll(), pollTimer = setInterval(poll, pollIntervalMs));
+    }, fallbackToPolling = (reason2) => {
+      pollTimer !== void 0 || listeners.size === 0 || (openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), source?.close(), source = void 0, options.onFallback?.(reason2), poll(), pollTimer = setInterval(poll, pollIntervalMs));
     }, openStream = () => {
       let opened;
       try {
@@ -6095,8 +6377,8 @@ If a code was sent, recover the original submission without changing it.`,
           setStatus(await props.control("status"));
         };
         React.useEffect(() => {
-          refresh().catch((reason) => {
-            setError(messageOf(reason, t)), setSupported(!1);
+          refresh().catch((reason2) => {
+            setError(messageOf(reason2, t)), setSupported(!1);
           });
         }, []), React.useEffect(() => {
           if (open)
@@ -6116,16 +6398,16 @@ If a code was sent, recover the original submission without changing it.`,
               action,
               connectedProgress
             ) : await action()), window.location.reload();
-          } catch (reason) {
-            setError(messageOf(reason, t)), setBusy(!1);
+          } catch (reason2) {
+            setError(messageOf(reason2, t)), setBusy(!1);
           }
         }, loginHost = async () => {
           if (!(email.trim() === "" || password === "")) {
             setBusy(!0), setError(void 0);
             try {
               await props.control("host.account.login", { email: email.trim(), password }), await refreshStatus();
-            } catch (reason) {
-              setError(messageOf(reason, t));
+            } catch (reason2) {
+              setError(messageOf(reason2, t));
             } finally {
               setPassword(""), setBusy(!1);
             }
@@ -6135,8 +6417,8 @@ If a code was sent, recover the original submission without changing it.`,
             setBusy(!0), setError(void 0);
             try {
               await props.control("host.registration-code.submit", { code: hostRegistrationCode.trim() }), setHostRegistrationCode(""), await refreshStatus();
-            } catch (reason) {
-              setError(messageOf(reason, t));
+            } catch (reason2) {
+              setError(messageOf(reason2, t));
             } finally {
               setBusy(!1);
             }
@@ -6206,11 +6488,7 @@ If a code was sent, recover the original submission without changing it.`,
         }, "xcodex-remote: client singleton"), ctx.effect(() => () => {
           pluginRouteFetch !== void 0 && window.fetch === pluginRouteFetch && (window.fetch = originalPluginFetch);
         }, "xcodex-remote: plugin route fetch");
-        let t = ctx.locale.bind(localeNamespace), remoteOpenListeners = /* @__PURE__ */ new Set(), openRemote = () => {
-          for (let listener of remoteOpenListeners) listener();
-        }, subscribeOpen = (listener) => (remoteOpenListeners.add(listener), () => {
-          remoteOpenListeners.delete(listener);
-        }), sidebarEntryStyle = "standard", sidebarEntryListeners = /* @__PURE__ */ new Set(), sidebarEntry = {
+        let t = ctx.locale.bind(localeNamespace), openRemote = () => ctx.get("layout")?.selectPanel("xagent"), sidebarEntryStyle = "standard", sidebarEntryListeners = /* @__PURE__ */ new Set(), sidebarEntry = {
           read: () => sidebarEntryStyle,
           subscribe: (listener) => (sidebarEntryListeners.add(listener), () => {
             sidebarEntryListeners.delete(listener);
@@ -6227,8 +6505,8 @@ If a code was sent, recover the original submission without changing it.`,
           let result;
           try {
             result = await ctx.connection.rpc.call(CONTROL_RPC_PREFIX, endpoint, payload), controlRouteRetryAfter = 0, controlRouteBackoffIndex = 0;
-          } catch (reason) {
-            if (!isMissingControlRoute(reason)) throw reason;
+          } catch (reason2) {
+            if (!isMissingControlRoute(reason2)) throw reason2;
             let delayMs = controlRouteBackoffStepsMs[Math.min(controlRouteBackoffIndex, controlRouteBackoffStepsMs.length - 1)];
             if (controlRouteBackoffIndex += 1, controlRouteRetryAfter = Date.now() + delayMs, endpoint === "status") return controlRouteUnavailableStatus();
             throw new ControlRouteUnavailableError(t("remoteControlUnavailable"));
@@ -6237,8 +6515,8 @@ If a code was sent, recover the original submission without changing it.`,
         }, statusFeed = createStatusFeed({
           url: STATUS_STREAM_PATH.slice(1),
           readStatus: () => control("status"),
-          onFallback: (reason) => {
-            console.warn("xcodex-remote: status event stream unavailable, polling status instead:", reason);
+          onFallback: (reason2) => {
+            console.warn("xcodex-remote: status event stream unavailable, polling status instead:", reason2);
           }
         });
         ctx.effect(() => () => statusFeed.close(), "xcodex-remote: status stream"), ctx.effect(() => {
@@ -6270,8 +6548,8 @@ If a code was sent, recover the original submission without changing it.`,
                 window.sessionStorage.removeItem(pendingWorkspaceSelectionKey), await control("workspace.selection.consume", pending).catch(() => {
                 });
               }
-            }).catch((reason) => {
-              disposed || console.warn("remote workspace selection failed:", reason);
+            }).catch((reason2) => {
+              disposed || console.warn("remote workspace selection failed:", reason2);
             });
           };
           return control("status").then((status) => {
@@ -6399,41 +6677,51 @@ If a code was sent, recover the original submission without changing it.`,
           name: "sidebar.footer.action",
           id: "xcodex-managed-agent-create",
           order: -30
-        }, managedUi.NewSession)), ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({
-          name: "sidebar.footer.action",
-          id: "xcodex-remote-workspace",
-          order: -20,
-          locale: localeNamespace,
-          inject: () => ({
-            control,
-            statusFeed,
-            subscribeOpen,
-            openSettings: void 0,
-            preferredQrProvider: ctx.locale.getLocale().active === "zh" ? "zhihu" : "github",
-            sidebarEntry,
-            portal
-          })
-        }, RemoteWorkspaceAction)), ctx.slots.inject("plugins.row.config", () => ctx.slots.register({
+        }, managedUi.NewSession));
+        let chinese = ctx.locale.getLocale().active === "zh", XagentPanel = createXagentPanel(React, control, statusFeed, t, chinese);
+        ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: "xagent" }, XagentPanel)), ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
+          name: "sidebar.panellist",
+          id: "xagent",
+          order: -10,
+          label: () => "Xagent"
+        }, ({ size = 18 }) => React.createElement("svg", {
+          width: size,
+          height: size,
+          viewBox: "0 0 24 24",
+          fill: "none",
+          "aria-hidden": !0
+        }, React.createElement("path", { d: "M5 4l14 16m0-16L5 20", stroke: "currentColor", strokeWidth: 3, strokeLinecap: "round" }))));
+        let legacyPicker = () => React.createElement(RemoteWorkspaceAction, {
+          wide: !0,
+          control,
+          statusFeed,
+          subscribeOpen: () => () => {
+          },
+          sidebarEntry,
+          preferredQrProvider: chinese ? "zhihu" : "github",
+          t
+        });
+        ctx.slots.inject("plugins.row.config", () => ctx.slots.register({
           name: "plugins.row.config",
-          key: "xcodex-remote#xcodex-remote",
+          key: "xagent#xcodex-remote",
           locale: localeNamespace,
           inject: () => ({
             control,
             statusFeed,
             onSignIn: openRemote,
             preferredQrProvider: ctx.locale.getLocale().active === "zh" ? "zhihu" : "github",
-            sidebarEntry
+            legacyPicker
           })
         }, RemotePluginOptions)), ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register({
           name: "plugins.bundle.config",
-          key: "xcodex-remote",
+          key: "xagent",
           locale: localeNamespace,
           inject: () => ({
             control,
             statusFeed,
             onSignIn: openRemote,
             preferredQrProvider: ctx.locale.getLocale().active === "zh" ? "zhihu" : "github",
-            sidebarEntry
+            legacyPicker
           })
         }, RemotePluginOptions)), ctx.slots.inject("plugins.detail.actions", () => ctx.slots.register({
           name: "plugins.detail.actions",
@@ -6450,8 +6738,8 @@ If a code was sent, recover the original submission without changing it.`,
         let name = pkg.name;
         return typeof name == "string" ? name : void 0;
       }
-      function isMissingControlRoute(reason) {
-        return reason instanceof Error && reason.message.startsWith(`transport failure for ${CONTROL_RPC_PREFIX}/`) && (reason.message.endsWith(": HTTP 404") || reason.message.endsWith(": HTTP 405"));
+      function isMissingControlRoute(reason2) {
+        return reason2 instanceof Error && reason2.message.startsWith(`transport failure for ${CONTROL_RPC_PREFIX}/`) && (reason2.message.endsWith(": HTTP 404") || reason2.message.endsWith(": HTTP 405"));
       }
       return module.exports.apply = apply, module.exports.inject = inject, module.exports;
     }

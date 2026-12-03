@@ -22,6 +22,7 @@ import { ClientServerApi } from './server-api.js'
 
 /** Collaborates with one ClientModeRuntime; never creates a second session or connection state. */
 export interface ClientControlContext {
+  readonly panel?: (action: string, payload: unknown, signal: AbortSignal) => Promise<unknown>
   readonly detailedStatus: () => Promise<Record<string, unknown>>
   readonly devices: () => Promise<RemoteDeviceView[]>
   readonly server: ClientServerApi
@@ -58,6 +59,7 @@ export class ClientControl {
 
   async handleControl(endpoint: string, payload: unknown, signal: AbortSignal): Promise<ControlResult<unknown>> {
     try {
+      if (endpoint.startsWith('panel.') && this.context.panel) return ok(await this.context.panel(endpoint.slice(6), payload, signal))
       if (endpoint === 'status') return ok(await this.context.detailedStatus())
       if (endpoint === 'client.authorization.status') {
         return ok({ hasCredentials: await this.context.server.hasStoredAuthorization() })

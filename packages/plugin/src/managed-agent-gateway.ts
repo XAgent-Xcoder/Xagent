@@ -136,7 +136,10 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
       else return backend.invoke({ ...request, peer: request.peer, signal: ownerSignal(request.signal ?? new AbortController().signal, request.peer) })
     }
     let value: unknown
-    try { value = await invoke.call(runtime, request) }
+    try {
+      const scopedNativeCatalog = endpoint === 'session/modelCatalog' && typeof requestOf({ args: request.args }).sessionId === 'string'
+      value = await invoke.call(runtime, scopedNativeCatalog ? { ...request, args: {} } : request)
+    }
     catch (error) {
       if (isLiveOwner(request.peer) && globalModelCatalog(endpoint, { args: request.args })) {
         const fallback = await mergeModels({ ok: false, error: { code: 'native-model-catalog/unavailable', message: 'Native catalog unavailable.', details: {} } }, backend, ownerSignal(request.signal ?? new AbortController().signal, request.peer))
@@ -156,6 +159,7 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
       if (endpoint === 'session/create') args[1] = { ...row(payload), args: withoutManagedBlank(argsOf(payload)) }
       else return backend.dispatch(endpoint, payload, ownerSignal(signal, peer), peer)
     }
+    if (endpoint === 'session/modelCatalog' && typeof requestOf(payload).sessionId === 'string') args[1] = { args: {} }
     const result = await dispatch.apply(runtime, args)
     return isLiveOwner(peer) ? merge(endpoint, result, ownerSignal(signal, peer), payload) : result
   }

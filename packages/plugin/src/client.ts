@@ -1,4 +1,5 @@
 import { installManagedModelDirectories, type ManagedModelServices } from './client/managed-model-directory.js'
+import { createXagentPanel } from './client/panel.js'
 import { createChatActions } from './client/chat-actions.js'
 import { createManagedAgentUi } from './client/managed-agent.js'
 import { createBrowserLogin } from './client/browser-login.js'
@@ -322,12 +323,7 @@ window.__ModuleLoader__.load({
       }, 'xcodex-remote: plugin route fetch')
 
       const t = ctx.locale.bind(localeNamespace)
-      const remoteOpenListeners = new Set<() => void>()
-      const openRemote = (): void => { for (const listener of remoteOpenListeners) listener() }
-      const subscribeOpen = (listener: () => void): (() => void) => {
-        remoteOpenListeners.add(listener)
-        return () => { remoteOpenListeners.delete(listener) }
-      }
+      const openRemote = () => ctx.get<{ selectPanel(id: string): void }>('layout')?.selectPanel('xagent')
       // Entry style shared by the settings page and the sidebar entry, so the
       // toggle moves the entry without a reload.
       let sidebarEntryStyle: SidebarEntryStyle = 'standard'
@@ -611,21 +607,19 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
         name: 'sidebar.footer.action', id: 'xcodex-managed-agent-create', order: -30,
       }, managedUi.NewSession))
-      ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-        name: 'sidebar.footer.action',
-        id: 'xcodex-remote-workspace',
-        order: -20,
-        locale: localeNamespace,
-        inject: () => ({
-          control,
-          statusFeed,
-          subscribeOpen,
-          openSettings: undefined,
-          preferredQrProvider: ctx.locale.getLocale().active === 'zh' ? 'zhihu' : 'github',
-          sidebarEntry,
-          portal,
-        }),
-      }, RemoteWorkspaceAction))
+      const chinese = ctx.locale.getLocale().active === 'zh'
+      const XagentPanel = createXagentPanel(React, control, statusFeed, t, chinese)
+      ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'xagent' }, XagentPanel))
+      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist', id: 'xagent', order: -10, label: () => 'Xagent',
+      }, ({ size = 18 }: { size?: number }) => React.createElement('svg', {
+        width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true,
+      }, React.createElement('path', { d: 'M5 4l14 16m0-16L5 20', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round' }))))
+      // Keep the optional standalone backend workspace picker in plugin settings.
+      const legacyPicker = () => React.createElement(RemoteWorkspaceAction, {
+        wide: true, control, statusFeed, subscribeOpen: () => () => {}, sidebarEntry,
+        preferredQrProvider: chinese ? 'zhihu' : 'github', t,
+      })
       // rc.1 Plugins-page configuration surfaces. `plugins.item` is reserved
       // for the official settings companion packages (the Plugins page renders
       // its registrants inside the Official group, so a third-party card there
@@ -635,28 +629,28 @@ window.__ModuleLoader__.load({
       // (`cordis.patch.yml` row `xcodex-remote`).
       ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
         name: 'plugins.row.config',
-        key: 'xcodex-remote#xcodex-remote',
+        key: 'xagent#xcodex-remote',
         locale: localeNamespace,
         inject: () => ({
           control,
           statusFeed,
           onSignIn: openRemote,
           preferredQrProvider: ctx.locale.getLocale().active === 'zh' ? 'zhihu' : 'github',
-          sidebarEntry,
+          legacyPicker,
         }),
       }, RemotePluginOptions))
       // Bundle-scoped: installed-bundle details resolve configuration by
       // package name.
       ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
         name: 'plugins.bundle.config',
-        key: 'xcodex-remote',
+        key: 'xagent',
         locale: localeNamespace,
         inject: () => ({
           control,
           statusFeed,
           onSignIn: openRemote,
           preferredQrProvider: ctx.locale.getLocale().active === 'zh' ? 'zhihu' : 'github',
-          sidebarEntry,
+          legacyPicker,
         }),
       }, RemotePluginOptions))
       // Top-of-page shortcut to the configuration card. Reused on a bundle's

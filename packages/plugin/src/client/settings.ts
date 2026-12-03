@@ -24,16 +24,9 @@ import type {
   PluginConfigureResult,
   PluginSettingsView,
   RemoteStatus,
-  SidebarEntryPreference,
-  SidebarEntryStyle,
 } from './types.js'
 
 type SettingsLoginMethod = LoginMethod | 'device_pairing'
-
-const sidebarEntryChoices: ReadonlyArray<{ value: SidebarEntryStyle; label: 'sidebarEntryStandard' | 'sidebarEntryCompact' }> = [
-  { value: 'standard', label: 'sidebarEntryStandard' },
-  { value: 'compact', label: 'sidebarEntryCompact' },
-]
 
 export function createRemotePluginOptions(React: ClientReact) {
   const BrowserLogin = createBrowserLogin(React)
@@ -44,7 +37,7 @@ export function createRemotePluginOptions(React: ClientReact) {
     statusFeed: StatusFeed<RemoteStatus>
     onSignIn?: () => void
     preferredQrProvider?: string
-    sidebarEntry?: SidebarEntryPreference
+    legacyPicker?: () => unknown
     t: Translate
     view?: 'summary' | 'page'
   }): unknown {
@@ -75,8 +68,6 @@ export function createRemotePluginOptions(React: ClientReact) {
     const [resetBusy, setResetBusy] = React.useState(false)
     const [retryStartupBusy, setRetryStartupBusy] = React.useState(false)
     const [terminalBusy, setTerminalBusy] = React.useState(false)
-    const [sidebarEntry, setSidebarEntry] = React.useState<SidebarEntryStyle>(() => props.sidebarEntry?.read?.() ?? 'standard')
-    const [sidebarEntryBusy, setSidebarEntryBusy] = React.useState(false)
     const [acpBackends, setAcpBackends] = React.useState<Array<{ id: string; enabled: boolean }>>([])
     const [acpAvailability, setAcpAvailability] = React.useState<Record<string, boolean>>({})
     const [acpChecking, setAcpChecking] = React.useState<Record<string, boolean>>({})
@@ -132,8 +123,6 @@ export function createRemotePluginOptions(React: ClientReact) {
       setTerminalEnabled(view.config.terminal?.enabled ?? true)
       setDebugLogging(view.config.logLevel === 'debug')
       setRemoteToolsEnabled(view.config.remoteTools?.enabled ?? true)
-      setSidebarEntry(view.config.sidebar?.entry ?? 'standard')
-      props.sidebarEntry?.publish(view.config.sidebar?.entry ?? 'standard')
       setAcpBackends((view.config.acp?.backends ?? []).map(item => ({ id: item.id, enabled: item.enabled !== false })))
       setAcpAvailability(view.acpAvailability ?? {})
       if (updateAssociations) applyAssociations(view)
@@ -414,25 +403,6 @@ export function createRemotePluginOptions(React: ClientReact) {
       }
     }
 
-    const setSidebarEntryStyle = async (entry: SidebarEntryStyle): Promise<void> => {
-      if (entry === sidebarEntry) return
-      const previous = sidebarEntry
-      setSidebarEntry(entry)
-      setSidebarEntryBusy(true)
-      setError(undefined)
-      setNotice(undefined)
-      try {
-        const view = await props.control<PluginSettingsView>('settings.appearance.set', { sidebarEntry: entry })
-        applyView(view)
-        setNotice({ key: 'sidebarEntrySaved' })
-      } catch (reason) {
-        setSidebarEntry(previous)
-        setError(messageOf(reason, t))
-      } finally {
-        setSidebarEntryBusy(false)
-      }
-    }
-
     const setRemoteTools = async (enabled: boolean): Promise<void> => {
       setRemoteToolsBusy(true); setError(undefined); setNotice(undefined)
       try {
@@ -623,25 +593,6 @@ export function createRemotePluginOptions(React: ClientReact) {
           }, t('retryStartup')))
       : null
 
-    // switches instead of inside the Host-facing settings block.
-    const sidebarEntrySetting = React.createElement('div', { className: 'xcodexRemoteAuthorizationSetting' },
-      React.createElement('div', null,
-        React.createElement('strong', null, t('sidebarEntry')),
-        React.createElement('p', null, t('sidebarEntryHint'))),
-      React.createElement('div', {
-        className: 'xcodexRemoteEntryStyleChoices',
-        role: 'radiogroup',
-        'aria-label': t('sidebarEntry'),
-      }, sidebarEntryChoices.map(choice => React.createElement('button', {
-        key: choice.value,
-        type: 'button',
-        role: 'radio',
-        'aria-checked': sidebarEntry === choice.value,
-        className: sidebarEntry === choice.value ? 'isSelected' : undefined,
-        disabled: sidebarEntryBusy || !writable,
-        onClick: () => void setSidebarEntryStyle(choice.value),
-      }, t(choice.label)))))
-
     const acpSetting = React.createElement('details', { className: 'xcodexRemoteAuthorizationSetting xcodexRemoteAcpSetting' },
       React.createElement('summary', null,
         React.createElement('div', { className: 'xcodexRemoteAcpSummaryText' },
@@ -677,15 +628,19 @@ export function createRemotePluginOptions(React: ClientReact) {
 
     // Managed sessions live in native DSH conversations. This page stays an account entry.
     if (settingsView?.config.managedAgents?.enabled === true) return React.createElement('div', {
-      className: 'xcodexRemotePluginCard xcodexRemotePluginModern', 'data-xcodex-remote-settings': '',
+      className: 'xcodexRemotePluginCard xcodexRemotePluginModern xagentAccountPanel', 'data-xcodex-remote-settings': '',
     },
-      React.createElement('strong', null, t('pluginTitle')),
       startupErrorBanner,
+      association && props.legacyPicker?.(),
       association === undefined
         ? React.createElement(BrowserLogin, { control: props.control, t, serverUrl, disabled: busy, onComplete: load })
         : React.createElement('div', { className: 'xcodexRemoteAssociation' },
+          React.createElement('span', null, t('account')),
           React.createElement('strong', null, association.account === undefined ? t('authorizationComplete') : displayRemoteAccount(association.account)),
-          React.createElement('p', null, serverUrl),
+          React.createElement('dl', { className: 'xagentAccountFacts' },
+            React.createElement('div', null, React.createElement('dt', null, t('hostName')), React.createElement('dd', null, hostName || '—')),
+            React.createElement('div', null, React.createElement('dt', null, t('connection')), React.createElement('dd', null, connectionStatusLabel(hostStatus, t))),
+            React.createElement('div', null, React.createElement('dt', null, t('serverUrl')), React.createElement('dd', null, serverUrl))),
           React.createElement('button', { type: 'button', disabled: busy, onClick: () => { void logout() } }, t(busy ? 'signingOut' : 'signOut'))),
       error === undefined ? null : React.createElement('p', { role: 'alert' }, error))
 
@@ -805,7 +760,7 @@ export function createRemotePluginOptions(React: ClientReact) {
                   React.createElement('code', null, hostDeviceId || '—'))),
               startupErrorBanner,
               developmentSetting,
-              sidebarEntrySetting,
+              props.legacyPicker?.(),
               resetIdentitySetting,
               acpSetting,
               React.createElement('div', { className: 'xcodexRemoteAuthorizationSetting' },
@@ -869,7 +824,7 @@ export function createRemotePluginOptions(React: ClientReact) {
                   React.createElement('span', null, t('deviceId')),
                   React.createElement('code', null, hostDeviceId || '—'))),
               developmentSetting,
-              sidebarEntrySetting,
+              props.legacyPicker?.(),
               resetIdentitySetting,
               acpSetting,
               React.createElement('div', { className: 'xcodexRemoteSettingsSignIn' },
