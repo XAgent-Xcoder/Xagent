@@ -965,18 +965,33 @@ export const LIVE_ACTIVITY_STATES = ['running', 'waiting_approval', 'waiting_inp
 export type LiveActivityState = typeof LIVE_ACTIVITY_STATES[number]
 export const liveActivityStateSchema = z.enum(LIVE_ACTIVITY_STATES)
 
+/** Turn source the mobile side may display on the lockscreen/expansion card. Native DSH is
+ *  'dsh'; managed backends normalize Claude Code to 'claude' and Codex to 'codex'. A value
+ *  outside this enum (a third-party ACP agent) omits the optional field rather than failing
+ *  the report, so an unknown backend never blocks the turn's state from reaching the phone. */
+export const LIVE_ACTIVITY_SOURCES = ['dsh', 'claude', 'codex'] as const
+export type LiveActivitySource = typeof LIVE_ACTIVITY_SOURCES[number]
+export const liveActivitySourceSchema = z.enum(LIVE_ACTIVITY_SOURCES)
+
 /** Host -> Server turn state report (protocol section 3.2). runRef is opaque; revision is monotonic per turn. */
 export interface LiveActivityStateReport {
   runRef: string
   revision: number
   state: LiveActivityState
   occurredAt: number
+  /** Unix ms the turn began. Lets the phone keep the elapsed timer running while the process
+   *  is killed and an offline FCM wake carries only this field, not the live stream. */
+  sinceMs?: number
+  /** Turn origin, for the mobile lockscreen/expansion card. Omitted for unknown sources. */
+  source?: LiveActivitySource
 }
 export const liveActivityStateReportSchema: z.ZodType<LiveActivityStateReport> = z.object({
   runRef: boundedUtf8Schema(1, 64),
   revision: z.number().int().positive().safe(),
   state: liveActivityStateSchema,
   occurredAt: z.number().int().positive().safe(),
+  sinceMs: z.number().int().nonnegative().safe().optional(),
+  source: liveActivitySourceSchema.optional(),
 }).strict()
 
 /** The three-field content-state carried in an APNs Live Activity push (protocol section 4).
