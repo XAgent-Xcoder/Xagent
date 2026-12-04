@@ -41097,11 +41097,11 @@ var require_dns_packet = __commonJS({
     var QU_MASK = 1 << 15;
     var NOT_QU_MASK = ~QU_MASK;
     var name2 = exports.name = {};
-    name2.encode = function(str, buf, offset, { mail = false } = {}) {
-      if (!buf) buf = Buffer9.alloc(name2.encodingLength(str));
+    name2.encode = function(str3, buf, offset, { mail = false } = {}) {
+      if (!buf) buf = Buffer9.alloc(name2.encodingLength(str3));
       if (!offset) offset = 0;
       const oldOffset = offset;
-      const n = str.replace(/^\.|\.$/gm, "");
+      const n = str3.replace(/^\.|\.$/gm, "");
       if (n.length) {
         let list2 = [];
         if (mail) {
@@ -43094,7 +43094,7 @@ __export(lib_exports, {
   wrapRtx: () => wrapRtx,
   writeH265PayloadHeader: () => writeH265PayloadHeader
 });
-import { randomUUID as randomUUID10 } from "crypto";
+import { randomUUID as randomUUID11 } from "crypto";
 import { EventEmitter } from "node:events";
 import { randomBytes as randomBytes9 } from "crypto";
 import { createSocket } from "dgram";
@@ -43170,7 +43170,7 @@ import { setTimeout as setTimeout8 } from "timers/promises";
 import { setTimeout as setTimeout7 } from "timers/promises";
 import { randomBytes as randomBytes11, randomUUID as randomUUID102 } from "crypto";
 import { setTimeout as setTimeout9 } from "timers/promises";
-import { randomUUID as randomUUID11 } from "crypto";
+import { randomUUID as randomUUID112 } from "crypto";
 function enumerate(arr) {
   return arr.map((v10, i) => [i, v10]);
 }
@@ -46292,9 +46292,9 @@ function addSDPHeader(type, description) {
   description.msidSemantic.push(new GroupDescription("WMS", ["*"]));
   description.type = type;
 }
-function codecParametersFromString(str) {
+function codecParametersFromString(str3) {
   const parameters = {};
-  str.split(";").forEach((param) => {
+  str3.split(";").forEach((param) => {
     if (param.length === 0) return;
     if (param.includes("=")) {
       const [k10, v10] = divide(param, "=");
@@ -47952,7 +47952,7 @@ var init_lib = __esm({
       sctp;
       parameters;
       sendOpen;
-      statsId = randomUUID10().toString();
+      statsId = randomUUID11().toString();
       stateChange = new Event2();
       stateChanged = new Event2();
       onMessage = new Event2();
@@ -69983,8 +69983,8 @@ var init_lib = __esm({
     ];
     log39 = debug("werift:packages/webrtc/src/peerConnection.ts");
     RTCPeerConnection2 = class extends EventTarget {
-      id = randomUUID11().toString();
-      cname = randomUUID11().toString();
+      id = randomUUID112().toString();
+      cname = randomUUID112().toString();
       config = generateDefaultPeerConfig();
       signalingState = "stable";
       negotiationNeed = new NegotiationNeeded({
@@ -77032,19 +77032,19 @@ var require_bit_matrix = __commonJS({
       this.data = new Uint8Array(size2 * size2);
       this.reservedBit = new Uint8Array(size2 * size2);
     }
-    BitMatrix.prototype.set = function(row3, col, value, reserved) {
-      const index = row3 * this.size + col;
+    BitMatrix.prototype.set = function(row4, col, value, reserved) {
+      const index = row4 * this.size + col;
       this.data[index] = value;
       if (reserved) this.reservedBit[index] = true;
     };
-    BitMatrix.prototype.get = function(row3, col) {
-      return this.data[row3 * this.size + col];
+    BitMatrix.prototype.get = function(row4, col) {
+      return this.data[row4 * this.size + col];
     };
-    BitMatrix.prototype.xor = function(row3, col, value) {
-      this.data[row3 * this.size + col] ^= value;
+    BitMatrix.prototype.xor = function(row4, col, value) {
+      this.data[row4 * this.size + col] ^= value;
     };
-    BitMatrix.prototype.isReserved = function(row3, col) {
-      return this.reservedBit[row3 * this.size + col];
+    BitMatrix.prototype.isReserved = function(row4, col) {
+      return this.reservedBit[row4 * this.size + col];
     };
     module.exports = BitMatrix;
   }
@@ -77136,11 +77136,11 @@ var require_mask_pattern = __commonJS({
       let sameCountRow = 0;
       let lastCol = null;
       let lastRow = null;
-      for (let row3 = 0; row3 < size2; row3++) {
+      for (let row4 = 0; row4 < size2; row4++) {
         sameCountCol = sameCountRow = 0;
         lastCol = lastRow = null;
         for (let col = 0; col < size2; col++) {
-          let module2 = data2.get(row3, col);
+          let module2 = data2.get(row4, col);
           if (module2 === lastCol) {
             sameCountCol++;
           } else {
@@ -77148,7 +77148,7 @@ var require_mask_pattern = __commonJS({
             lastCol = module2;
             sameCountCol = 1;
           }
-          module2 = data2.get(col, row3);
+          module2 = data2.get(col, row4);
           if (module2 === lastRow) {
             sameCountRow++;
           } else {
@@ -77165,9 +77165,9 @@ var require_mask_pattern = __commonJS({
     exports.getPenaltyN2 = function getPenaltyN2(data2) {
       const size2 = data2.size;
       let points = 0;
-      for (let row3 = 0; row3 < size2 - 1; row3++) {
+      for (let row4 = 0; row4 < size2 - 1; row4++) {
         for (let col = 0; col < size2 - 1; col++) {
-          const last2 = data2.get(row3, col) + data2.get(row3, col + 1) + data2.get(row3 + 1, col) + data2.get(row3 + 1, col + 1);
+          const last2 = data2.get(row4, col) + data2.get(row4, col + 1) + data2.get(row4 + 1, col) + data2.get(row4 + 1, col + 1);
           if (last2 === 4 || last2 === 0) points++;
         }
       }
@@ -77178,12 +77178,12 @@ var require_mask_pattern = __commonJS({
       let points = 0;
       let bitsCol = 0;
       let bitsRow = 0;
-      for (let row3 = 0; row3 < size2; row3++) {
+      for (let row4 = 0; row4 < size2; row4++) {
         bitsCol = bitsRow = 0;
         for (let col = 0; col < size2; col++) {
-          bitsCol = bitsCol << 1 & 2047 | data2.get(row3, col);
+          bitsCol = bitsCol << 1 & 2047 | data2.get(row4, col);
           if (col >= 10 && (bitsCol === 1488 || bitsCol === 93)) points++;
-          bitsRow = bitsRow << 1 & 2047 | data2.get(col, row3);
+          bitsRow = bitsRow << 1 & 2047 | data2.get(col, row4);
           if (col >= 10 && (bitsRow === 1488 || bitsRow === 93)) points++;
         }
       }
@@ -77221,9 +77221,9 @@ var require_mask_pattern = __commonJS({
     exports.applyMask = function applyMask(pattern2, data2) {
       const size2 = data2.size;
       for (let col = 0; col < size2; col++) {
-        for (let row3 = 0; row3 < size2; row3++) {
-          if (data2.isReserved(row3, col)) continue;
-          data2.xor(row3, col, getMaskAt(pattern2, row3, col));
+        for (let row4 = 0; row4 < size2; row4++) {
+          if (data2.isReserved(row4, col)) continue;
+          data2.xor(row4, col, getMaskAt(pattern2, row4, col));
         }
       }
     };
@@ -77733,14 +77733,14 @@ var require_regex = __commonJS({
     var TEST_KANJI = new RegExp("^" + kanji + "$");
     var TEST_NUMERIC = new RegExp("^" + numeric + "$");
     var TEST_ALPHANUMERIC = new RegExp("^[A-Z0-9 $%*+\\-./:]+$");
-    exports.testKanji = function testKanji(str) {
-      return TEST_KANJI.test(str);
+    exports.testKanji = function testKanji(str3) {
+      return TEST_KANJI.test(str3);
     };
-    exports.testNumeric = function testNumeric(str) {
-      return TEST_NUMERIC.test(str);
+    exports.testNumeric = function testNumeric(str3) {
+      return TEST_NUMERIC.test(str3);
     };
-    exports.testAlphanumeric = function testAlphanumeric(str) {
-      return TEST_ALPHANUMERIC.test(str);
+    exports.testAlphanumeric = function testAlphanumeric(str3) {
+      return TEST_ALPHANUMERIC.test(str3);
     };
   }
 });
@@ -78234,13 +78234,13 @@ var require_segments = __commonJS({
     var Regex = require_regex();
     var Utils = require_utils();
     var dijkstra = require_dijkstra();
-    function getStringByteLength(str) {
-      return unescape(encodeURIComponent(str)).length;
+    function getStringByteLength(str3) {
+      return unescape(encodeURIComponent(str3)).length;
     }
-    function getSegments(regex, mode2, str) {
+    function getSegments(regex, mode2, str3) {
       const segments = [];
       let result;
-      while ((result = regex.exec(str)) !== null) {
+      while ((result = regex.exec(str3)) !== null) {
         segments.push({
           data: result[0],
           index: result.index,
@@ -78429,16 +78429,16 @@ var require_qrcode = __commonJS({
       const size2 = matrix.size;
       const pos = FinderPattern.getPositions(version2);
       for (let i = 0; i < pos.length; i++) {
-        const row3 = pos[i][0];
+        const row4 = pos[i][0];
         const col = pos[i][1];
         for (let r = -1; r <= 7; r++) {
-          if (row3 + r <= -1 || size2 <= row3 + r) continue;
+          if (row4 + r <= -1 || size2 <= row4 + r) continue;
           for (let c = -1; c <= 7; c++) {
             if (col + c <= -1 || size2 <= col + c) continue;
             if (r >= 0 && r <= 6 && (c === 0 || c === 6) || c >= 0 && c <= 6 && (r === 0 || r === 6) || r >= 2 && r <= 4 && c >= 2 && c <= 4) {
-              matrix.set(row3 + r, col + c, true, true);
+              matrix.set(row4 + r, col + c, true, true);
             } else {
-              matrix.set(row3 + r, col + c, false, true);
+              matrix.set(row4 + r, col + c, false, true);
             }
           }
         }
@@ -78455,14 +78455,14 @@ var require_qrcode = __commonJS({
     function setupAlignmentPattern(matrix, version2) {
       const pos = AlignmentPattern.getPositions(version2);
       for (let i = 0; i < pos.length; i++) {
-        const row3 = pos[i][0];
+        const row4 = pos[i][0];
         const col = pos[i][1];
         for (let r = -2; r <= 2; r++) {
           for (let c = -2; c <= 2; c++) {
             if (r === -2 || r === 2 || c === -2 || c === 2 || r === 0 && c === 0) {
-              matrix.set(row3 + r, col + c, true, true);
+              matrix.set(row4 + r, col + c, true, true);
             } else {
-              matrix.set(row3 + r, col + c, false, true);
+              matrix.set(row4 + r, col + c, false, true);
             }
           }
         }
@@ -78471,13 +78471,13 @@ var require_qrcode = __commonJS({
     function setupVersionInfo(matrix, version2) {
       const size2 = matrix.size;
       const bits = Version.getEncodedBits(version2);
-      let row3, col, mod3;
+      let row4, col, mod3;
       for (let i = 0; i < 18; i++) {
-        row3 = Math.floor(i / 3);
+        row4 = Math.floor(i / 3);
         col = i % 3 + size2 - 8 - 3;
         mod3 = (bits >> i & 1) === 1;
-        matrix.set(row3, col, mod3, true);
-        matrix.set(col, row3, mod3, true);
+        matrix.set(row4, col, mod3, true);
+        matrix.set(col, row4, mod3, true);
       }
     }
     function setupFormatInfo(matrix, errorCorrectionLevel, maskPattern) {
@@ -78506,19 +78506,19 @@ var require_qrcode = __commonJS({
     function setupData(matrix, data2) {
       const size2 = matrix.size;
       let inc = -1;
-      let row3 = size2 - 1;
+      let row4 = size2 - 1;
       let bitIndex = 7;
       let byteIndex = 0;
       for (let col = size2 - 1; col > 0; col -= 2) {
         if (col === 6) col--;
         while (true) {
           for (let c = 0; c < 2; c++) {
-            if (!matrix.isReserved(row3, col - c)) {
+            if (!matrix.isReserved(row4, col - c)) {
               let dark = false;
               if (byteIndex < data2.length) {
                 dark = (data2[byteIndex] >>> bitIndex & 1) === 1;
               }
-              matrix.set(row3, col - c, dark);
+              matrix.set(row4, col - c, dark);
               bitIndex--;
               if (bitIndex === -1) {
                 byteIndex++;
@@ -78526,9 +78526,9 @@ var require_qrcode = __commonJS({
               }
             }
           }
-          row3 += inc;
-          if (row3 < 0 || size2 <= row3) {
-            row3 -= inc;
+          row4 += inc;
+          if (row4 < 0 || size2 <= row4) {
+            row4 -= inc;
             inc = -inc;
             break;
           }
@@ -81066,13 +81066,13 @@ var require_svg_tag = __commonJS({
     var Utils = require_utils2();
     function getColorAttrib(color, attrib) {
       const alpha = color.a / 255;
-      const str = attrib + '="' + color.hex + '"';
-      return alpha < 1 ? str + " " + attrib + '-opacity="' + alpha.toFixed(2).slice(1) + '"' : str;
+      const str3 = attrib + '="' + color.hex + '"';
+      return alpha < 1 ? str3 + " " + attrib + '-opacity="' + alpha.toFixed(2).slice(1) + '"' : str3;
     }
     function svgCmd(cmd, x10, y) {
-      let str = cmd + x10;
-      if (typeof y !== "undefined") str += " " + y;
-      return str;
+      let str3 = cmd + x10;
+      if (typeof y !== "undefined") str3 += " " + y;
+      return str3;
     }
     function qrToPath(data2, size2, margin) {
       let path = "";
@@ -81081,12 +81081,12 @@ var require_svg_tag = __commonJS({
       let lineLength = 0;
       for (let i = 0; i < data2.length; i++) {
         const col = Math.floor(i % size2);
-        const row3 = Math.floor(i / size2);
+        const row4 = Math.floor(i / size2);
         if (!col && !newRow) newRow = true;
         if (data2[i]) {
           lineLength++;
           if (!(i > 0 && col > 0 && data2[i - 1])) {
-            path += newRow ? svgCmd("M", col + margin, 0.5 + row3 + margin) : svgCmd("m", moveBy, 0);
+            path += newRow ? svgCmd("M", col + margin, 0.5 + row4 + margin) : svgCmd("m", moveBy, 0);
             moveBy = 0;
             newRow = false;
           }
@@ -82409,14 +82409,14 @@ function promiseAllObject(promisesObj) {
 }
 function randomString(length = 10) {
   const chars = "abcdefghijklmnopqrstuvwxyz";
-  let str = "";
+  let str3 = "";
   for (let i = 0; i < length; i++) {
-    str += chars[Math.floor(Math.random() * chars.length)];
+    str3 += chars[Math.floor(Math.random() * chars.length)];
   }
-  return str;
+  return str3;
 }
-function esc(str) {
-  return JSON.stringify(str);
+function esc(str3) {
+  return JSON.stringify(str3);
 }
 function slugify(input4) {
   return input4.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -82530,8 +82530,8 @@ var primitiveTypes = /* @__PURE__ */ new Set([
   "symbol",
   "undefined"
 ]);
-function escapeRegex(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function escapeRegex(str3) {
+  return str3.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function clone(inst, def, params) {
   const cl2 = new inst._zod.constr(def ?? inst._zod.def);
@@ -82797,13 +82797,13 @@ function getSizableOrigin(input4) {
   return "unknown";
 }
 var highSurrogate = /[\uD800-\uDBFF]/;
-function codePointLength(str) {
-  const units = str.length;
-  if (!highSurrogate.test(str))
+function codePointLength(str3) {
+  const units = str3.length;
+  if (!highSurrogate.test(str3))
     return units;
   let count = units;
   for (let i = 0; i < units - 1; i++) {
-    if ((str.charCodeAt(i) & 64512) === 55296 && (str.charCodeAt(i + 1) & 64512) === 56320) {
+    if ((str3.charCodeAt(i) & 64512) === 55296 && (str3.charCodeAt(i + 1) & 64512) === 56320) {
       count--;
       i++;
     }
@@ -102539,11 +102539,15 @@ var deviceRefreshRequestSchema = external_exports.object({
 }).strict();
 var LIVE_ACTIVITY_STATES = ["running", "waiting_approval", "waiting_input", "done", "failed", "stopped", "ended"];
 var liveActivityStateSchema = external_exports.enum(LIVE_ACTIVITY_STATES);
+var LIVE_ACTIVITY_SOURCES = ["dsh", "claude", "codex"];
+var liveActivitySourceSchema = external_exports.enum(LIVE_ACTIVITY_SOURCES);
 var liveActivityStateReportSchema = external_exports.object({
   runRef: boundedUtf8Schema(1, 64),
   revision: external_exports.number().int().positive().safe(),
   state: liveActivityStateSchema,
-  occurredAt: external_exports.number().int().positive().safe()
+  occurredAt: external_exports.number().int().positive().safe(),
+  sinceMs: external_exports.number().int().nonnegative().safe().optional(),
+  source: liveActivitySourceSchema.optional()
 }).strict();
 var liveActivityContentStateSchema = external_exports.object({
   state: liveActivityStateSchema,
@@ -104829,6 +104833,12 @@ function isCodexNativeHistoryPage(value, sessionId) {
 var id2 = external_exports.string().min(1).max(512);
 var createSchema = external_exports.object({ workspaceId: id2, agentId: id2, operationId: id2, profileId: external_exports.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/).optional() }).strict();
 var promptSchema = external_exports.object({ sessionId: id2, requestId: id2, content: external_exports.array(external_exports.object({ type: external_exports.literal("text"), text: external_exports.string().max(262144) }).strict()).min(1).max(16), mode: external_exports.enum(["queue", "steer"]).optional() });
+function liveActivitySource(agentId) {
+  if (agentId === "claude" || agentId === "claude-code") return "claude";
+  if (agentId === "codex") return "codex";
+  if (agentId === "dsh") return "dsh";
+  return void 0;
+}
 var ManagedAgentBackend = class {
   constructor(store, runtime, principal, workspaces, services = {}) {
     this.store = store;
@@ -104903,7 +104913,15 @@ var ManagedAgentBackend = class {
     capture2.occurredAt = Date.now();
     const reporter = this.liveActivityReporter;
     if (!reporter) return;
-    reporter({ runRef: capture2.runRef, revision: capture2.revision, state: capture2.state, occurredAt: capture2.occurredAt });
+    const source = liveActivitySource(session3.agentId);
+    reporter({
+      runRef: capture2.runRef,
+      revision: capture2.revision,
+      state: capture2.state,
+      occurredAt: capture2.occurredAt,
+      sinceMs: capture2.sinceMs,
+      ...source === void 0 ? {} : { source }
+    });
   }
   /** Start a new turn's capture. A new runRef per turn; the next turn in the session gets a fresh one. */
   liveStart(session3) {
@@ -104920,7 +104938,7 @@ var ManagedAgentBackend = class {
    *  before returning the snapshot so a turn that ended during registration yields TURN_CHANGED. */
   async trackLiveActivity(request, signal, peer) {
     const sessionId = id2.parse(request.sessionId);
-    await this.requireSession(sessionId, signal);
+    const session3 = await this.requireSession(sessionId, signal);
     const deviceId = this.peerDeviceResolver?.(peer);
     if (typeof deviceId !== "string" || deviceId === "") throw new Error("MANAGED_DEVICE_IDENTITY_REQUIRED");
     const capture2 = this.liveState.get(sessionId);
@@ -104929,7 +104947,15 @@ var ManagedAgentBackend = class {
     signal.throwIfAborted();
     const current = this.liveState.get(sessionId);
     if (current === void 0 || current.runRef !== capture2.runRef) throw Object.assign(new Error("This turn has ended and its runRef changed."), { code: "TURN_CHANGED" });
-    return { runRef: current.runRef, state: current.state, revision: current.revision, occurredAt: current.occurredAt, sinceMs: capture2.sinceMs };
+    const source = liveActivitySource(session3.agentId);
+    return {
+      runRef: current.runRef,
+      state: current.state,
+      revision: current.revision,
+      occurredAt: current.occurredAt,
+      sinceMs: current.sinceMs,
+      ...source === void 0 ? {} : { source }
+    };
   }
   /** Recompute the whole turn's state from the pending blocking-request sets, so adding or
    * resolving one request can move between waiting_approval, waiting_input and running. No-op
@@ -104990,7 +105016,7 @@ var ManagedAgentBackend = class {
     this.assertPrincipal(expected, signal);
     const rows = workspaces.flatMap((workspace2) => this.store.listSessions({ ...expected, workspaceId: workspace2.workspaceId }).filter((session3) => session3.workspacePath === workspace2.path));
     this.sessions.clear();
-    for (const row3 of rows) this.sessions.set(row3.id, row3);
+    for (const row4 of rows) this.sessions.set(row4.id, row4);
     return rows;
   }
   async catalog(signal) {
@@ -105563,7 +105589,7 @@ var ManagedAgentBackend = class {
     try {
       const current = await this.requireSession(session3.id, this.closedSignal.signal);
       if (current.archived) return;
-      if (this.busy.has(session3.id) || this.queuePaused(session3) || this.queued(session3).find((row3) => row3.requestId === item.requestId)?.state !== "queued") return;
+      if (this.busy.has(session3.id) || this.queuePaused(session3) || this.queued(session3).find((row4) => row4.requestId === item.requestId)?.state !== "queued") return;
       this.append(session3, "managed/queue-status", { requestId: item.requestId, state: "dispatching" });
       this.append(session3, "agent/inbox/spliced", { target: "next-turn", start: 0, removedCount: 1, inserted: [], outcome: "claimed" });
       await this.call("session/prompt", { sessionId: session3.id, requestId: item.requestId, content: item.content }, this.closedSignal.signal);
@@ -105595,16 +105621,16 @@ var ManagedAgentBackend = class {
     const models = [];
     for (const value of values) {
       if (typeof value !== "object" || value === null) continue;
-      const row3 = value;
-      const name2 = row3.model ?? row3.value ?? row3.id;
-      if (typeof name2 !== "string" || row3.hidden === true || models.some((model) => model.id === name2)) continue;
-      const efforts = Array.isArray(row3.supportedReasoningEfforts) ? row3.supportedReasoningEfforts.flatMap((item) => {
+      const row4 = value;
+      const name2 = row4.model ?? row4.value ?? row4.id;
+      if (typeof name2 !== "string" || row4.hidden === true || models.some((model) => model.id === name2)) continue;
+      const efforts = Array.isArray(row4.supportedReasoningEfforts) ? row4.supportedReasoningEfforts.flatMap((item) => {
         const effort = item;
         return typeof effort.reasoningEffort === "string" ? [{ id: effort.reasoningEffort, name: effort.reasoningEffort }] : [];
       }) : [];
       models.push({
         id: name2,
-        name: typeof row3.displayName === "string" ? row3.displayName : name2,
+        name: typeof row4.displayName === "string" ? row4.displayName : name2,
         ...efforts.length ? { reasoning: { efforts } } : {}
       });
     }
@@ -105804,12 +105830,12 @@ var ManagedSessionStore = class _ManagedSessionStore {
         this.state = schema.parse(JSON.parse(readFileSync2(this.file, "utf8")));
         const ids = /* @__PURE__ */ new Set();
         const createIds = /* @__PURE__ */ new Set();
-        for (const row3 of this.state.rows) {
-          const createId = JSON.stringify([row3.session.ownerId, row3.session.hostId, row3.session.workspaceId, row3.createOperationId]);
-          if (createIds.has(createId) || ids.has(row3.session.id) || row3.events.some((event, i) => event.sequence !== i + 1) || new Set(row3.events.map((e10) => e10.eventId)).size !== row3.events.length || new Set(row3.operations.map((o) => o.operationId)).size !== row3.operations.length) throw new Error("MANAGED_STORE_CORRUPT");
-          ids.add(row3.session.id);
+        for (const row4 of this.state.rows) {
+          const createId = JSON.stringify([row4.session.ownerId, row4.session.hostId, row4.session.workspaceId, row4.createOperationId]);
+          if (createIds.has(createId) || ids.has(row4.session.id) || row4.events.some((event, i) => event.sequence !== i + 1) || new Set(row4.events.map((e10) => e10.eventId)).size !== row4.events.length || new Set(row4.operations.map((o) => o.operationId)).size !== row4.operations.length) throw new Error("MANAGED_STORE_CORRUPT");
+          ids.add(row4.session.id);
           createIds.add(createId);
-          for (const operation of row3.operations) if (operation.status === "pending") operation.status = "unknown";
+          for (const operation of row4.operations) if (operation.status === "pending") operation.status = "unknown";
         }
         this.persist(this.state);
       }
@@ -105871,9 +105897,9 @@ var ManagedSessionStore = class _ManagedSessionStore {
   row(scope2, id9, state2 = this.state) {
     this.assertOpen();
     validateScope(scope2);
-    const row3 = state2.rows.find((r) => r.session.id === id9 && scopeMatches(r.session, scope2));
-    if (!row3) throw new Error("MANAGED_SESSION_NOT_FOUND");
-    return row3;
+    const row4 = state2.rows.find((r) => r.session.id === id9 && scopeMatches(r.session, scope2));
+    if (!row4) throw new Error("MANAGED_SESSION_NOT_FOUND");
+    return row4;
   }
   createSession(scope2, input4) {
     this.assertOpen();
@@ -105914,35 +105940,35 @@ var ManagedSessionStore = class _ManagedSessionStore {
     validateScope(scope2);
     return this.state.rows.filter((r) => scopeMatches(r.session, scope2)).map((r) => this.sessionView(r));
   }
-  sessionView(row3) {
-    const archive = row3.operations.filter((operation) => operation.kind === "archive-state" && operation.status === "completed").at(-1);
-    return { ...structuredClone(row3.session), archived: archive?.result?.archived === true };
+  sessionView(row4) {
+    const archive = row4.operations.filter((operation) => operation.kind === "archive-state" && operation.status === "completed").at(-1);
+    return { ...structuredClone(row4.session), archived: archive?.result?.archived === true };
   }
   getSession(scope2, id9) {
     return this.sessionView(this.row(scope2, id9));
   }
   setArchived(scope2, id9, archived) {
     const next = structuredClone(this.state);
-    const row3 = this.row(scope2, id9, next);
-    if (this.sessionView(row3).archived === archived) return;
-    row3.operations.push({ operationId: randomUUID4(), kind: "archive-state", fingerprint: fingerprint({ archived }), status: "completed", result: { archived } });
+    const row4 = this.row(scope2, id9, next);
+    if (this.sessionView(row4).archived === archived) return;
+    row4.operations.push({ operationId: randomUUID4(), kind: "archive-state", fingerprint: fingerprint({ archived }), status: "completed", result: { archived } });
     this.persist(next);
   }
   renameSession(scope2, id9, title) {
     external_exports.string().max(1024).parse(title);
     const next = structuredClone(this.state);
-    const row3 = this.row(scope2, id9, next);
-    row3.session.title = title;
-    row3.session.updatedAt = Date.now();
+    const row4 = this.row(scope2, id9, next);
+    row4.session.title = title;
+    row4.session.updatedAt = Date.now();
     this.persist(next);
   }
   bindProviderSession(scope2, id9, providerSessionId) {
     identifier.parse(providerSessionId);
     const next = structuredClone(this.state);
-    const row3 = this.row(scope2, id9, next);
-    if (row3.session.providerSessionId && row3.session.providerSessionId !== providerSessionId) throw new Error("MANAGED_PROVIDER_SESSION_CONFLICT");
-    row3.session.providerSessionId = providerSessionId;
-    row3.session.updatedAt = Date.now();
+    const row4 = this.row(scope2, id9, next);
+    if (row4.session.providerSessionId && row4.session.providerSessionId !== providerSessionId) throw new Error("MANAGED_PROVIDER_SESSION_CONFLICT");
+    row4.session.providerSessionId = providerSessionId;
+    row4.session.updatedAt = Date.now();
     this.persist(next);
   }
   beginOperation(scope2, id9, input4) {
@@ -105950,22 +105976,22 @@ var ManagedSessionStore = class _ManagedSessionStore {
     identifier.parse(input4.kind);
     const hash3 = fingerprint({ kind: input4.kind, input: input4.input });
     const next = structuredClone(this.state);
-    const row3 = this.row(scope2, id9, next);
-    const previous = row3.operations.find((o) => o.operationId === input4.operationId);
+    const row4 = this.row(scope2, id9, next);
+    const previous = row4.operations.find((o) => o.operationId === input4.operationId);
     if (previous) {
       if (previous.fingerprint !== hash3) throw new Error("MANAGED_OPERATION_CONFLICT");
       return { execute: false, receipt: structuredClone(previous) };
     }
     const receipt = { operationId: input4.operationId, kind: input4.kind, fingerprint: hash3, status: "pending" };
-    row3.operations.push(receipt);
+    row4.operations.push(receipt);
     this.persist(next);
     return { execute: true, receipt: structuredClone(receipt) };
   }
   completeOperation(scope2, id9, operationId2, status2, result) {
     fingerprint(result);
     const next = structuredClone(this.state);
-    const row3 = this.row(scope2, id9, next);
-    const receipt = row3.operations.find((o) => o.operationId === operationId2);
+    const row4 = this.row(scope2, id9, next);
+    const receipt = row4.operations.find((o) => o.operationId === operationId2);
     if (!receipt) throw new Error("MANAGED_OPERATION_NOT_FOUND");
     if (receipt.status === "completed" || receipt.status === "failed") {
       if (receipt.status !== status2 || fingerprint(receipt.result) !== fingerprint(result)) throw new Error("MANAGED_OPERATION_CONFLICT");
@@ -105987,30 +106013,30 @@ var ManagedSessionStore = class _ManagedSessionStore {
     identifier.parse(input4.type);
     fingerprint(input4.payload);
     const next = structuredClone(this.state);
-    const row3 = this.row(scope2, id9, next);
-    const previous = row3.events.find((e10) => e10.eventId === input4.eventId);
+    const row4 = this.row(scope2, id9, next);
+    const previous = row4.events.find((e10) => e10.eventId === input4.eventId);
     if (previous) {
       if (previous.type !== input4.type || fingerprint(previous.payload) !== fingerprint(input4.payload)) throw new Error("MANAGED_EVENT_CONFLICT");
       return structuredClone(previous);
     }
-    const event = { eventId: input4.eventId, type: input4.type, payload: structuredClone(input4.payload), sequence: row3.events.length + 1, createdAt: Date.now() };
-    row3.events.push(event);
-    row3.session.updatedAt = event.createdAt;
+    const event = { eventId: input4.eventId, type: input4.type, payload: structuredClone(input4.payload), sequence: row4.events.length + 1, createdAt: Date.now() };
+    row4.events.push(event);
+    row4.session.updatedAt = event.createdAt;
     this.persist(next);
     for (const listener of this.listeners) {
       try {
-        listener(structuredClone(row3.session), structuredClone(event));
+        listener(structuredClone(row4.session), structuredClone(event));
       } catch {
       }
     }
     return structuredClone(event);
   }
   readEvents(scope2, id9, afterSequence = 0, limit = 100) {
-    const row3 = this.row(scope2, id9);
-    if (!Number.isSafeInteger(afterSequence) || afterSequence < 0 || afterSequence > row3.events.length || !Number.isSafeInteger(limit) || limit < 1 || limit > 1e3) throw new Error("MANAGED_CURSOR_INVALID");
-    const events = structuredClone(row3.events.slice(afterSequence, afterSequence + limit));
+    const row4 = this.row(scope2, id9);
+    if (!Number.isSafeInteger(afterSequence) || afterSequence < 0 || afterSequence > row4.events.length || !Number.isSafeInteger(limit) || limit < 1 || limit > 1e3) throw new Error("MANAGED_CURSOR_INVALID");
+    const events = structuredClone(row4.events.slice(afterSequence, afterSequence + limit));
     const nextSequence = events.at(-1)?.sequence ?? afterSequence;
-    return { events, nextSequence, hasMore: nextSequence < row3.events.length };
+    return { events, nextSequence, hasMore: nextSequence < row4.events.length };
   }
   /** Host-only observer. Filter authenticated scope before forwarding to a peer. */
   subscribe(listener) {
@@ -108224,6 +108250,289 @@ function installManagedAgentGateway(gateway, backend) {
     runtime.openWireStream = open6;
   };
 }
+function installLiveActivityRoute(gateway, backendOf, tracker, registrar) {
+  const runtime = gateway;
+  const original = runtime.dispatchRpc;
+  if (original === void 0) return () => {
+  };
+  runtime.dispatchRpc = async (...args) => {
+    const [endpoint, payload, signal] = args;
+    const peer = args[3];
+    if (endpoint === "liveActivity/track") {
+      const request = requestOf(payload);
+      const sessionId = str2(request.sessionId);
+      if (sessionId === void 0) {
+        return { ok: false, error: { code: "gateway/bad-request", message: "liveActivity/track requires a sessionId.", details: {} } };
+      }
+      if (!isLiveOwner(peer)) {
+        return { ok: false, error: { code: "remote-access/denied", message: "liveActivity/track requires a live owner peer.", details: {} } };
+      }
+      const deviceId = peerDeviceId(peer);
+      if (deviceId === void 0) {
+        return { ok: false, error: { code: "MANAGED_DEVICE_IDENTITY_REQUIRED", message: "No authenticated device identity found on the peer.", details: {} } };
+      }
+      const backend = backendOf();
+      let managedOwns = backend?.ownsSession(sessionId) === true;
+      if (!managedOwns && backend !== void 0) {
+        try {
+          managedOwns = (await backend.catalog(ownerSignal(signal, peer))).some((entry) => entry.sessionId === sessionId);
+        } catch {
+          managedOwns = false;
+        }
+      }
+      if (managedOwns && backend !== void 0) {
+        return backend.dispatch("managedAgent/trackLiveActivity", { args: { sessionId } }, ownerSignal(signal, peer), peer);
+      }
+      if (tracker === void 0) {
+        return { ok: false, error: { code: "TURN_NOT_ACTIVE", message: "This session is not a native DSH session or has no active turn.", details: {} } };
+      }
+      const result = await tracker.track(sessionId, deviceId, registrar, ownerSignal(signal, peer)).catch((error62) => {
+        if (error62 instanceof Error && "code" in error62 && typeof error62.code === "string") {
+          return { ok: false, error: { code: error62.code, message: error62.message, details: {} } };
+        }
+        return { ok: false, error: { code: "TURN_NOT_ACTIVE", message: "This session has no active native DSH turn.", details: {} } };
+      });
+      if (typeof result === "object" && result !== null && "ok" in result) return result;
+      return { ok: true, value: result };
+    }
+    return original.apply(runtime, args);
+  };
+  return () => {
+    runtime.dispatchRpc = original;
+  };
+}
+function peerDeviceId(peer) {
+  const value = row(peer);
+  const id9 = value?.peerDeviceId;
+  return typeof id9 === "string" && id9 !== "" ? id9 : void 0;
+}
+function str2(value) {
+  return typeof value === "string" && value !== "" ? value : void 0;
+}
+
+// packages/plugin/src/native-live-activity.ts
+import { randomUUID as randomUUID8 } from "node:crypto";
+var isRow = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var row2 = (value) => isRow(value) ? value : void 0;
+var str = (value) => typeof value === "string" ? value : void 0;
+var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
+  captures = /* @__PURE__ */ new Map();
+  knownNative = /* @__PURE__ */ new Set();
+  followControllers = /* @__PURE__ */ new Map();
+  controller = new AbortController();
+  rawGateway;
+  reporter;
+  started = false;
+  constructor(options = {}) {
+    this.reporter = options.reporter;
+  }
+  setRawGateway(gateway) {
+    this.rawGateway = gateway;
+  }
+  setReporter(report) {
+    this.reporter = report;
+  }
+  start() {
+    if (this.started || this.rawGateway === void 0) return;
+    this.started = true;
+    void this.pumpGlobal(this.controller.signal);
+  }
+  stop() {
+    this.controller.abort();
+    this.started = false;
+    for (const c of this.followControllers.values()) c.abort();
+    this.followControllers.clear();
+    this.captures.clear();
+    this.knownNative.clear();
+  }
+  /** A session is "native DSH and known" when the global stream has announced it without a
+   *  managedAgent field. track() requires this so a forged sessionId cannot get a runRef. */
+  isNativeSession(sessionId) {
+    return this.knownNative.has(sessionId);
+  }
+  /** Read the current active capture for a native session, register the (runRef, deviceId)
+   *  permission, then re-check the runRef before returning. A turn that ended during
+   *  registration yields TURN_CHANGED. */
+  async track(sessionId, deviceId, registrar, signal) {
+    if (!this.knownNative.has(sessionId)) {
+      throw Object.assign(
+        new Error("This session is not a known native DSH session or has no active turn."),
+        { code: "TURN_NOT_ACTIVE" }
+      );
+    }
+    const capture2 = this.captures.get(sessionId);
+    if (capture2 === void 0) {
+      throw Object.assign(
+        new Error("This native DSH turn is not active or has ended."),
+        { code: "TURN_NOT_ACTIVE" }
+      );
+    }
+    if (registrar !== void 0) await registrar(capture2.runRef, deviceId);
+    signal.throwIfAborted();
+    const current = this.captures.get(sessionId);
+    if (current === void 0 || current.runRef !== capture2.runRef) {
+      throw Object.assign(
+        new Error("This native DSH turn ended and its runRef changed during registration."),
+        { code: "TURN_CHANGED" }
+      );
+    }
+    return {
+      runRef: current.runRef,
+      state: current.state,
+      revision: current.revision,
+      occurredAt: current.occurredAt,
+      sinceMs: current.sinceMs,
+      source: "dsh"
+    };
+  }
+  /** Map a turn/end reason to the 7-state terminal value. */
+  static terminalState(reason) {
+    const kind = str(reason) ?? str(row2(reason)?.kind);
+    if (kind === "completed" || kind === "max-tokens") return "done";
+    if (kind === "aborted" || kind === "interrupted") return "stopped";
+    if (kind === "error" || kind === "blocked") return "failed";
+    return "ended";
+  }
+  report(capture2) {
+    const reporter = this.reporter;
+    if (reporter) {
+      reporter({
+        runRef: capture2.runRef,
+        revision: capture2.revision,
+        state: capture2.state,
+        occurredAt: capture2.occurredAt,
+        sinceMs: capture2.sinceMs,
+        source: "dsh"
+      });
+    }
+  }
+  recompute(sessionId, capture2) {
+    const state2 = capture2.approvals.size > 0 ? "waiting_approval" : capture2.questions.size > 0 ? "waiting_input" : "running";
+    if (state2 === capture2.state) return;
+    capture2.state = state2;
+    capture2.revision += 1;
+    capture2.occurredAt = Date.now();
+    this.report(capture2);
+  }
+  startFollow(sessionId, parentSignal) {
+    if (this.rawGateway === void 0 || this.followControllers.has(sessionId)) return;
+    const controller = new AbortController();
+    this.followControllers.set(sessionId, controller);
+    const signal = AbortSignal.any([parentSignal, controller.signal]);
+    void this.pumpFollow(sessionId, signal);
+  }
+  stopFollow(sessionId) {
+    this.followControllers.get(sessionId)?.abort();
+    this.followControllers.delete(sessionId);
+    this.captures.delete(sessionId);
+  }
+  async pumpGlobal(signal) {
+    if (this.rawGateway === void 0) return;
+    try {
+      const stream = await this.rawGateway.open("$events", { args: {} }, signal);
+      for await (const frame of stream) {
+        if (signal.aborted) break;
+        const item = row2(frame);
+        if (item?.type !== "emit") continue;
+        const event = str(item.event);
+        const args = Array.isArray(item.args) ? item.args : [];
+        if (event === "api-session/added") {
+          const summary3 = row2(args[0]);
+          const sessionId = str(summary3?.sessionId);
+          if (sessionId !== void 0 && summary3?.managedAgent === void 0) {
+            this.knownNative.add(sessionId);
+            if (summary3?.running === true) this.startFollow(sessionId, signal);
+          }
+        }
+        if (event === "api-session/removed") {
+          const sessionId = str(args[0]);
+          if (sessionId !== void 0 && this.knownNative.has(sessionId)) {
+            this.knownNative.delete(sessionId);
+            this.stopFollow(sessionId);
+          }
+        }
+        if (event === "api-session/status") {
+          const sessionId = str(args[0]);
+          const running2 = args[1] === true;
+          if (sessionId !== void 0 && this.knownNative.has(sessionId)) {
+            if (running2) this.startFollow(sessionId, signal);
+            else this.stopFollow(sessionId);
+          }
+        }
+      }
+    } catch {
+    } finally {
+      for (const c of this.followControllers.values()) c.abort();
+      this.followControllers.clear();
+    }
+  }
+  async pumpFollow(sessionId, signal) {
+    if (this.rawGateway === void 0) return;
+    let capture2;
+    try {
+      const stream = await this.rawGateway.open("session/follow", { args: { sessionId } }, signal);
+      for await (const frame of stream) {
+        if (signal.aborted) break;
+        const item = row2(frame);
+        if (item?.type !== "event") continue;
+        const event = row2(item.event);
+        if (event === void 0) continue;
+        const eventType = str(event.type);
+        const data2 = row2(event.data) ?? {};
+        if (eventType === "turn/start") {
+          capture2 = {
+            runRef: randomUUID8(),
+            sinceMs: Date.now(),
+            revision: 1,
+            state: "running",
+            occurredAt: Date.now(),
+            approvals: /* @__PURE__ */ new Set(),
+            questions: /* @__PURE__ */ new Set()
+          };
+          this.captures.set(sessionId, capture2);
+          this.report(capture2);
+        } else if (eventType === "turn/end" && capture2 !== void 0) {
+          capture2.state = _NativeLiveActivityTracker.terminalState(data2.reason);
+          capture2.revision += 1;
+          capture2.occurredAt = Date.now();
+          capture2.approvals.clear();
+          capture2.questions.clear();
+          this.report(capture2);
+          this.captures.delete(sessionId);
+          capture2 = void 0;
+        } else if (capture2 === void 0) {
+          continue;
+        } else {
+          const approvalId = str(data2.id);
+          if (eventType === "approval/asked" && approvalId !== void 0) {
+            capture2.approvals.add(approvalId);
+            this.recompute(sessionId, capture2);
+          } else if (eventType === "approval/decided" && approvalId !== void 0) {
+            capture2.approvals.delete(approvalId);
+            this.recompute(sessionId, capture2);
+          } else if (eventType === "tool/call") {
+            const toolName = str(data2.name) ?? str(data2.toolName);
+            if (toolName === "ask_user_question") {
+              const callId = str(row2(row2(data2.message)?.source)?.callId) ?? str(data2.callId) ?? str(data2.id);
+              if (callId !== void 0) {
+                capture2.questions.add(callId);
+                this.recompute(sessionId, capture2);
+              }
+            }
+          } else if (eventType === "tool/result") {
+            const callId = str(row2(row2(data2.message)?.source)?.callId) ?? str(data2.callId) ?? str(data2.id);
+            if (callId !== void 0) {
+              capture2.questions.delete(callId);
+              this.recompute(sessionId, capture2);
+            }
+          }
+        }
+      }
+    } finally {
+      this.captures.delete(sessionId);
+    }
+  }
+};
 
 // packages/plugin/src/index.ts
 import * as DshConnection from "@deepseek-ai/dsh-client-connection";
@@ -108232,12 +108541,12 @@ import * as DshConnection from "@deepseek-ai/dsh-client-connection";
 var id4 = external_exports.string().min(1).max(512);
 var target2 = external_exports.object({ hostId: id4 });
 var session = target2.extend({ workspaceId: id4, sessionId: id4 });
-var row2 = (v10) => typeof v10 === "object" && v10 !== null ? v10 : {};
+var row3 = (v10) => typeof v10 === "object" && v10 !== null ? v10 : {};
 async function invoke(gateway, request) {
   const value = await gateway.invoke(request);
-  const result = row2(value);
+  const result = row3(value);
   if (result.ok === false) {
-    const error62 = row2(result.error);
+    const error62 = row3(result.error);
     throw new Error(typeof error62.message === "string" ? error62.message : "Remote request rejected");
   }
   return result.ok === true ? result.value : value;
@@ -108249,7 +108558,7 @@ async function baseline(gateway, endpoint, args, signal) {
   try {
     const first2 = await iterator.next();
     if (first2.done) throw Error("Remote stream closed");
-    return row2(first2.value);
+    return row3(first2.value);
   } finally {
     stop.abort();
     await iterator.return?.();
@@ -108260,8 +108569,8 @@ async function catalog(gateway, signal) {
     baseline(gateway, "workspace/follow", {}, signal),
     invoke(gateway, { namespace: "session", method: "list", args: { _request: {} }, signal })
   ]);
-  const workspaces = row2(workspaceFeed.value);
-  const sessions = row2(list2).items;
+  const workspaces = row3(workspaceFeed.value);
+  const sessions = row3(list2).items;
   if (workspaceFeed.type !== "baseline" || !Array.isArray(workspaces.items) || !Array.isArray(sessions)) throw Error("Invalid remote catalog");
   const archived = new Set(Array.isArray(workspaces.archivedSessionIds) ? workspaces.archivedSessionIds : []);
   const byId = new Map(sessions.map((item) => [item.sessionId, item]));
@@ -108294,7 +108603,7 @@ async function panelControl(gateway, action, payload, signal) {
   if (!found) throw Error("Session no longer belongs to this workspace");
   const call = (method, request) => invoke(gateway, { namespace: "session", method, args: { request: { sessionId, ...request } }, signal });
   if (action === "models") {
-    const result = row2(await call("modelCatalog", {}));
+    const result = row3(await call("modelCatalog", {}));
     if (!Array.isArray(result.groups)) throw Error("Invalid remote model catalog");
     return {
       current: result.current ?? found.current ?? result.default,
@@ -108313,7 +108622,7 @@ async function panelControl(gateway, action, payload, signal) {
   if (action === "history") {
     const request = { address: { kind: "session", sessionId }, maxMessages: 50 };
     const cursor3 = session.extend({ cursor: external_exports.object({ throughSeq: external_exports.number().int().nonnegative(), beforeSeq: external_exports.number().int().positive() }).optional() }).parse(payload).cursor;
-    const page = cursor3 ? row2(await invoke(gateway, { namespace: "session", method: "page", args: { request: { ...request, ...cursor3 } }, signal })) : await baseline(gateway, "session/follow", { request }, signal);
+    const page = cursor3 ? row3(await invoke(gateway, { namespace: "session", method: "page", args: { request: { ...request, ...cursor3 } }, signal })) : await baseline(gateway, "session/follow", { request }, signal);
     if (!Array.isArray(page.records)) throw Error("Invalid remote history");
     const messages = page.records.flatMap((item) => {
       const event = item.event;
@@ -113291,10 +113600,10 @@ function hexToBytes(hex3) {
   }
   return array6;
 }
-function utf8ToBytes(str) {
-  if (typeof str !== "string")
+function utf8ToBytes(str3) {
+  if (typeof str3 !== "string")
     throw new Error("string expected");
-  return new Uint8Array(new TextEncoder().encode(str));
+  return new Uint8Array(new TextEncoder().encode(str3));
 }
 function toBytes(data2) {
   if (typeof data2 === "string")
@@ -119428,7 +119737,7 @@ function copyBytes4(bytes) {
 }
 
 // node_modules/@noble/ciphers/_arx.js
-var encodeStr = (str) => Uint8Array.from(str.split(""), (c) => c.charCodeAt(0));
+var encodeStr = (str3) => Uint8Array.from(str3.split(""), (c) => c.charCodeAt(0));
 var sigma16_32 = /* @__PURE__ */ (() => swap32IfBE2(u322(encodeStr("expand 16-byte k"))))();
 var sigma32_32 = /* @__PURE__ */ (() => swap32IfBE2(u322(encodeStr("expand 32-byte k"))))();
 function rotl(a, b) {
@@ -120604,7 +120913,7 @@ function canReconnect(error62) {
 }
 
 // packages/plugin/src/loopback-preview.ts
-import { randomBytes as randomBytes6, randomUUID as randomUUID8 } from "node:crypto";
+import { randomBytes as randomBytes6, randomUUID as randomUUID9 } from "node:crypto";
 import { createServer } from "node:http";
 
 // node_modules/ws/wrapper.mjs
@@ -121032,7 +121341,7 @@ var LoopbackPreview = class {
         socket.destroy();
         return;
       }
-      const id9 = randomUUID8();
+      const id9 = randomUUID9();
       const headers = this.headers(req, port);
       const protocols = (req.headers["sec-websocket-protocol"] ?? "").split(",").map((item) => item.trim()).filter(Boolean);
       void this.client.rpc("loopback.call", { op: "ws.open", id: id9, port, path: req.url ?? "/", headers, protocols }, this.lifetime.signal).then((result) => {
@@ -121072,7 +121381,7 @@ var LoopbackPreview = class {
     return cleanHeaders(headerPairs(req.headers)).filter(([name2]) => !["origin", "referer"].includes(name2.toLowerCase())).concat(req.headers.origin === void 0 ? [] : [["origin", `http://127.0.0.1:${port}`]]);
   }
   async http(port, authority, req, res) {
-    const id9 = randomUUID8();
+    const id9 = randomUUID9();
     const controller = new AbortController();
     const abort = () => {
       controller.abort();
@@ -124158,7 +124467,7 @@ function normalizeThemeSettingsResult(endpoint, result) {
   if (endpoint === "settings/describe" && Array.isArray(value.namespaces)) {
     const original = value.namespaces;
     const namespaces = original.map(normalizeThemeNamespace);
-    return namespaces.some((row3, index) => row3 !== original[index]) ? { ...result, value: { ...value, namespaces } } : result;
+    return namespaces.some((row4, index) => row4 !== original[index]) ? { ...result, value: { ...value, namespaces } } : result;
   }
   if (["settings/update", "settings/replace", "settings/mutate"].includes(endpoint) && value.ok === true) {
     const namespace = normalizeThemeNamespace(value.value);
@@ -124191,10 +124500,10 @@ function workspaceUploadMaxBytes(mode2) {
 // packages/plugin/src/remote-file-upload.ts
 import { constants as constants3 } from "node:fs";
 import { open as open2 } from "node:fs/promises";
-import { randomUUID as randomUUID9 } from "node:crypto";
+import { randomUUID as randomUUID10 } from "node:crypto";
 var CHUNK = 64 * 1024;
 async function uploadRemoteFile(client, sessionId, localPath, name2, signal, assertCurrent) {
-  const uploadId = randomUUID9();
+  const uploadId = randomUUID10();
   const scope2 = { sessionId, uploadId };
   let file2;
   let remoteOpened = false;
@@ -124433,7 +124742,7 @@ var RemoteSessionTools = class {
       case "remote_read_session": {
         const args = sessionToolInputs[operation].parse(input4);
         return this.onHost(args, signal, async (gateway, active2) => {
-          const row3 = await this.requireSession(gateway, args, active2);
+          const row4 = await this.requireSession(gateway, args, active2);
           const page = args.cursor === void 0 ? await first(gateway, "session/follow", { request: { address: address(args.sessionId), maxMessages: args.maxMessages } }, active2) : record11(await gateway.invoke({ namespace: "session", method: "page", args: { request: {
             address: address(args.sessionId),
             ...args.cursor,
@@ -124442,8 +124751,8 @@ var RemoteSessionTools = class {
           const throughSeq = args.cursor?.throughSeq ?? page.cursor;
           if (args.cursor === void 0 && page.type !== "snapshot") fail4("INVALID_SESSION_SNAPSHOT");
           const records = historyRecords(page);
-          if (args.cursor && records.some((row4) => Number(record11(row4.event).seq) >= args.cursor.beforeSeq)) fail4("INVALID_HISTORY_PAGE");
-          const state2 = new ObservedState(row3);
+          if (args.cursor && records.some((row5) => Number(record11(row5.event).seq) >= args.cursor.beforeSeq)) fail4("INVALID_HISTORY_PAGE");
+          const state2 = new ObservedState(row4);
           if (args.cursor === void 0) state2.snapshot(page);
           return {
             ...target3(args),
@@ -124473,7 +124782,7 @@ var RemoteSessionTools = class {
     const baseline2 = await first(gateway, "workspace/follow", {}, signal);
     if (baseline2.type !== "baseline") fail4("INVALID_WORKSPACE_BASELINE");
     const rows = external_exports.array(workspaceRow).max(MAX_REMOTE_WORKSPACES).parse(record11(baseline2.value).items);
-    const found = rows.find((row3) => row3.workspaceId === args.workspaceId);
+    const found = rows.find((row4) => row4.workspaceId === args.workspaceId);
     if (!found) fail4("WORKSPACE_NOT_FOUND");
     return found;
   }
@@ -124482,13 +124791,13 @@ var RemoteSessionTools = class {
     const response = record11(await gateway.invoke({ namespace: "session", method: "list", args: { _request: {} }, signal }));
     const rows = external_exports.array(rowSchema).parse(response.items);
     const allowed = new Set(found.sessionIds);
-    const owned = rows.filter((row3) => allowed.has(row3.sessionId) && row3.parentSessionId === void 0 && row3.origin !== "subagent");
+    const owned = rows.filter((row4) => allowed.has(row4.sessionId) && row4.parentSessionId === void 0 && row4.origin !== "subagent");
     return owned.length > MAX_REMOTE_SESSIONS ? owned.slice(0, MAX_REMOTE_SESSIONS) : owned;
   }
   async requireSession(gateway, args, signal) {
-    const row3 = (await this.catalog(gateway, args, signal)).find((row4) => row4.sessionId === args.sessionId);
-    if (!row3) fail4("SESSION_NOT_IN_WORKSPACE");
-    return row3;
+    const row4 = (await this.catalog(gateway, args, signal)).find((row5) => row5.sessionId === args.sessionId);
+    if (!row4) fail4("SESSION_NOT_IN_WORKSPACE");
+    return row4;
   }
   async mutate(operation, args, signal) {
     const fingerprint4 = createHash5("sha256").update(JSON.stringify([
@@ -124568,11 +124877,11 @@ var RemoteSessionTools = class {
     const workers = args.targets.map(async (item, index) => {
       try {
         await this.onHost(item, active2, async (gateway, current) => {
-          const row3 = await this.requireSession(gateway, item, current);
+          const row4 = await this.requireSession(gateway, item, current);
           const source = await gateway.open("session/follow", { args: { request: { address: address(item.sessionId), maxMessages: 20 } } }, current);
           const iterator = source[Symbol.asyncIterator]();
           try {
-            const observed = new ObservedState(row3);
+            const observed = new ObservedState(row4);
             const snapshot2 = await iterator.next();
             if (snapshot2.done || record11(snapshot2.value).type !== "snapshot") fail4("INVALID_SESSION_SNAPSHOT");
             observed.snapshot(record11(snapshot2.value));
@@ -124615,8 +124924,8 @@ function target3(args) {
 function address(sessionId) {
   return { kind: "session", sessionId };
 }
-function summary(row3) {
-  return { sessionId: row3.sessionId, title: (row3.title ?? "").slice(0, 500), running: row3.running, blank: row3.blank, updatedAt: row3.updatedAt };
+function summary(row4) {
+  return { sessionId: row4.sessionId, title: (row4.title ?? "").slice(0, 500), running: row4.running, blank: row4.blank, updatedAt: row4.updatedAt };
 }
 async function first(gateway, endpoint, args, signal) {
   const stop = new AbortController();
@@ -124635,18 +124944,18 @@ async function first(gateway, endpoint, args, signal) {
 function historyRecords(page) {
   if (!Array.isArray(page.records) || typeof page.hasMore !== "boolean") fail4("INVALID_HISTORY_PAGE");
   return page.records.map((value) => {
-    const row3 = record11(value), event = record11(row3.event);
-    if (!["event", "chunks"].includes(String(row3.type)) || !Number.isSafeInteger(event.seq) || Number(event.seq) < 0 || typeof event.type !== "string") fail4("INVALID_HISTORY_RECORD");
-    return row3;
+    const row4 = record11(value), event = record11(row4.event);
+    if (!["event", "chunks"].includes(String(row4.type)) || !Number.isSafeInteger(event.seq) || Number(event.seq) < 0 || typeof event.type !== "string") fail4("INVALID_HISTORY_RECORD");
+    return row4;
   });
 }
 function boundedHistory(records, hasMore, throughSeq) {
   if (!Number.isSafeInteger(throughSeq) || Number(throughSeq) < -1) fail4("INVALID_HISTORY_CURSOR");
-  if (records.some((row3) => Number(record11(row3.event).seq) > Number(throughSeq))) fail4("INVALID_HISTORY_CURSOR");
+  if (records.some((row4) => Number(record11(row4.event).seq) > Number(throughSeq))) fail4("INVALID_HISTORY_CURSOR");
   const selected = [];
   let budget = 48e3;
-  for (const row3 of [...records].reverse()) {
-    const event = record11(row3.event), json2 = JSON.stringify(row3);
+  for (const row4 of [...records].reverse()) {
+    const event = record11(row4.event), json2 = JSON.stringify(row4);
     if (selected.length > 0 && json2.length > budget) break;
     const text = json2.slice(0, Math.min(budget, 16e3));
     selected.unshift({ seq: Number(event.seq), type: String(event.type), json: text, truncated: text.length < json2.length });
@@ -124655,7 +124964,7 @@ function boundedHistory(records, hasMore, throughSeq) {
   }
   const more = hasMore || selected.length < records.length;
   if (more && selected.length === 0) fail4("INVALID_HISTORY_PAGE");
-  const beforeSeq = selected.length === 0 ? void 0 : Math.min(...selected.map((row3) => row3.seq));
+  const beforeSeq = selected.length === 0 ? void 0 : Math.min(...selected.map((row4) => row4.seq));
   if (more && beforeSeq === 0) fail4("INVALID_HISTORY_PAGE");
   return {
     records: selected,
@@ -124670,13 +124979,13 @@ var ObservedState = class {
   failed = false;
   approvals = /* @__PURE__ */ new Set();
   questions = /* @__PURE__ */ new Set();
-  constructor(row3) {
-    this.running = row3.running;
-    this.status = row3.running ? "running" : "idle";
-    this.projection("inbox", record11(record11(row3.projections).values).inbox);
+  constructor(row4) {
+    this.running = row4.running;
+    this.status = row4.running ? "running" : "idle";
+    this.projection("inbox", record11(record11(row4.projections).values).inbox);
   }
   snapshot(value) {
-    for (const row3 of historyRecords(value)) this.event(record11(row3.event), true);
+    for (const row4 of historyRecords(value)) this.event(record11(row4.event), true);
     const values = record11(record11(value.projections).values);
     if ("inbox" in values) this.projection("inbox", values.inbox);
     this.update();
@@ -125608,12 +125917,12 @@ Schema.extend("string", (data2, { meta: meta3 }, options) => {
   return [data2];
 });
 function decimalShift(data2, digits) {
-  const str = data2.toString();
-  if (str.includes("e")) return data2 * Math.pow(10, digits);
-  const index = str.indexOf(".");
+  const str3 = data2.toString();
+  if (str3.includes("e")) return data2 * Math.pow(10, digits);
+  const index = str3.indexOf(".");
   if (index === -1) return data2 * Math.pow(10, digits);
-  const frac = str.slice(index + 1);
-  const integer4 = str.slice(0, index);
+  const frac = str3.slice(index + 1);
+  const integer4 = str3.slice(0, index);
   if (frac.length <= digits) return +(integer4 + frac.padEnd(digits, "0"));
   return +(integer4 + frac.slice(0, digits) + "." + frac.slice(digits));
 }
@@ -126550,8 +126859,8 @@ var HostServerApi = class {
       yield page;
     } while (cursor3 !== void 0);
   }
-  async deviceFor(peerDeviceId, signal) {
-    const result = await this.request(`/api/v1/devices/${encodeURIComponent(peerDeviceId)}`, { signal });
+  async deviceFor(peerDeviceId2, signal) {
+    const result = await this.request(`/api/v1/devices/${encodeURIComponent(peerDeviceId2)}`, { signal });
     return parseAuthorizedPeer(result);
   }
   async turnCredentials(connectionId) {
@@ -128843,8 +129152,8 @@ var ClientModeRuntime = class {
       const read = async (backend, query) => {
         activeSignal.throwIfAborted();
         try {
-          for (const row3 of await query()) {
-            workspaces.push({ backend, workspaceId: row3.workspaceId, path: row3.path, title: row3.title });
+          for (const row4 of await query()) {
+            workspaces.push({ backend, workspaceId: row4.workspaceId, path: row4.path, title: row4.title });
           }
         } catch {
           activeSignal.throwIfAborted();
@@ -128862,11 +129171,11 @@ var ClientModeRuntime = class {
         await read(backend, async () => {
           const rows = await new AgentAcpClient(remote.client).call("dsh/workspaceList", { backend }, activeSignal);
           if (!Array.isArray(rows)) throw new ClientModeError("INVALID_MESSAGE", "Invalid workspace catalog.");
-          return rows.map((row3) => {
-            if (typeof row3?.path !== "string" || !row3.path.trim() || row3.title !== void 0 && typeof row3.title !== "string") {
+          return rows.map((row4) => {
+            if (typeof row4?.path !== "string" || !row4.path.trim() || row4.title !== void 0 && typeof row4.title !== "string") {
               throw new ClientModeError("INVALID_MESSAGE", "Invalid workspace catalog row.");
             }
-            return { workspaceId: acpCwdWorkspaceId(row3.path, backend), path: row3.path, title: row3.title ?? remoteWorkspaceTitle(row3.path) };
+            return { workspaceId: acpCwdWorkspaceId(row4.path, backend), path: row4.path, title: row4.title ?? remoteWorkspaceTitle(row4.path) };
           });
         });
       }
@@ -131848,28 +132157,28 @@ var CodexRemoteDomain = class {
   }
   claimTurn(threadId, connectionId, method, turnId) {
     const owner = this.turnOwners.get(threadId);
-    const peerDeviceId = this.peerDeviceIds.get(connectionId) ?? connectionId;
-    const nextOwner = { connectionId, peerDeviceId, ...turnId === void 0 ? {} : { turnId } };
+    const peerDeviceId2 = this.peerDeviceIds.get(connectionId) ?? connectionId;
+    const nextOwner = { connectionId, peerDeviceId: peerDeviceId2, ...turnId === void 0 ? {} : { turnId } };
     if (method === "turn/interrupt") {
       if (owner === void 0) {
         this.turnOwners.set(threadId, nextOwner);
         return { claimed: true };
       }
-      if (owner.connectionId !== connectionId && owner.peerDeviceId !== peerDeviceId) {
+      if (owner.connectionId !== connectionId && owner.peerDeviceId !== peerDeviceId2) {
         throw new RpcError("CODEX_TURN_OWNED", "Only the connection that started this Codex turn can interrupt it.");
       }
       if (owner.connectionId !== connectionId) {
-        this.turnOwners.set(threadId, { ...owner, connectionId, peerDeviceId, ...turnId === void 0 ? {} : { turnId } });
+        this.turnOwners.set(threadId, { ...owner, connectionId, peerDeviceId: peerDeviceId2, ...turnId === void 0 ? {} : { turnId } });
         return { claimed: true, previous: owner };
       }
       if (turnId !== void 0 && owner.turnId === void 0) this.turnOwners.set(threadId, { ...owner, turnId });
       return { claimed: false };
     }
-    if (owner !== void 0 && owner.connectionId !== connectionId && owner.peerDeviceId !== peerDeviceId) {
+    if (owner !== void 0 && owner.connectionId !== connectionId && owner.peerDeviceId !== peerDeviceId2) {
       throw new RpcError("CODEX_TURN_OWNED", "Another Remote connection owns the active Codex turn.");
     }
     if (owner?.connectionId === connectionId) return { claimed: false };
-    this.turnOwners.set(threadId, owner === void 0 ? nextOwner : { ...owner, connectionId, peerDeviceId });
+    this.turnOwners.set(threadId, owner === void 0 ? nextOwner : { ...owner, connectionId, peerDeviceId: peerDeviceId2 });
     return { claimed: true, previous: owner };
   }
   rememberTurnId(threadId, connectionId, turnId) {
@@ -132101,10 +132410,10 @@ var CodexRemoteDomain = class {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
     }
     const entries = [];
-    for (const row3 of rows) {
-      const child = resolve4(target4.path, row3.name);
-      let directory = row3.isDirectory();
-      if (!directory && row3.isSymbolicLink()) {
+    for (const row4 of rows) {
+      const child = resolve4(target4.path, row4.name);
+      let directory = row4.isDirectory();
+      if (!directory && row4.isSymbolicLink()) {
         directory = await stat3(child).then((value) => value.isDirectory()).catch(() => false);
       }
       if (!directory) continue;
@@ -132116,9 +132425,9 @@ var CodexRemoteDomain = class {
         continue;
       }
       entries.push({
-        name: row3.name,
+        name: row4.name,
         path: child,
-        hidden: process.platform !== "win32" && row3.name.startsWith(".")
+        hidden: process.platform !== "win32" && row4.name.startsWith(".")
       });
     }
     entries.sort((left, right) => left.name.localeCompare(right.name, void 0, { sensitivity: "base" }));
@@ -135576,11 +135885,11 @@ async function discoverAntigravityWorkspaces(dbPath = join14(homedir5(), ".gemin
   const sql = "SELECT conversation_id, workspace_uris, step_count, title FROM conversation_summaries ORDER BY step_count DESC;";
   const rows = await querySqliteJson(dbPath, sql);
   const paths = /* @__PURE__ */ new Set();
-  for (const row3 of rows) {
-    if (!row3?.workspace_uris) continue;
-    if (!(row3.step_count && row3.step_count > 0) && !row3.title?.trim() && !await readTranscriptSummary(baseDir, row3.conversation_id)) continue;
+  for (const row4 of rows) {
+    if (!row4?.workspace_uris) continue;
+    if (!(row4.step_count && row4.step_count > 0) && !row4.title?.trim() && !await readTranscriptSummary(baseDir, row4.conversation_id)) continue;
     try {
-      const uris = JSON.parse(row3.workspace_uris);
+      const uris = JSON.parse(row4.workspace_uris);
       if (Array.isArray(uris)) {
         for (const u10 of uris) {
           if (typeof u10 === "string" && u10.startsWith("file://")) {
@@ -135639,17 +135948,17 @@ async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = 
       "SELECT conversation_id, title, workspace_uris, step_count, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC;"
     );
     const summaries = [];
-    for (const row3 of rows) {
-      if (requestedWorkspace !== void 0 && !workspaceMatches(row3.workspace_uris, requestedWorkspace)) continue;
-      const transcript = row3.title?.trim() ? void 0 : await readTranscriptSummary(baseDir, row3.conversation_id);
-      if (!row3.step_count && !row3.title?.trim()) {
+    for (const row4 of rows) {
+      if (requestedWorkspace !== void 0 && !workspaceMatches(row4.workspace_uris, requestedWorkspace)) continue;
+      const transcript = row4.title?.trim() ? void 0 : await readTranscriptSummary(baseDir, row4.conversation_id);
+      if (!row4.step_count && !row4.title?.trim()) {
         if (transcript !== void 0) summaries.push(transcript);
         continue;
       }
-      const time3 = row3.last_modified_time ? new Date(row3.last_modified_time).getTime() : Date.now();
+      const time3 = row4.last_modified_time ? new Date(row4.last_modified_time).getTime() : Date.now();
       summaries.push({
-        conversationId: row3.conversation_id,
-        title: row3.title?.trim() || transcript?.title || "Untitled Session",
+        conversationId: row4.conversation_id,
+        title: row4.title?.trim() || transcript?.title || "Untitled Session",
         createdAt: time3,
         updatedAt: time3
       });
@@ -140946,13 +141255,13 @@ async function listRemoteDirectory(path, signal) {
   if (!isAbsolute12(target4)) throw new Error("The remote directory path must be absolute.");
   const rows = await readdir6(target4, { withFileTypes: true });
   const directories = [];
-  for (const row3 of rows) {
+  for (const row4 of rows) {
     signal?.throwIfAborted();
-    const child = resolve9(target4, row3.name);
-    let directory = row3.isDirectory();
-    if (!directory && row3.isSymbolicLink()) directory = await stat7(child).then((value) => value.isDirectory()).catch(() => false);
+    const child = resolve9(target4, row4.name);
+    let directory = row4.isDirectory();
+    if (!directory && row4.isSymbolicLink()) directory = await stat7(child).then((value) => value.isDirectory()).catch(() => false);
     if (!directory) continue;
-    directories.push({ name: row3.name, path: child, hidden: platform2() !== "win32" && row3.name.startsWith(".") });
+    directories.push({ name: row4.name, path: child, hidden: platform2() !== "win32" && row4.name.startsWith(".") });
   }
   directories.sort((left, right) => left.name.localeCompare(right.name, void 0, { sensitivity: "base" }));
   return {
@@ -141082,6 +141391,8 @@ var HARNESS_REMOTE_ALLOWLIST = [
   "session/create",
   "managedAgent/agents",
   "managedAgent/create",
+  "managedAgent/trackLiveActivity",
+  "liveActivity/track",
   "session/follow",
   "session/fork",
   "session/list",
@@ -141520,9 +141831,9 @@ var HarnessRemoteBridge = class {
     const args = parsed.data.args;
     const result = await this.gateway.dispatch(plugin ? "pluginManager/listPlugins" : "pluginManager/listBundles", { args: {} }, AbortSignal.timeout(6e4));
     if (!result.ok || !Array.isArray(result.value)) throw new RpcError("PERMISSION_DENIED", "Cannot verify the Host plugin inventory.");
-    const row3 = result.value.find((value) => isRecord22(value) && value[plugin ? "entryId" : "name"] === args[key]);
-    if (!isRecord22(row3) || row3.readOnlyReason !== void 0) throw new RpcError("PERMISSION_DENIED", "The Host plugin cannot be changed remotely.");
-    if (remoteOwnedBundleRow(row3, plugin)) {
+    const row4 = result.value.find((value) => isRecord22(value) && value[plugin ? "entryId" : "name"] === args[key]);
+    if (!isRecord22(row4) || row4.readOnlyReason !== void 0) throw new RpcError("PERMISSION_DENIED", "The Host plugin cannot be changed remotely.");
+    if (remoteOwnedBundleRow(row4, plugin)) {
       throw new RpcError("PERMISSION_DENIED", "The Remote plugin can only be enabled or disabled locally on the Host.");
     }
   }
@@ -141541,11 +141852,11 @@ var HarnessRemoteBridge = class {
     if (!parsed.success) throw new RpcError("INVALID_MESSAGE", "Invalid plugin update request.");
     const result = await this.gateway.dispatch("pluginManager/listBundles", { args: {} }, AbortSignal.timeout(6e4));
     if (!result.ok || !Array.isArray(result.value)) throw new RpcError("PERMISSION_DENIED", "Cannot verify the Host plugin inventory.");
-    const row3 = result.value.find((value) => isRecord22(value) && value.name === parsed.data.args.name);
-    if (!isRecord22(row3) || row3.readOnlyReason !== void 0 || row3.updatable !== true) {
+    const row4 = result.value.find((value) => isRecord22(value) && value.name === parsed.data.args.name);
+    if (!isRecord22(row4) || row4.readOnlyReason !== void 0 || row4.updatable !== true) {
       throw new RpcError("PERMISSION_DENIED", "The Host plugin cannot be updated remotely.");
     }
-    if (remoteOwnedBundleRow(row3, false)) {
+    if (remoteOwnedBundleRow(row4, false)) {
       throw new RpcError("PERMISSION_DENIED", "The Remote plugin can only be updated locally on the Host.");
     }
   }
@@ -142170,10 +142481,10 @@ function isRecord22(value) {
 function isCompactSnapshot(value) {
   return value !== null && typeof value === "object" && value.type === "snapshot";
 }
-function remoteOwnedBundleRow(row3, plugin) {
+function remoteOwnedBundleRow(row4, plugin) {
   const remoteModule = (value) => typeof value === "string" && /^(?:xcodex-remote|dsh-remote)(?:\/|$)/.test(value);
-  if (remoteModule(plugin ? row3.moduleName : row3.name)) return true;
-  return !plugin && (!Array.isArray(row3.rows) || row3.rows.some((value) => !isRecord22(value) || remoteModule(value.moduleName)) || Array.isArray(row3.overrides) && row3.overrides.some((value) => remoteModule(value)));
+  if (remoteModule(plugin ? row4.moduleName : row4.name)) return true;
+  return !plugin && (!Array.isArray(row4.rows) || row4.rows.some((value) => !isRecord22(value) || remoteModule(value.moduleName)) || Array.isArray(row4.overrides) && row4.overrides.some((value) => remoteModule(value)));
 }
 
 // packages/plugin/src/service.ts
@@ -143579,10 +143890,10 @@ async function renderTerminalQr(url2) {
   const width = modules.size + TERMINAL_QR_MARGIN * 2;
   const quietLine = `\x1B[47m${" ".repeat(width * 2)}\x1B[0m`;
   const lines = Array.from({ length: TERMINAL_QR_MARGIN }, () => quietLine);
-  for (let row3 = 0; row3 < modules.size; row3 += 1) {
+  for (let row4 = 0; row4 < modules.size; row4 += 1) {
     let line = `\x1B[47m${" ".repeat(TERMINAL_QR_MARGIN * 2)}`;
     for (let column = 0; column < modules.size; column += 1) {
-      line += modules.get(row3, column) === 1 ? "\x1B[40m  " : "\x1B[47m  ";
+      line += modules.get(row4, column) === 1 ? "\x1B[40m  " : "\x1B[47m  ";
     }
     line += `\x1B[47m${" ".repeat(TERMINAL_QR_MARGIN * 2)}\x1B[0m`;
     lines.push(line);
@@ -143818,8 +144129,13 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
   }, "xcodex-remote fallback owner peer");
   let managedBackend;
   let removeManagedGateway;
+  const nativeLiveTracker = new NativeLiveActivityTracker();
+  const removeLiveActivityRoute = installLiveActivityRoute(nativeTypertGateway, () => managedBackend, nativeLiveTracker, (runRef, deviceId) => runtime?.registerLiveActivityPermission(runRef, deviceId) ?? Promise.resolve());
   if (config2.managedAgents?.enabled && initialStorageError === void 0) {
     const rawGateway = new TypertGatewaySwitch(nativeTypertGateway, () => fallbackPeer).local();
+    nativeLiveTracker.setRawGateway(rawGateway);
+    nativeLiveTracker.setReporter((report) => runtime?.reportLiveActivity(report));
+    nativeLiveTracker.start();
     const scopeKey = createHash11("sha256").update(`${config2.serverUrl ?? "local"}:${entryId}`).digest("hex").slice(0, 24);
     const store = ManagedSessionStore.open(join21(`${defaultIdentityDirectory}-agent-sessions`, scopeKey));
     const workspaceSnapshot = async (signal) => {
@@ -143845,6 +144161,11 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
       return { ownerId: createHash11("sha256").update(`${config2.serverUrl}:${status2.account}`).digest("hex"), hostId: status2.deviceId };
     }, async (signal) => (await workspaceSnapshot(signal)).items, { launches, idleTimeoutMs: config2.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async (signal) => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] });
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend);
+  } else {
+    const rawGateway = new TypertGatewaySwitch(nativeTypertGateway, () => fallbackPeer).local();
+    nativeLiveTracker.setRawGateway(rawGateway);
+    nativeLiveTracker.setReporter((report) => runtime?.reportLiveActivity(report));
+    nativeLiveTracker.start();
   }
   const hostGateway = new TypertGatewaySwitch(nativeTypertGateway, () => fallbackPeer);
   const localTypertGateway = hostGateway.local();
@@ -144028,6 +144349,8 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
       await runtime?.close();
       await managedBackend?.close();
       removeManagedGateway?.();
+      removeLiveActivityRoute();
+      nativeLiveTracker.stop();
     };
   }, "xcodex-remote lifecycle");
   if (config2.remoteTools?.enabled) installRemoteDiscoveryTools(ctx, () => closed || !clientActive ? void 0 : clientRuntime);
