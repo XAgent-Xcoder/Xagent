@@ -1,5 +1,6 @@
 import { AsyncValueQueue } from './codex/virtual-contract.js'
 import type { RemoteTypertGatewayTarget, TypertGatewayLike, TypertRpcResult } from './typert-gateway-contract.js'
+import type { NativeLiveActivityTracker, NativeTrackResult } from './native-live-activity.js'
 
 export interface ManagedAgentCatalogEntry {
   sessionId: string
@@ -257,4 +258,84 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
   }
   if (open && runtime.openWireStream) Object.defineProperty(runtime.openWireStream, 'length', { value: open.length })
   return () => { runtime.invoke = invoke; runtime.dispatchRpc = dispatch; runtime.stream = stream; runtime.openWireStream = open }
+}
+
+/**
+ * Unified liveActivity/track route. Intercepts the carrier's dispatchRpc before the managed
+ * gateway's owns() check, routing the request to the managed backend when it owns the session,
+ * or to the native DSH tracker otherwise. Works even when managedAgents.enabled === false.
+ *
+ *  The peer's peerDeviceId is the phone's authenticated identity — never the request body.
+ *  When the managed backend owns the session it handles the full 3.0 protocol flow; the
+ *  native tracker handles the same flow for native DSH sessions with source: 'dsh'.
+ *
+ *  Install order: installLiveActivityRoute() must be called BEFORE installManagedAgentGateway()
+ *  so that the liveActivity wrapper captures the original (unwrapped) dispatchRpc, and the
+ *  managed gateway's wrapper then sits on top. A liveActivity/track call reaches the live
+ *  activity wrapper first, which routes to the native tracker without the managed gateway
+ *  ever seeing it. Managed session tracking (managedAgent/trackLiveActivity) still goes to
+ *  the managed gateway as before.
+ */
+export function installLiveActivityRoute(
+  gateway: TypertGatewayLike,
+  backendOf: () => ManagedAgentNativeBackend | undefined,
+  tracker: NativeLiveActivityTracker | undefined,
+  registrar: ((runRef: string, deviceId: string) => Promise<void>) | undefined,
+): () => void {
+  const runtime = gateway as TypertGatewayLike & { dispatchRpc?: (...args: any[]) => Promise<TypertRpcResult> }
+  const original = runtime.dispatchRpc
+  if (original === undefined) return () => {}
+  runtime.dispatchRpc = async (...args: any[]) => {
+    const [endpoint, payload, signal] = args as [string, unknown, AbortSignal]
+    const peer = args[3]
+    if (endpoint === 'liveActivity/track') {
+      const request = requestOf(payload)
+      const sessionId = str2(request.sessionId)
+      if (sessionId === undefined) {
+        return { ok: false, error: { code: 'gateway/bad-request', message: 'liveActivity/track requires a sessionId.', details: {} } }
+      }
+      if (!isLiveOwner(peer)) {
+        return { ok: false, error: { code: 'remote-access/denied', message: 'liveActivity/track requires a live owner peer.', details: {} } }
+      }
+      const deviceId = peerDeviceId(peer)
+      if (deviceId === undefined) {
+        return { ok: false, error: { code: 'MANAGED_DEVICE_IDENTITY_REQUIRED', message: 'No authenticated device identity found on the peer.', details: {} } }
+      }
+      const backend = backendOf()
+      // Route to the managed backend when it owns the session (full 3.0 protocol flow).
+      let managedOwns = backend?.ownsSession(sessionId) === true
+      if (!managedOwns && backend !== undefined) {
+        // The session may have been created before this Host's restart; re-read the catalog
+        // so a phone that resumes directly is still routed to the managed backend.
+        try { managedOwns = (await backend.catalog(ownerSignal(signal, peer))).some(entry => entry.sessionId === sessionId) }
+        catch { managedOwns = false }
+      }
+      if (managedOwns && backend !== undefined) {
+        return backend.dispatch('managedAgent/trackLiveActivity', { args: { sessionId } }, ownerSignal(signal, peer), peer)
+      }
+      // Route to the native DSH tracker.
+      if (tracker === undefined) {
+        return { ok: false, error: { code: 'TURN_NOT_ACTIVE', message: 'This session is not a native DSH session or has no active turn.', details: {} } }
+      }
+      const result = await tracker.track(sessionId, deviceId, registrar, ownerSignal(signal, peer)).catch(error => {
+        if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+          return { ok: false as const, error: { code: error.code, message: error.message, details: {} } }
+        }
+        return { ok: false as const, error: { code: 'TURN_NOT_ACTIVE', message: 'This session has no active native DSH turn.', details: {} } }
+      })
+      if (typeof result === 'object' && result !== null && 'ok' in result) return result as TypertRpcResult
+      return { ok: true, value: result }
+    }
+    return original.apply(runtime, args)
+  }
+  return () => { runtime.dispatchRpc = original }
+}
+
+function peerDeviceId(peer: unknown): string | undefined {
+  const value = row(peer)
+  const id = value?.peerDeviceId
+  return typeof id === 'string' && id !== '' ? id : undefined
+}
+function str2(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined
 }

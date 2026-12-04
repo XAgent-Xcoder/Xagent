@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { ManagedAgentBackend } from './managed-agent-backend.js'
 import { ManagedSessionStore } from './managed-session-store/index.js'
 import { createManagedAgentRuntime } from './managed-agents/index.js'
-import { installManagedAgentGateway } from './managed-agent-gateway.js'
+import { installManagedAgentGateway, installLiveActivityRoute } from './managed-agent-gateway.js'
+import { NativeLiveActivityTracker } from './native-live-activity.js'
 import * as DshConnection from '@deepseek-ai/dsh-client-connection'
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only: pulls the `ctx.settings` Context merge and the rc.1 forms type.
@@ -274,8 +275,19 @@ async function activate(
   }, 'xcodex-remote fallback owner peer')
   let managedBackend: ManagedAgentBackend | undefined
   let removeManagedGateway: (() => void) | undefined
+  // Native DSH Live Activity collector. Independent of the phone's session/follow connection:
+  // it watches the global $events stream to learn which native sessions are running, then drives
+  // each running session's turn state machine (waiting_approval / waiting_input / done / failed).
+  // Created before the managed block so it also covers managedAgents.enabled === false.
+  const nativeLiveTracker = new NativeLiveActivityTracker()
+  const removeLiveActivityRoute = installLiveActivityRoute(nativeTypertGateway, () => managedBackend, nativeLiveTracker, (runRef, deviceId) => runtime?.registerLiveActivityPermission(runRef, deviceId) ?? Promise.resolve())
   if (config.managedAgents?.enabled && initialStorageError === undefined) {
     const rawGateway = new TypertGatewaySwitch(nativeTypertGateway, () => fallbackPeer).local()
+    // The native DSH tracker shares the same local carrier the managed backend uses to watch
+    // the global $events stream, so a phone disconnect never stops Host-side collection.
+    nativeLiveTracker.setRawGateway(rawGateway)
+    nativeLiveTracker.setReporter(report => runtime?.reportLiveActivity(report))
+    nativeLiveTracker.start()
     const scopeKey = createHash('sha256').update(`${config.serverUrl ?? 'local'}:${entryId}`).digest('hex').slice(0, 24)
     const store = ManagedSessionStore.open(join(`${defaultIdentityDirectory}-agent-sessions`, scopeKey))
     const workspaceSnapshot = async (signal?: AbortSignal) => {
@@ -302,6 +314,14 @@ async function activate(
       return { ownerId: createHash('sha256').update(`${config.serverUrl}:${status.account}`).digest('hex'), hostId: status.deviceId }
     }, async signal => (await workspaceSnapshot(signal)).items!, { launches, idleTimeoutMs: config.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async signal => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] })
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend)
+  } else {
+    // Pure native DSH: managedAgents is off, so the tracker still watches $events and reports
+    // native session turns to the Server. The route's backendOf() returns undefined here, so
+    // liveActivity/track calls always fall through to the tracker.
+    const rawGateway = new TypertGatewaySwitch(nativeTypertGateway, () => fallbackPeer).local()
+    nativeLiveTracker.setRawGateway(rawGateway)
+    nativeLiveTracker.setReporter(report => runtime?.reportLiveActivity(report))
+    nativeLiveTracker.start()
   }
   const hostGateway = new TypertGatewaySwitch(nativeTypertGateway, () => fallbackPeer)
   const localTypertGateway = hostGateway.local()
@@ -521,6 +541,8 @@ async function activate(
       await runtime?.close()
       await managedBackend?.close()
       removeManagedGateway?.()
+      removeLiveActivityRoute()
+      nativeLiveTracker.stop()
     }
   }, 'xcodex-remote lifecycle')
   if (config.remoteTools?.enabled) installRemoteDiscoveryTools(ctx, () => closed || !clientActive ? undefined : clientRuntime)

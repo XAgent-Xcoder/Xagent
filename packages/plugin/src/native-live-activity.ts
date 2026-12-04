@@ -1,0 +1,300 @@
+/** Native DSH turn state collector for Live Activity reporting.
+ *
+ *  The collector is independent of any phone's `session/follow` connection: it opens the
+ *  Host-local global `$events` stream to learn which native sessions are running, then opens
+ *  its own per-session `session/follow` stream for each running session to drive the 7-state
+ *  machine. Bounded to the number of concurrently-running native sessions.
+ *
+ *  State machine (mirrors ManagedAgentBackend.liveStart/liveEnd/liveRecompute):
+ *  - turn/start       → new runRef, sinceMs, state 'running', revision 1
+ *  - approval/asked   → add to pendingApprovals, recompute
+ *  - approval/decided → remove from pendingApprovals, recompute
+ *  - ask_user_question tool/call → add to pendingQuestions, recompute
+ *  - tool/result      → remove from pendingQuestions, recompute
+ *  - turn/end         → terminal state (done/failed/stopped/ended), report, clear capture
+ *
+ *  Recompute priority: pendingApprovals > 0 → 'waiting_approval',
+ *  pendingQuestions > 0 → 'waiting_input', else 'running'.
+ *
+ *  History replay: the session/follow stream may replay a previously-completed turn's
+ *  events before the live turn's events arrive. The collector generates a fresh runRef at
+ *  each turn/start; a completed turn's runRef is immediately resolved to a terminal state
+ *  and reported, but no device has subscribed to it, so the report is harmless.
+ */
+import { randomUUID } from 'node:crypto'
+import type { LiveActivityState, LiveActivityStateReport } from '@dsh-remote/protocol'
+import type { LocalTypertGateway } from './typert-gateway-contract.js'
+
+type Row = Record<string, unknown>
+const isRow = (value: unknown): value is Row => typeof value === 'object' && value !== null && !Array.isArray(value)
+const row = (value: unknown): Row | undefined => (isRow(value) ? value : undefined)
+const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
+
+interface Capture {
+  runRef: string
+  sinceMs: number
+  revision: number
+  state: LiveActivityState
+  occurredAt: number
+  approvals: Set<string>
+  questions: Set<string>
+}
+
+/** A device's snapshot of a currently-tracked turn, returned by track(). */
+export interface NativeTrackResult {
+  runRef: string
+  state: LiveActivityState
+  revision: number
+  occurredAt: number
+  sinceMs: number
+  source: 'dsh'
+}
+
+export class NativeLiveActivityTracker {
+  private readonly captures = new Map<string, Capture>()
+  private readonly knownNative = new Set<string>()
+  private readonly followControllers = new Map<string, AbortController>()
+  private readonly controller = new AbortController()
+  private rawGateway: LocalTypertGateway | undefined
+  private reporter: ((report: LiveActivityStateReport) => void) | undefined
+  private started = false
+
+  constructor(options: { reporter?: (report: LiveActivityStateReport) => void } = {}) {
+    this.reporter = options.reporter
+  }
+
+  setRawGateway(gateway: LocalTypertGateway): void {
+    this.rawGateway = gateway
+  }
+
+  setReporter(report: ((report: LiveActivityStateReport) => void) | undefined): void {
+    this.reporter = report
+  }
+
+  start(): void {
+    if (this.started || this.rawGateway === undefined) return
+    this.started = true
+    void this.pumpGlobal(this.controller.signal)
+  }
+
+  stop(): void {
+    this.controller.abort()
+    this.started = false
+    for (const c of this.followControllers.values()) c.abort()
+    this.followControllers.clear()
+    this.captures.clear()
+    this.knownNative.clear()
+  }
+
+  /** A session is "native DSH and known" when the global stream has announced it without a
+   *  managedAgent field. track() requires this so a forged sessionId cannot get a runRef. */
+  isNativeSession(sessionId: string): boolean {
+    return this.knownNative.has(sessionId)
+  }
+
+  /** Read the current active capture for a native session, register the (runRef, deviceId)
+   *  permission, then re-check the runRef before returning. A turn that ended during
+   *  registration yields TURN_CHANGED. */
+  async track(
+    sessionId: string,
+    deviceId: string,
+    registrar: ((runRef: string, deviceId: string) => Promise<void>) | undefined,
+    signal: AbortSignal,
+  ): Promise<NativeTrackResult> {
+    // The session must be a known native DSH session (announced by the global $events stream
+    // without a managedAgent field). A forged or managed sessionId that is not in knownNative
+    // gets TURN_NOT_ACTIVE, not a runRef — this is the native analog of the managed backend's
+    // requireSession principal check.
+    if (!this.knownNative.has(sessionId)) {
+      throw Object.assign(
+        new Error('This session is not a known native DSH session or has no active turn.'),
+        { code: 'TURN_NOT_ACTIVE' },
+      )
+    }
+    const capture = this.captures.get(sessionId)
+    if (capture === undefined) {
+      throw Object.assign(
+        new Error('This native DSH turn is not active or has ended.'),
+        { code: 'TURN_NOT_ACTIVE' },
+      )
+    }
+    if (registrar !== undefined) await registrar(capture.runRef, deviceId)
+    signal.throwIfAborted()
+    const current = this.captures.get(sessionId)
+    if (current === undefined || current.runRef !== capture.runRef) {
+      throw Object.assign(
+        new Error('This native DSH turn ended and its runRef changed during registration.'),
+        { code: 'TURN_CHANGED' },
+      )
+    }
+    return {
+      runRef: current.runRef,
+      state: current.state,
+      revision: current.revision,
+      occurredAt: current.occurredAt,
+      sinceMs: current.sinceMs,
+      source: 'dsh',
+    }
+  }
+
+  /** Map a turn/end reason to the 7-state terminal value. */
+  private static terminalState(reason: unknown): LiveActivityState {
+    const kind = str(reason) ?? str(row(reason)?.kind)
+    if (kind === 'completed' || kind === 'max-tokens') return 'done'
+    if (kind === 'aborted' || kind === 'interrupted') return 'stopped'
+    if (kind === 'error' || kind === 'blocked') return 'failed'
+    return 'ended'
+  }
+
+  private report(capture: Capture): void {
+    const reporter = this.reporter
+    if (reporter) {
+      reporter({
+        runRef: capture.runRef,
+        revision: capture.revision,
+        state: capture.state,
+        occurredAt: capture.occurredAt,
+        sinceMs: capture.sinceMs,
+        source: 'dsh',
+      })
+    }
+  }
+
+  private recompute(sessionId: string, capture: Capture): void {
+    const state: LiveActivityState =
+      capture.approvals.size > 0 ? 'waiting_approval'
+      : capture.questions.size > 0 ? 'waiting_input'
+      : 'running'
+    if (state === capture.state) return
+    capture.state = state
+    capture.revision += 1
+    capture.occurredAt = Date.now()
+    this.report(capture)
+  }
+
+  private startFollow(sessionId: string, parentSignal: AbortSignal): void {
+    if (this.rawGateway === undefined || this.followControllers.has(sessionId)) return
+    const controller = new AbortController()
+    this.followControllers.set(sessionId, controller)
+    const signal = AbortSignal.any([parentSignal, controller.signal])
+    void this.pumpFollow(sessionId, signal)
+  }
+
+  private stopFollow(sessionId: string): void {
+    this.followControllers.get(sessionId)?.abort()
+    this.followControllers.delete(sessionId)
+    this.captures.delete(sessionId)
+  }
+
+  private async pumpGlobal(signal: AbortSignal): Promise<void> {
+    if (this.rawGateway === undefined) return
+    try {
+      const stream = await this.rawGateway.open('$events', { args: {} }, signal)
+      for await (const frame of stream) {
+        if (signal.aborted) break
+        const item = row(frame)
+        if (item?.type !== 'emit') continue
+        const event = str(item.event)
+        const args = Array.isArray(item.args) ? item.args : []
+        if (event === 'api-session/added') {
+          const summary = row(args[0])
+          const sessionId = str(summary?.sessionId)
+          // A summary with a managedAgent field is a managed session, not a native DSH one.
+          if (sessionId !== undefined && summary?.managedAgent === undefined) {
+            this.knownNative.add(sessionId)
+            if (summary?.running === true) this.startFollow(sessionId, signal)
+          }
+        }
+        if (event === 'api-session/removed') {
+          const sessionId = str(args[0])
+          if (sessionId !== undefined && this.knownNative.has(sessionId)) {
+            this.knownNative.delete(sessionId)
+            this.stopFollow(sessionId)
+          }
+        }
+        if (event === 'api-session/status') {
+          const sessionId = str(args[0])
+          const running = args[1] === true
+          if (sessionId !== undefined && this.knownNative.has(sessionId)) {
+            if (running) this.startFollow(sessionId, signal)
+            else this.stopFollow(sessionId)
+          }
+        }
+      }
+    } catch {
+      // Global stream closed or gateway unavailable — stop all follows.
+    } finally {
+      for (const c of this.followControllers.values()) c.abort()
+      this.followControllers.clear()
+    }
+  }
+
+  private async pumpFollow(sessionId: string, signal: AbortSignal): Promise<void> {
+    if (this.rawGateway === undefined) return
+    let capture: Capture | undefined
+    try {
+      const stream = await this.rawGateway.open('session/follow', { args: { sessionId } }, signal)
+      for await (const frame of stream) {
+        if (signal.aborted) break
+        const item = row(frame)
+        if (item?.type !== 'event') continue
+        const event = row(item.event)
+        if (event === undefined) continue
+        const eventType = str(event.type)
+        const data = row(event.data) ?? {}
+        if (eventType === 'turn/start') {
+          capture = {
+            runRef: randomUUID(),
+            sinceMs: Date.now(),
+            revision: 1,
+            state: 'running',
+            occurredAt: Date.now(),
+            approvals: new Set(),
+            questions: new Set(),
+          }
+          this.captures.set(sessionId, capture)
+          this.report(capture)
+        } else if (eventType === 'turn/end' && capture !== undefined) {
+          capture.state = NativeLiveActivityTracker.terminalState(data.reason)
+          capture.revision += 1
+          capture.occurredAt = Date.now()
+          capture.approvals.clear()
+          capture.questions.clear()
+          this.report(capture)
+          this.captures.delete(sessionId)
+          capture = undefined
+        } else if (capture === undefined) {
+          continue
+        } else {
+          const approvalId = str(data.id)
+          if (eventType === 'approval/asked' && approvalId !== undefined) {
+            capture.approvals.add(approvalId)
+            this.recompute(sessionId, capture)
+          } else if (eventType === 'approval/decided' && approvalId !== undefined) {
+            capture.approvals.delete(approvalId)
+            this.recompute(sessionId, capture)
+          } else if (eventType === 'tool/call') {
+            const toolName = str(data.name) ?? str(data.toolName)
+            if (toolName === 'ask_user_question') {
+              const callId = str(row(row(data.message)?.source)?.callId)
+                ?? str(data.callId) ?? str(data.id)
+              if (callId !== undefined) {
+                capture.questions.add(callId)
+                this.recompute(sessionId, capture)
+              }
+            }
+          } else if (eventType === 'tool/result') {
+            const callId = str(row(row(data.message)?.source)?.callId)
+              ?? str(data.callId) ?? str(data.id)
+            if (callId !== undefined) {
+              capture.questions.delete(callId)
+              this.recompute(sessionId, capture)
+            }
+          }
+        }
+      }
+    } finally {
+      this.captures.delete(sessionId)
+    }
+  }
+}

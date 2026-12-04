@@ -19,6 +19,16 @@ type Workspace = { workspaceId: string; path: string }
 type Principal = { ownerId: string; hostId: string }
 type NativeRecord = { type: 'event'; event: { type: string; seq: number; time: number; data: unknown; surfaceOp?: 'append' } }
 
+/** Map a managed session's agentId to the report's optional source. Claude Code normalizes to
+ *  'claude'; anything outside the three enums (a future third-party ACP agent) returns undefined
+ *  so the source field is omitted rather than the report failing. Never throws. */
+export function liveActivitySource(agentId: string): 'dsh' | 'claude' | 'codex' | undefined {
+  if (agentId === 'claude' || agentId === 'claude-code') return 'claude'
+  if (agentId === 'codex') return 'codex'
+  if (agentId === 'dsh') return 'dsh'
+  return undefined
+}
+
 /** One Host owns execution; callers only own subscriptions and scoped operations. */
 export class ManagedAgentBackend {
   private readonly questions = new Map<string, Map<string, { requestId: string; title: string; questions: ManagedQuestion[] }>>()
@@ -92,7 +102,9 @@ export class ManagedAgentBackend {
     if (!reporter) return
     // Fire-and-forget: the reporter already swallows uplink failures, so a Server
     // outage must not block the conversation or the conversation's own bookkeeping.
-    reporter({ runRef: capture.runRef, revision: capture.revision, state: capture.state, occurredAt: capture.occurredAt })
+    const source = liveActivitySource(session.agentId)
+    reporter({ runRef: capture.runRef, revision: capture.revision, state: capture.state, occurredAt: capture.occurredAt,
+      sinceMs: capture.sinceMs, ...(source === undefined ? {} : { source }) })
   }
   /** Start a new turn's capture. A new runRef per turn; the next turn in the session gets a fresh one. */
   private liveStart(session: ManagedSession): void {
@@ -111,7 +123,7 @@ export class ManagedAgentBackend {
     const sessionId = id.parse(request.sessionId)
     // Resolve through requireSession (visible + principal check) so a phone that resumes
     // directly after a Host restart — without listing sessions first — is still recognized.
-    await this.requireSession(sessionId, signal)
+    const session = await this.requireSession(sessionId, signal)
     const deviceId = this.peerDeviceResolver?.(peer)
     if (typeof deviceId !== 'string' || deviceId === '') throw new Error('MANAGED_DEVICE_IDENTITY_REQUIRED')
     const capture = this.liveState.get(sessionId)
@@ -120,7 +132,9 @@ export class ManagedAgentBackend {
     signal.throwIfAborted()
     const current = this.liveState.get(sessionId)
     if (current === undefined || current.runRef !== capture.runRef) throw Object.assign(new Error('This turn has ended and its runRef changed.'), { code: 'TURN_CHANGED' })
-    return { runRef: current.runRef, state: current.state, revision: current.revision, occurredAt: current.occurredAt, sinceMs: capture.sinceMs }
+    const source = liveActivitySource(session.agentId)
+    return { runRef: current.runRef, state: current.state, revision: current.revision, occurredAt: current.occurredAt,
+      sinceMs: current.sinceMs, ...(source === undefined ? {} : { source }) }
   }
   /** Recompute the whole turn's state from the pending blocking-request sets, so adding or
    * resolving one request can move between waiting_approval, waiting_input and running. No-op

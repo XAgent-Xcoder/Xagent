@@ -298,7 +298,15 @@ describe('HarnessRemoteBridge', () => {
     await expect(bridge.call({ endpoint: 'permissionPresets/catalog', payload: { args: {} } })).resolves.toMatchObject({ ok: true })
     expect(dispatch).toHaveBeenCalledWith('permissionPresets/catalog', { args: {} }, expect.any(AbortSignal))
     await expect(bridge.call({ endpoint: 'permissionPresets/select', payload: { args: {} } })).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
-    expect(dispatch).toHaveBeenCalledTimes(2)
+    // P0 fix: the tracking RPCs must reach the gateway. Before the allowlist patch a phone
+    // calling these through the encrypted tunnel got METHOD_NOT_ALLOWED and could never track
+    // a turn. liveActivity/track routes to native DSH or managed; the legacy
+    // managedAgent/trackLiveActivity entry is kept for older phones.
+    await expect(bridge.call({ endpoint: 'liveActivity/track', payload: { args: { request: { sessionId: 'session-1' } } } }))
+      .resolves.toMatchObject({ ok: true })
+    await expect(bridge.call({ endpoint: 'managedAgent/trackLiveActivity', payload: { args: { sessionId: 'managed:1' } } }))
+      .resolves.toMatchObject({ ok: true })
+    expect(dispatch).toHaveBeenCalledTimes(4)
     for (const endpoint of ['session/projections', 'session/initializeDefaultModel', 'workspace/pinSession', 'workspace/unpinSession', 'userQuestions/answer', 'claudeCodeMods/pressBand', 'schedule/list', 'schedule/catalog']) {
       const payload = { args: { request: { sessionId: 'session-1' } } }
       await expect(bridge.call({ endpoint, payload })).resolves.toMatchObject({ ok: true })
