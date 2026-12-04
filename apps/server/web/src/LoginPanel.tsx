@@ -66,7 +66,7 @@ export function LoginPanel({ onAuthSuccess, initialError }: { onAuthSuccess: (ac
   return <><main className="auth-page">
     <div className="auth-language-menu"><ThemeToggle className="auth-theme-toggle" /></div>
     <section className="auth-content">
-      <div className="auth-logo-stack"><a className="auth-home-link" href="/" aria-label="返回首页"><img className="auth-brand-icon" src="/xcodex-mark.svg" alt="" width="48" height="48" /><Typography.Title>xcodex Remote</Typography.Title></a></div>
+      <div className="auth-logo-stack"><a className="auth-home-link" href="/" aria-label="返回首页"><img className="auth-brand-icon" src="/icon.png" alt="" width="48" height="48" /><Typography.Title>Xagent</Typography.Title></a></div>
       <Card className="auth-panel">
         <div className="auth-intro"><Typography.Title level={3} className="auth-title">{methods?.mode === 'supabase' ? '使用 xcodex 账号登录' : '登录'}</Typography.Title><Typography.Paragraph type="secondary">{methods?.mode === 'supabase' ? '使用与 xcodex 官网相同的账号，连接你的电脑。' : '登录后查看你的设备。'}</Typography.Paragraph></div>
         {error && <Alert className="selfhost-auth-error" type="error" showIcon message={error} />}

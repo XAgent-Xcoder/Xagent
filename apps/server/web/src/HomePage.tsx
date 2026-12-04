@@ -1,26 +1,53 @@
-import { ApiOutlined, CheckCircleOutlined, CopyOutlined, LinkOutlined, RightOutlined } from '@ant-design/icons'
-import { Layout } from 'antd'
+import { ArrowRightOutlined, CheckOutlined, CopyOutlined, DesktopOutlined, MobileOutlined, LockOutlined } from '@ant-design/icons'
 import { useState } from 'react'
-import { navigate } from './main'
 import { SiteFooter } from './SiteFooter'
 import { ThemeToggle } from './ThemeToggle'
 
-const REPOSITORY = 'https://xcodex.vip'
-const DSH_COMMAND = 'dsh plugin --profile web add -w https://agent.xcodex.vip/assets/xcodex-remote-0.6.4-xcodex.2.tgz'
+const repository = 'https://github.com/XAgent-Xcoder/Xagent.git'
 
-function internal(event: React.MouseEvent<HTMLAnchorElement>, path: string) {
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-  event.preventDefault(); navigate(path)
-}
-function InstallCommand({ value }: { value: string }) {
-  const [copied, setCopied] = useState(false)
-  return <div className="plugin-install-command"><code>{value}</code><button type="button" aria-label="复制" title="复制" onClick={() => { void navigator.clipboard.writeText(value).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1800) }) }}>{copied ? <CheckCircleOutlined /> : <CopyOutlined />}</button></div>
-}
 export function HomePage() {
-  const [panel, setPanel] = useState<'install' | 'pair'>('install'); const install = panel === 'install'
-  return <div className="site-shell landing-shell">
-    <Layout.Header className="topbar marketing-topbar site-topbar"><div className="topbar-inner"><div className="topbar-brand-group"><a className="topbar-brand" href="/" aria-label="xcodex Remote 首页"><img className="topbar-brand-mark" src="/xcodex-mark.svg" alt="" width="40" height="40" /><span className="topbar-brand-word">xcodex Remote</span></a><div className="topbar-public-links"><a className="topbar-github-link" href={REPOSITORY} target="_blank" rel="noreferrer">官网</a><a className="topbar-primary-action" href="/app/login" onClick={event => internal(event, '/app/login')}>开始使用</a></div></div><div className="topbar-actions"><ThemeToggle /></div></div></Layout.Header>
-    <Layout.Content className="home-content"><main className="home-page"><section className="landing-hero" aria-labelledby="landing-title"><div className="landing-hero-inner"><div className="landing-hero-copy"><h1 id="landing-title">一次连接，随时可用。</h1><p className="landing-hero-sub">让手机或另一台电脑安全连接到你的工作电脑，随时查看进度并继续工作。</p><div className="landing-hero-actions"><a className="landing-action landing-action-primary" href="/app/login" onClick={event => internal(event, '/app/login')}>开始使用</a><a className="landing-action landing-action-secondary" href={REPOSITORY} target="_blank" rel="noreferrer">了解项目</a></div><a className="landing-hero-repository" href={REPOSITORY} target="_blank" rel="noreferrer"><LinkOutlined /><span>访问 xcodex 官网</span><RightOutlined /></a><p className="landing-hero-workspace-note">用同一个 xcodex 账号，连接你的工作空间。</p></div>
-    <aside className="landing-plugin" aria-label="Remote 插件接入"><div className="landing-plugin-tabs" role="tablist"><button type="button" className={install ? 'is-active' : ''} onClick={() => setPanel('install')}>安装插件</button><button type="button" className={!install ? 'is-active' : ''} onClick={() => setPanel('pair')}>连接工作电脑</button></div><div className="landing-plugin-panel">{install ? <section className="landing-plugin-pane is-active"><div className="landing-plugin-heading"><div className="landing-plugin-meta"><ApiOutlined /><span className="landing-plugin-status">测试版 v0.6.4-xcodex.1</span></div><h2>连接你的工作电脑</h2></div><p className="landing-plugin-description">在电脑端安装远程插件，使用与手机相同的 xcodex 账号登录。</p><div className="plugin-install-schemes"><section className="plugin-install-scheme is-recommended"><div className="plugin-install-scheme-heading"><span className="plugin-install-scheme-label">命令行</span><div><h3>安装固定版本</h3><span>使用 xcodex 账号登录适配版</span></div></div><div className="plugin-install-methods"><div className="plugin-install-method"><div className="plugin-install-method-heading"><span>安装命令</span></div><InstallCommand value={DSH_COMMAND} /></div></div></section></div></section> : <section className="landing-plugin-pane is-active"><div className="landing-plugin-heading"><div className="landing-plugin-meta"><LinkOutlined /><span className="landing-plugin-status">已经安装插件？</span></div><h2>连接你的工作电脑</h2></div><p className="landing-plugin-description">在电脑插件中点击“使用 xcodex 账号登录”，完成浏览器登录后电脑会自动上线。手机登录同一账号即可发现电脑。</p><ol className="landing-plugin-steps"><li><CheckCircleOutlined />启动电脑端应用</li><li><CheckCircleOutlined />安装并启用 Remote 插件</li><li><CheckCircleOutlined />完成账号授权后即可连接</li></ol><a className="landing-plugin-action" href="/app/login" onClick={event => internal(event, '/app/login')}>打开登录页面 <RightOutlined /></a></section>}</div></aside></div></section>
-    <section className="landing-security" aria-labelledby="security-title"><div className="landing-security-inner"><div className="landing-security-heading"><h2 id="security-title">安全连接，代码仍留在你的电脑上</h2><p>Remote 只传输经过授权的加密业务数据。</p></div><dl className="landing-security-list"><div><dt>工作区不离开电脑</dt><dd>源码和工作区文件保留在 Host 上。</dd></div><div><dt>设备明确可见</dt><dd>登录后可查看已授权设备及在线状态。</dd></div><div><dt>连接端到端加密</dt><dd>只有经过授权的设备可以继续工作。</dd></div></dl></div></section></main></Layout.Content><SiteFooter /></div>
+  const [panel, setPanel] = useState<'install' | 'pair'>('install')
+  const [copyStatus, setCopyStatus] = useState('')
+  async function copyAddress() {
+    try {
+      await navigator.clipboard.writeText(repository)
+      setCopyStatus('已复制')
+    } catch {
+      setCopyStatus('请选择并复制下方地址')
+    }
+  }
+  return <div className="xa-site">
+    <header className="xa-nav">
+      <a className="xa-wordmark" href="/"><img src="/icon.png" alt="" />Xagent</a>
+      <nav aria-label="主导航"><a href={repository.slice(0, -4)}>GitHub</a><ThemeToggle /><a className="xa-nav-login" href="/app/login">登录</a></nav>
+    </header>
+    <main className="xa-main">
+      <section className="xa-hero">
+        <div className="xa-intro">
+          <h1>电脑上运行，<br /><em>手机上继续。</em></h1>
+          <p>从手机打开电脑上的 Claude Code、Codex 或 DSH 会话，查看工具调用，接着发下一条消息。</p>
+          <a className="xa-primary" href="/app/remote">打开我的设备 <ArrowRightOutlined /></a>
+        </div>
+        <figure className="xa-demo" aria-label="跨设备会话示意">
+          <figcaption><span><DesktopOutlined /> 工作电脑</span><small>会话示意</small></figcaption>
+          <div className="xa-terminal"><small>Codex</small><strong>调整登录页布局</strong><code><b>›</b> 检查窄屏下的表单间距</code><code><b>✓</b> 已更新 LoginPanel.tsx</code></div>
+          <div className="xa-mobile"><span><MobileOutlined /> 手机端</span><strong>调整登录页布局</strong><p>继续检查深色模式。</p></div>
+        </figure>
+      </section>
+      <section className="xa-setup" aria-labelledby="setup-heading">
+        <div><h2 id="setup-heading">连接工作电脑</h2><p>在电脑上配置一次，即可从手机访问。</p></div>
+        <div className="xa-guide">
+          <div className="xa-switch" aria-label="接入步骤">{(['install', 'pair'] as const).map((item, index) =>
+            <button key={item} type="button" aria-pressed={panel === item} onClick={() => setPanel(item)}>{index === 0 ? '安装插件' : '连接设备'}</button>)}</div>
+          {panel === 'install' ? <>
+            <p>打开 DSH 插件管理，使用以下 Git 仓库地址安装 Xagent，然后重启 DSH。</p>
+            <div className="xa-address"><code>{repository}</code><button type="button" aria-label="复制仓库地址" onClick={() => void copyAddress()}>{copyStatus === '已复制' ? <CheckOutlined /> : <CopyOutlined />}</button></div>
+            <small role="status">{copyStatus}</small>
+          </> : <ol><li>在 DSH 的 Xagent 插件中登录 Xcodex 账号。</li><li>在手机上登录同一账号，选择工作电脑。</li><li>打开工作区，选择已有会话继续。</li></ol>}
+        </div>
+      </section>
+      <p className="xa-security"><LockOutlined /> Agent 在工作电脑上执行，设备间的会话数据采用端到端加密。</p>
+    </main>
+    <SiteFooter />
+  </div>
 }

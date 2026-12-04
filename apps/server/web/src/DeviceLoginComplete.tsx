@@ -18,7 +18,7 @@ export function DeviceLoginComplete({ browserToken }: { browserToken: string }) 
     return () => { active = false }
   }, [browserToken, attempt])
   return <main className="auth-page"><Card style={{ maxWidth: 480, margin: '64px auto', width: 'calc(100% - 32px)' }}>
-    <img src="/xcodex-mark.svg" width="48" height="48" alt="xcodex" />
+    <img src="/icon.png" width="48" height="48" alt="Xagent" />
     <Typography.Title level={3}>{result ? '登录完成' : '连接你的设备'}</Typography.Title>
     {error ? <><Alert type="error" message={error} /><Button onClick={() => setAttempt(n => n + 1)}>重试</Button></>
       : <Typography.Paragraph>{result ? '可以返回插件或 App，设备会自动连接。' : '正在完成设备登录…'}</Typography.Paragraph>}

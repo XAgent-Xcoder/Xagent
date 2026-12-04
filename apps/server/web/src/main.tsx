@@ -13,11 +13,6 @@ import './upstream.css'
 import './selfhost.css'
 import './brand.css'
 
-export function navigate(path: string) {
-  if (window.location.pathname !== path) window.history.pushState({}, '', path)
-  window.dispatchEvent(new PopStateEvent('popstate'))
-}
-
 function App() {
   const { colorTheme } = useColorTheme()
   const dark = colorTheme === 'dark'
@@ -66,7 +61,7 @@ function App() {
   return <ConfigProvider locale={zhCN} theme={{
     algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
     token: {
-      colorPrimary: dark ? '#9db6ef' : '#345b91', colorInfo: dark ? '#9db6ef' : '#345b91', colorPrimaryHover: dark ? '#b6ccf5' : '#284972', colorTextLightSolid: dark ? '#0a0a0a' : '#ffffff', colorSuccess: dark ? '#49aa68' : '#16a34a', colorWarning: dark ? '#d89614' : '#d97706', colorError: dark ? '#ff7875' : '#cf222e',
+      colorPrimary: dark ? '#9cb8ff' : '#264fc3', colorInfo: dark ? '#9cb8ff' : '#264fc3', colorPrimaryHover: dark ? '#bed0ff' : '#183b9e', colorTextLightSolid: dark ? '#0a0a0a' : '#ffffff', colorSuccess: dark ? '#49aa68' : '#16a34a', colorWarning: dark ? '#d89614' : '#d97706', colorError: dark ? '#ff7875' : '#cf222e',
       colorBgLayout: dark ? '#0a0a0a' : '#f7f8fa', colorBgContainer: dark ? '#141414' : '#ffffff', colorBgElevated: dark ? '#1b1b1b' : '#ffffff', colorText: dark ? '#fafafa' : '#1d1d1f', colorTextSecondary: dark ? '#adadad' : '#6e6e73', colorTextPlaceholder: dark ? '#8d94a3' : '#6e6e73', colorBorder: dark ? '#333333' : '#d9e2ec', colorBorderSecondary: dark ? '#242424' : '#e8e8ed', borderRadius: 10, borderRadiusLG: 16, controlHeight: 40, fontSize: 15, wireframe: false,
     }, components: { Button: { primaryShadow: 'none' }, Table: { headerBg: dark ? '#1b1b1b' : '#f7f7f8', headerColor: dark ? '#c8cdd6' : '#4b5563' } },
   }}><Layout className={account && path === '/app/remote' ? 'app-shell product-shell' : 'app-shell auth-shell'}>
