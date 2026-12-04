@@ -6,10 +6,10 @@ DeepSeek Harness のワークスペースで Claude Code・Codex のセッショ
 
 ## インストール
 
-現在のテスト版は `0.7.1-xagent.1` です。パッケージ名は `xagent` で、npm には未公開です。対応する `.tgz` を DSH のプラグイン管理からインストールするか、次のコマンドを使用してください。
+現在のテスト版は `0.7.1-xagent.2` です。パッケージ名は `xagent` で、npm には未公開です。対応する `.tgz` を DSH のプラグイン管理からインストールするか、次のコマンドを使用してください。
 
 ```sh
-dsh plugin --profile desktop add -w /path/to/xagent-0.7.1-xagent.1.tgz
+dsh plugin --profile desktop add -w /path/to/xagent-0.7.1-xagent.2.tgz
 ```
 
 Web profile では `desktop` を `web` に変更してください。インストール後は DSH を再起動します。

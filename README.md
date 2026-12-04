@@ -16,12 +16,14 @@ Agent 在电脑上执行任务，沿用本机配置。移动端需使用兼容�
 
 ## 安装
 
-当前测试版本：`0.7.1-xagent.1`。插件包名为 `xagent`，尚未发布到 npm。
+在 DSH 插件管理中输入仓库地址 `https://github.com/XAgent-Xcoder/Xagent.git` 即可安装。需要安装指定版本时，从 [GitHub Releases](https://github.com/XAgent-Xcoder/Xagent/releases) 下载对应附件。
+
+当前测试版本：`0.7.1-xagent.2`。插件包名为 `xagent`，尚未发布到 npm。
 
 下载该版本的 `.tgz` 插件包，在 DSH 插件管理中安装，或使用桌面版命令：
 
 ```sh
-dsh plugin --profile desktop add -w /path/to/xagent-0.7.1-xagent.1.tgz
+dsh plugin --profile desktop add -w /path/to/xagent-0.7.1-xagent.2.tgz
 ```
 
 使用 Web profile 时将 `desktop` 替换为 `web`。安装完成后重启 DSH。
@@ -34,6 +36,7 @@ dsh plugin --profile desktop add -w /path/to/xagent-0.7.1-xagent.1.tgz
 
 - [会话能力与配置](docs/design/baseline-chat-restoration.md)
 - [当前版本修复记录](docs/design/model-discovery-native-create-fix.md)
+- [插件发布流程](docs/plugin-release.md)
 - [开发流程](docs/development-workflow.md)
 - [待完成事项](docs/TODO.md)
 - [文档目录](docs/README.md)

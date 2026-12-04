@@ -1,0 +1,79 @@
+name: Xagent plugin release
+
+on:
+  push:
+    tags: ['xagent-*']
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: write
+
+concurrency:
+  group: xagent-plugin-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.9.0
+      - name: Verify release identity
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-xagent\.[1-9][0-9]*)?$ ]]
+          test "$GITHUB_REF_NAME" = "xagent-$version"
+          git merge-base --is-ancestor HEAD origin/main
+          node packages/plugin/scripts/verify-version-sync.mjs
+      - name: Rebuild and check plugin
+        run: |
+          pnpm install --frozen-lockfile
+          NODE_ENV=production pnpm --workspace-concurrency=1 --filter '{packages/plugin}...' -r build
+          git diff --exit-code -- packages/plugin/dist/index.js packages/plugin/dist/client.github.js
+          node scripts/verify-dsh-plugin.mjs
+          pnpm --dir packages/plugin check
+          pnpm --dir packages/plugin test
+      - name: Pack the tagged repository root and verify installed files
+        run: |
+          mkdir -p "$RUNNER_TEMP/source" "$RUNNER_TEMP/assets" "$RUNNER_TEMP/unpacked"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/assets"
+          cd "$RUNNER_TEMP/assets"
+          archive="$GITHUB_REF_NAME.tgz"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/unpacked"
+          node -e 'const p = require(process.argv[1]); for (const f of p.files) console.log(f)' "$RUNNER_TEMP/source/package.json" |
+            while IFS= read -r file; do
+              diff -qr "$RUNNER_TEMP/source/$file" "$RUNNER_TEMP/unpacked/package/$file" || exit 1
+            done
+          sha256sum "$archive" > SHA256SUMS.txt
+      - name: Publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd "$RUNNER_TEMP/assets"
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" --json isDraft > "$RUNNER_TEMP/release.json"; then
+            jq -e '.isDraft == true' "$RUNNER_TEMP/release.json" >/dev/null || { echo "Release is already public"; exit 1; }
+          else
+            gh release create "$tag" --verify-tag --draft --title "$tag" --generate-notes
+          fi
+          gh release upload "$tag" "$tag.tgz" SHA256SUMS.txt --clobber
+          mkdir downloaded
+          gh release download "$tag" --dir downloaded --pattern "$tag.tgz" --pattern SHA256SUMS.txt
+          (cd downloaded && sha256sum -c ../SHA256SUMS.txt && cmp SHA256SUMS.txt ../SHA256SUMS.txt)
+          preview=false
+          [[ "${tag#xagent-}" != *-* ]] || preview=true
+          gh release edit "$tag" --draft=false --prerelease="$preview"
