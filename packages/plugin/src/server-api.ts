@@ -105,7 +105,15 @@ export class HostServerApi {
   pairingHostOnly(): boolean { return this.hostOnly }
 
   async loadStoredPolicy(): Promise<void> {
-    this.hostOnly = this.role === 'host' && (await this.store.pairingHostOnly() || (await this.store.load(this.baseUrl, this.requireIdentity().deviceId))?.pairingRestricted === true)
+    const stored = await this.store.load(this.baseUrl, this.requireIdentity().deviceId)
+    this.hostOnly = this.role === 'host' && (await this.store.pairingHostOnly() || stored?.pairingRestricted === true)
+    // Hydrate the in-memory authorization from a still-valid stored credential so that
+    // server-independent local surfaces (the managed-agent principal backing CC/Codex
+    // session creation and the sidebar catalog/logos) are available immediately at startup,
+    // before the Server control connection finishes its first async handshake. A stored
+    // credential whose refresh token has already expired is left untouched: it genuinely
+    // requires re-login, so authorization stays undefined and the accountRequired path holds.
+    if (stored !== undefined && stored.refreshTokenExpiresAt > Date.now()) this.credentials = stored
   }
 
   async adoptPairing(result: PairingCredentials): Promise<void> {

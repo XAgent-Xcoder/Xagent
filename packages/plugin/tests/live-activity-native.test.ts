@@ -11,7 +11,8 @@ function fakeGateway() {
   const open = vi.fn(async (endpoint: string, payload: unknown, _signal: AbortSignal) => {
     if (endpoint === '$events') return globalQueue
     if (endpoint === 'session/follow') {
-      const sessionId = (payload as { args: { sessionId: string } }).args.sessionId
+      // Official Session V3 descriptor: { request: { address: { kind, sessionId } } }.
+      const sessionId = (payload as { args: { request: { address: { sessionId: string } } } }).args.request.address.sessionId
       const q = followQueues.get(sessionId) ?? new AsyncValueQueueLike()
       followQueues.set(sessionId, q)
       return q

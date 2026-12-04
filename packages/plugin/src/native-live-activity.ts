@@ -233,7 +233,10 @@ export class NativeLiveActivityTracker {
     if (this.rawGateway === undefined) return
     let capture: Capture | undefined
     try {
-      const stream = await this.rawGateway.open('session/follow', { args: { sessionId } }, signal)
+      // Official Session V3 descriptor: { request: { address: { kind, sessionId }, maxMessages? } }.
+      // A bare { sessionId } is rejected as gateway/arguments-invalid, and that rejection escapes
+      // this long-lived collector as an unhandled one, crashing the whole Host process.
+      const stream = await this.rawGateway.open('session/follow', { args: { request: { address: { kind: 'session', sessionId } } } }, signal)
       for await (const frame of stream) {
         if (signal.aborted) break
         const item = row(frame)

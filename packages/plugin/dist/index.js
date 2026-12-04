@@ -108470,7 +108470,7 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
     if (this.rawGateway === void 0) return;
     let capture2;
     try {
-      const stream = await this.rawGateway.open("session/follow", { args: { sessionId } }, signal);
+      const stream = await this.rawGateway.open("session/follow", { args: { request: { address: { kind: "session", sessionId } } } }, signal);
       for await (const frame of stream) {
         if (signal.aborted) break;
         const item = row2(frame);
@@ -126437,7 +126437,9 @@ var HostServerApi = class {
     return this.hostOnly;
   }
   async loadStoredPolicy() {
-    this.hostOnly = this.role === "host" && (await this.store.pairingHostOnly() || (await this.store.load(this.baseUrl, this.requireIdentity().deviceId))?.pairingRestricted === true);
+    const stored = await this.store.load(this.baseUrl, this.requireIdentity().deviceId);
+    this.hostOnly = this.role === "host" && (await this.store.pairingHostOnly() || stored?.pairingRestricted === true);
+    if (stored !== void 0 && stored.refreshTokenExpiresAt > Date.now()) this.credentials = stored;
   }
   async adoptPairing(result) {
     const identity3 = this.requireIdentity();
