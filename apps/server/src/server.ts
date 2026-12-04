@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { deviceRegistrationRequestSchema, deviceRefreshRequestSchema, liveActivityStateReportSchema, parseWireJson } from '@dsh-remote/protocol'
 import { ApiError, Store, equal, hash, secret } from './store.js'
 import { createApnsSender, type ApnsConfig } from './apns.js'
+import { createFcmSender, FcmTokenCache } from './fcm.js'
 import { IdentitySessions, XcodexProvider, type IdentityProvider } from './xcodex-auth.js'
 import { DeviceLogins, ExchangeValidationError } from './device-login.js'
 import { Gateway } from './gateway.js'
@@ -66,6 +67,22 @@ export interface Config {
     /** Accept a self-signed / untrusted APNs TLS cert. Defaults to true (Apple); false for a
      *  local simulated APNs. */
     rejectUnauthorized?: boolean
+  }
+  /** Android FCM Data-only delivery is opt-in. Without a configured sender the Server still
+   *  stores state, permissions and FCM device tokens, but the delivery fan-out sends nothing
+   *  (local-only). Mirrors liveActivityApns — both channels share the same report and permission
+   *  records and are delivered in parallel. */
+  liveActivityFcm?: {
+    projectId: string
+    clientEmail: string
+    /** Service Account PKCS#8 private key PEM; never reaches a log. */
+    privateKeyPem: string
+    /** Override the OAuth2 token exchange endpoint. Defaults to Google's. For local testing. */
+    tokenUrl?: string
+    /** Override the FCM HTTP v1 endpoint origin. Defaults to https://fcm.googleapis.com. */
+    endpointOrigin?: string
+    /** Override the request timeout. */
+    requestTimeoutMs?: number
   }
 }
 
@@ -212,10 +229,19 @@ export function createRemoteServer(config: Config) {
       ...(config.liveActivityApns.host === undefined ? {} : { host: config.liveActivityApns.host }),
     }
     store.setLiveActivityPushSender(createApnsSender(apns))
-    // The retry loop re-drives pending pushes whose backoff has elapsed and sends the delayed
-    // terminal `end` once its window passes. A 1s period matches the initial backoff; the tick is
-    // a no-op until a push is pending or an end is due. A restart reprocesses existing pending
-    // records because the backoff state is persisted with the binding.
+  }
+  // FCM Data-only delivery is opt-in. Without a configured sender the Server still stores the
+  // device tokens and permissions but fans out nothing.
+  if (config.liveActivityFcm !== undefined) {
+    const fcmConfig = config.liveActivityFcm
+    store.setAndroidFcmPushSender(createFcmSender(fcmConfig, new FcmTokenCache(), fetch))
+  }
+  if (config.liveActivityApns !== undefined || config.liveActivityFcm !== undefined) {
+    // The retry loop re-drives pending pushes whose backoff has elapsed, sends the delayed
+    // terminal `end` once its window passes (iOS), re-drives FCM retries (Android), and prunes
+    // stale delivery rows. A 1s period matches the initial backoff; the tick is a no-op until a
+    // push is pending. A restart reprocesses existing pending records because the backoff state
+    // is persisted with the binding.
     liveActivityRetryTimer = setInterval(() => { store.tickLiveActivityDelivery() }, 1_000)
     liveActivityRetryTimer.unref?.()
   }
@@ -518,6 +544,20 @@ export function createRemoteServer(config: Config) {
       if (!hostDeviceId) throw new ApiError('RUN_NOT_OWNED_BY_HOST', 409)
       const { ended } = store.endLiveActivitySubscription(hostDeviceId, { ...data, iosDeviceId: ios.descriptor.deviceId })
       json(res, 200, { ended }); return
+    }
+    if (method === 'POST' && path === '/api/v1/android/fcm/register') {
+      const android = await deviceAuth(req)
+      if (android.descriptor.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const data = await body(req)
+      const { registered } = store.registerAndroidFcmDevice(android.ownerId, android.descriptor.deviceId, data)
+      json(res, 200, { registered }); return
+    }
+    if (method === 'POST' && path === '/api/v1/android/fcm/unregister') {
+      const android = await deviceAuth(req)
+      if (android.descriptor.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const data = await body(req)
+      const { unregistered } = store.unregisterAndroidFcmDevice(android.descriptor.deviceId, data)
+      json(res, 200, { unregistered }); return
     }
     throw new ApiError('METHOD_NOT_FOUND', 404)
   }

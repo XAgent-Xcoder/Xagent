@@ -3,6 +3,7 @@ import { copyFileSync, constants, existsSync, mkdirSync, readFileSync, renameSyn
 import { dirname } from 'node:path'
 import { accountDeviceDescriptorSchema, liveActivityStateReportSchema, liveActivityStateSchema, type AccountDeviceDescriptor } from '@dsh-remote/protocol'
 import { liveActivityAps, liveActivityEndAps, TERMINAL_STATES, type ApnsResult } from './apns.js'
+import { androidShouldAlert, fcmExpiresAt, type FcmResult } from './fcm.js'
 import { z } from 'zod'
 
 export class ApiError extends Error {
@@ -16,16 +17,20 @@ const tokenSchema = z.object({
   recovery: z.object({ nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/), accessExpires: z.number().int().positive() }).optional(),
 })
 const savedDeviceSchema = z.object({ ownerId: z.string(), descriptor: accountDeviceDescriptorSchema, revoked: z.boolean(), lastSeenAt: z.number() })
-const liveActivityRecordSchema = z.object({ hostDeviceId: z.string(), revision: z.number().int().positive().safe(), state: liveActivityStateSchema, occurredAt: z.number().int().positive().safe() })
+const liveActivityRecordSchema = z.object({ hostDeviceId: z.string(), revision: z.number().int().positive().safe(), state: liveActivityStateSchema, occurredAt: z.number().int().positive().safe(), sinceMs: z.number().int().nonnegative().safe().optional(), source: z.enum(['dsh', 'claude', 'codex']).optional() })
 const liveActivityPermissionSchema = z.object({ hostDeviceId: z.string(), devices: z.array(z.string().min(1)) })
 const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), iosDeviceId: z.string(), activityId: z.string(), pushToken: z.string(), environment: z.string(), revision: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pendingToken: z.string().optional(), permanentRevision: z.number().int().nonnegative().safe().optional(), permanentReason: z.string().max(64).optional(), nextRetryAt: z.number().int().nonnegative().safe().optional(), retryCount: z.number().int().nonnegative().safe().optional(), terminalEndRevision: z.number().int().nonnegative().safe().optional(), endDueAt: z.number().int().nonnegative().safe().optional(), terminalState: liveActivityRecordSchema.optional(), pushInFlight: z.boolean().optional() })
 const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex']), grant: z.string().optional() })
-const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}), liveActivityBindings: z.record(z.string(), liveActivityBindingSchema).default({}) })
+const androidFcmDeviceSchema = z.object({ ownerId: z.string(), deviceId: z.string(), fcmToken: z.string(), prefs: z.object({ enabled: z.boolean(), live: z.boolean(), approval: z.boolean(), question: z.boolean(), done: z.boolean(), failed: z.boolean() }).default({ enabled: true, live: true, approval: true, question: true, done: true, failed: true }), updatedAt: z.number() })
+const androidRunDeliverySchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), deviceId: z.string(), deliveredRevision: z.number().int().nonnegative().safe(), occurredAt: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pushInFlight: z.boolean().optional(), retryCount: z.number().int().nonnegative().safe().optional(), nextRetryAt: z.number().int().nonnegative().safe().optional(), permanentFailedRevision: z.number().int().nonnegative().safe().optional(), lastSeenState: z.string().max(32).optional() })
+const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}), liveActivityBindings: z.record(z.string(), liveActivityBindingSchema).default({}), androidFcmDevices: z.record(z.string(), androidFcmDeviceSchema).default({}), androidRunDeliveries: z.record(z.string(), androidRunDeliverySchema).default({}) })
 type SavedDevice = z.infer<typeof savedDeviceSchema>
 type SavedToken = z.infer<typeof tokenSchema>
 export type LiveActivityRecord = z.infer<typeof liveActivityRecordSchema>
 export type LiveActivityPermission = z.infer<typeof liveActivityPermissionSchema>
 export type LiveActivityBinding = z.infer<typeof liveActivityBindingSchema>
+export type AndroidFcmDevice = z.infer<typeof androidFcmDeviceSchema>
+export type AndroidRunDelivery = z.infer<typeof androidRunDeliverySchema>
 
 // Domain-separated HMACs keyed by the presented bearer, NOT its stored digest.
 // The nonce alone cannot recover credentials from a copy of state.json.
@@ -44,6 +49,9 @@ export class Store {
    *  Returns a classified outcome: accepted (advance the delivered revision), unregistered
    *  (revoke this binding), retryable (back off and retry), permanent (stop retrying). */
   private liveActivityPushSender?: (binding: LiveActivityBinding, state: LiveActivityRecord, aps?: Record<string, unknown>) => Promise<ApnsResult> | ApnsResult
+  /** Android FCM Data-only push sender injected by the delivery path; absent when no FCM config
+   *  is wired. Same classified-outcome contract as the APNs sender. */
+  private androidFcmPushSender?: (fcmToken: string, data: Record<string, string>) => Promise<FcmResult> | FcmResult
   readonly legacyUserId: string
   checkUser: (id: string) => void = () => {}
   /** The retry loop is driven by a clock the test can advance; a production clock is Date.now. */
@@ -53,6 +61,11 @@ export class Store {
   private readonly liveActivityEndDelayMs: number
   setLiveActivityPushSender(sender: ((binding: LiveActivityBinding, state: LiveActivityRecord, aps?: Record<string, unknown>) => Promise<ApnsResult> | ApnsResult) | undefined): void {
     this.liveActivityPushSender = sender
+  }
+  /** Bind the Android FCM Data-only push sender. Absent when no FCM credentials are configured;
+   *  the Server still stores state and permissions but the fan-out is a no-op. */
+  setAndroidFcmPushSender(sender: ((fcmToken: string, data: Record<string, string>) => Promise<FcmResult> | FcmResult) | undefined): void {
+    this.androidFcmPushSender = sender
   }
   /** Test-only clock seam for the retry loop; production uses Date.now. */
   setLiveActivityClock(nowMs: () => number): void { this.liveActivityNowMs = nowMs }
@@ -75,7 +88,7 @@ export class Store {
     if (previous) for (const d of Object.values(previous.devices)) if (!Object.hasOwn(previous.users, d.ownerId)) throw new Error('Invalid device owner')
     const salt = previous?.salt ?? secret()
     const verifier = scryptSync(password, salt, 32).toString('hex')
-    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {}, liveActivityPermissions: {}, liveActivityBindings: {} }
+    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {}, liveActivityPermissions: {}, liveActivityBindings: {}, androidFcmDevices: {}, androidRunDeliveries: {} }
     const oldOwner = 'legacy:' + hash(this.state.account)
     if (this.state.account !== account || !equal(this.state.verifier, verifier)) {
       for (const [key, token] of Object.entries(this.state.tokens)) if (this.state.devices[token.deviceId]?.ownerId === oldOwner) delete this.state.tokens[key]
@@ -210,7 +223,28 @@ export class Store {
     this.onInvalidate(deviceId)
     this.save()
   }
-  revoke(id: string): void { this.get(id).revoked = true; this.invalidate(id) }
+  revoke(id: string): void {
+    this.get(id).revoked = true
+    this.invalidate(id)
+    // Unbinding a device must stop it receiving live-activity pushes, not just log it out.
+    // clearLiveActivityForDevice strips the device's (runRef, deviceId) permissions, and the
+    // binding rebuild drops its iOS ActivityKit cards (and, once the androidFcmBindings field
+    // exists, its FCM deliveries). invalidate() already marked the device revoked, so any
+    // late in-flight push for it is discarded by the delivery filter, not just the next report.
+    this.clearLiveActivityForDevice(id)
+    const before = this.state.liveActivityBindings
+    const next: Record<string, LiveActivityBinding> = {}
+    for (const [key, binding] of Object.entries(this.state.liveActivityBindings)) {
+      if (binding.iosDeviceId !== id) next[key] = binding
+    }
+    this.state.liveActivityBindings = next
+    // Android FCM: drop the device's whole-token registration and every pending delivery row for it.
+    delete this.state.androidFcmDevices[id]
+    for (const [key, delivery] of Object.entries(this.state.androidRunDeliveries)) {
+      if (delivery.deviceId === id) delete this.state.androidRunDeliveries[key]
+    }
+    this.save()
+  }
   rename(id: string, name: string): void {
     this.get(id).descriptor.name = name
     this.save()
@@ -239,10 +273,15 @@ export class Store {
     const before = this.state.liveActivity
     this.state.liveActivity = {
       ...before,
-      [parsed.runRef]: { hostDeviceId, revision: parsed.revision, state: parsed.state, occurredAt: parsed.occurredAt },
+      [parsed.runRef]: { hostDeviceId, revision: parsed.revision, state: parsed.state, occurredAt: parsed.occurredAt,
+        ...(parsed.sinceMs === undefined ? {} : { sinceMs: parsed.sinceMs }),
+        ...(parsed.source === undefined ? {} : { source: parsed.source }) },
     }
     try { this.save() } catch (error) { this.state.liveActivity = before; throw error }
     this.deliverLiveActivityUpdate(hostDeviceId, parsed.runRef)
+    // Android FCM fan-out runs in parallel with the iOS delivery. A phone that has both an
+    // ActivityKit card and an FCM registration receives one push on each channel.
+    this.deliverAndroidFcmUpdate(hostDeviceId, parsed.runRef)
     // A terminal report captures the terminal state on every pending binding so the delayed end
     // push (protocol section 4: display the terminal state, then send an `end` from a recoverable
     // deferred task) carries it even if the run is replaced before the end is due.
@@ -498,6 +537,10 @@ export class Store {
       count += this.redeliverPendingLiveActivity(state.hostDeviceId, runRef)
       count += this.deliverPendingLiveActivityEnd(state.hostDeviceId, runRef)
     }
+    // Android FCM shares the same 1s tick as the iOS retry loop: re-drive pending FCM pushes
+    // whose backoff has elapsed and prune stale delivery rows so the data file stays bounded.
+    count += this.tickAndroidFcmDelivery()
+    count += this.pruneStaleAndroidDeliveries()
     return count
   }
   /** Emit the delayed terminal `end` push for a runRef whose display update was accepted and whose
@@ -634,5 +677,211 @@ export class Store {
       delete binding.retryCount
     }
     try { this.save() } catch { /* permanent marker persists; a later tick re-checks it */ }
+  }
+
+  // ─────────────────────────── Android FCM Data-only delivery ───────────────────────────
+  //
+  // Android has one long-lived device token per phone (not a per-card ephemeral token as on iOS),
+  // so the (runRef, deviceId) permission — registered when the Host calls
+  // /api/v1/host/liveActivity/permission — is the whole fan-out authority. When the phone has a
+  // registered fcmToken under that deviceId, each Host report pushes a Data-only message the
+  // FcmPushService.kt renders as the live card.
+  //
+  // The single-transition alert rule is per-device: `lastSeenState` is the state this device last
+  // successfully received (advanced only on acceptance). A new state re-alerts; a higher revision
+  // of the SAME state does not. `running` is a silent content refresh.
+
+  /** Register or update a phone's FCM token and notification prefs. Idempotent per (deviceId,
+   *  fcmToken): a stale registration of the same token on another deviceId is removed so one
+   *  physical phone does not double-push after a token rotation or account switch. */
+  registerAndroidFcmDevice(ownerId: string, deviceId: string, input: unknown): { registered: boolean } {
+    const parsed = z.object({
+      fcmToken: z.string().min(1).max(4096),
+      prefs: z.object({ enabled: z.boolean(), live: z.boolean(), approval: z.boolean(), question: z.boolean(), done: z.boolean(), failed: z.boolean() }).optional(),
+    }).strict().parse(input)
+    const before = this.state.androidFcmDevices
+    for (const [id, device] of Object.entries(this.state.androidFcmDevices)) {
+      if (device.fcmToken === parsed.fcmToken && id !== deviceId) delete this.state.androidFcmDevices[id]
+    }
+    this.state.androidFcmDevices[deviceId] = { ownerId, deviceId, fcmToken: parsed.fcmToken, prefs: parsed.prefs ?? { enabled: true, live: true, approval: true, question: true, done: true, failed: true }, updatedAt: Date.now() }
+    try { this.save() } catch (error) { this.state.androidFcmDevices = before; throw error }
+    return { registered: true }
+  }
+
+  /** Unregister a phone's FCM token (whole device) or a specific (runRef, deviceId) permission.
+   *  If fcmToken is provided, it must match the stored one — a late unregister after a rotation
+   *  must not delete the new token. */
+  unregisterAndroidFcmDevice(deviceId: string, input: unknown): { unregistered: boolean } {
+    const parsed = z.object({
+      fcmToken: z.string().min(1).max(4096).optional(),
+      runRef: z.string().min(1).max(64).optional(),
+    }).strict().parse(input)
+    if (parsed.runRef !== undefined) {
+      const permission = this.state.liveActivityPermissions[parsed.runRef]
+      if (permission !== undefined && permission.devices.includes(deviceId)) {
+        const devices = permission.devices.filter(candidate => candidate !== deviceId)
+        if (devices.length > 0) this.state.liveActivityPermissions[parsed.runRef] = { ...permission, devices }
+        else delete this.state.liveActivityPermissions[parsed.runRef]
+        this.save()
+      }
+      return { unregistered: true }
+    }
+    const device = this.state.androidFcmDevices[deviceId]
+    if (device !== undefined && (parsed.fcmToken === undefined || device.fcmToken === parsed.fcmToken)) {
+      const before = this.state.androidFcmDevices
+      delete this.state.androidFcmDevices[deviceId]
+      try { this.save() } catch (error) { this.state.androidFcmDevices = before; throw error }
+    }
+    return { unregistered: true }
+  }
+
+  /** Build the Data-only FCM payload. The alert flag comes from the pure androidShouldAlert rule:
+   *  1 only on a fresh transition into an alert target the device has not already seen (running is
+   *  a silent content refresh). */
+  private fcmData(runRef: string, hostDeviceId: string, state: LiveActivityRecord, lastSeenState?: string, prefs?: AndroidFcmDevice['prefs']): Record<string, string> {
+    return {
+      v: '1',
+      hostDeviceId,
+      runRef,
+      state: state.state,
+      revision: String(state.revision),
+      occurredAt: String(state.occurredAt),
+      sinceMs: state.sinceMs === undefined ? String(state.occurredAt) : String(state.sinceMs),
+      source: state.source === undefined ? 'dsh' : state.source,
+      expiresAt: String(fcmExpiresAt(state)),
+      alert: androidShouldAlert(state, lastSeenState, prefs) ? '1' : '0',
+    }
+  }
+
+  /** Fan-out the current state of a runRef to every Android FCM device that holds a permission.
+   *  Only devices that have NOT yet delivered the live revision get a push. Each gets its
+   *  pendingRevision set first so a concurrent report cannot double-push. Returns the number of
+   *  pushes queued. */
+  deliverAndroidFcmUpdate(hostDeviceId: string, runRef: string): number {
+    const sender = this.androidFcmPushSender
+    if (sender === undefined) return 0
+    const state = this.state.liveActivity[runRef]
+    if (state === undefined) return 0
+    const permission = this.state.liveActivityPermissions[runRef]
+    if (permission === undefined || permission.hostDeviceId !== hostDeviceId) return 0
+    const toSend: AndroidFcmDevice[] = []
+    for (const deviceId of permission.devices) {
+      const device = this.state.androidFcmDevices[deviceId]
+      if (device === undefined) continue
+      const delivery = this.androidRunDelivery(runRef, deviceId)
+      if (delivery !== undefined && delivery.deliveredRevision >= state.revision) continue
+      if (delivery !== undefined && delivery.pendingRevision === state.revision && delivery.pushInFlight === true) continue
+      if (delivery !== undefined && delivery.permanentFailedRevision === state.revision) continue
+      toSend.push(device)
+    }
+    if (toSend.length === 0) return 0
+    const before = this.state.androidRunDeliveries
+    for (const device of toSend) {
+      const existing = this.androidRunDelivery(runRef, device.deviceId)
+      this.state.androidRunDeliveries[`${runRef}|${device.deviceId}`] = {
+        hostDeviceId,
+        runRef,
+        deviceId: device.deviceId,
+        deliveredRevision: existing?.deliveredRevision ?? 0,
+        occurredAt: state.occurredAt,
+        pendingRevision: state.revision,
+        pushInFlight: true,
+        retryCount: 0,
+        ...(existing?.lastSeenState === undefined ? {} : { lastSeenState: existing.lastSeenState }),
+      }
+    }
+    try { this.save() } catch { this.state.androidRunDeliveries = before; return 0 }
+    for (const device of toSend) {
+      const delivery = this.androidRunDelivery(runRef, device.deviceId)
+      const payload = this.fcmData(runRef, hostDeviceId, state, delivery?.lastSeenState, device.prefs)
+      Promise.resolve(sender(device.fcmToken, payload))
+        .then(result => this.confirmAndroidFcmDelivery(hostDeviceId, runRef, device.deviceId, state, result))
+        .catch(() => this.confirmAndroidFcmDelivery(hostDeviceId, runRef, device.deviceId, state, { outcome: 'retryable' }))
+    }
+    return toSend.length
+  }
+
+  /** Record the FCM delivery outcome. `sent` is the state captured at send time. 200 → advance
+   *  deliveredRevision to the sent revision and record lastSeenState as the sent state.
+   *  UNREGISTERED → remove the dead token. 429/5xx → back off and retry the LIVE revision on the
+   *  next tick (an intermediate revision already superseded is skipped). Permanent 4xx → mark
+   *  permanentFailedRevision, stop auto-resending this revision. */
+  confirmAndroidFcmDelivery(hostDeviceId: string, runRef: string, deviceId: string, sent: LiveActivityRecord, result: FcmResult): void {
+    const delivery = this.androidRunDelivery(runRef, deviceId)
+    if (delivery === undefined) return
+    delivery.pushInFlight = false
+    if (result.outcome === 'accepted') {
+      delete delivery.pendingRevision
+      delete delivery.nextRetryAt
+      delivery.deliveredRevision = sent.revision
+      delivery.lastSeenState = sent.state
+    } else if (result.outcome === 'unregistered') {
+      // The token is dead — remove the device's FCM registration. Its permissions remain so a
+      // re-registration does not require the Host to re-track.
+      delete this.state.androidFcmDevices[deviceId]
+      delete delivery.pendingRevision
+      delivery.permanentFailedRevision = sent.revision
+    } else if (result.outcome === 'retryable') {
+      delivery.nextRetryAt = this.liveActivityNowMs() + this.liveActivityBackoffMs((delivery.retryCount ?? 0) + 1)
+      delivery.retryCount = (delivery.retryCount ?? 0) + 1
+    } else { // permanent
+      delivery.permanentFailedRevision = sent.revision
+      delete delivery.pendingRevision
+      delete delivery.nextRetryAt
+    }
+    try { this.save() } catch { /* permanent marker persists; a later tick re-checks it */ }
+  }
+
+  /** One pass of the Android FCM retry loop: every delivery that has not yet delivered the live
+   *  revision and whose backoff has elapsed gets another push of the LIVE state. A fresh report
+   *  re-delivers a higher revision immediately (deliverAndroidFcmUpdate), so this only re-drives a
+   *  delivery still behind the live revision after a retryable failure. */
+  tickAndroidFcmDelivery(): number {
+    const sender = this.androidFcmPushSender
+    if (sender === undefined) return 0
+    const now = this.liveActivityNowMs()
+    let count = 0
+    for (const delivery of Object.values(this.state.androidRunDeliveries)) {
+      const state = this.state.liveActivity[delivery.runRef]
+      if (state === undefined || state.hostDeviceId !== delivery.hostDeviceId) continue
+      if (delivery.deliveredRevision >= state.revision) continue
+      if (delivery.pushInFlight === true) continue
+      if (delivery.permanentFailedRevision === state.revision) continue
+      if (delivery.nextRetryAt !== undefined && delivery.nextRetryAt > now) continue
+      const device = this.state.androidFcmDevices[delivery.deviceId]
+      if (device === undefined) continue
+      delivery.pushInFlight = true
+      delivery.pendingRevision = state.revision
+      delivery.nextRetryAt = undefined
+      delivery.retryCount = 0
+      const payload = this.fcmData(delivery.runRef, state.hostDeviceId, state, delivery.lastSeenState, device.prefs)
+      void Promise.resolve(sender(device.fcmToken, payload))
+        .then(result => this.confirmAndroidFcmDelivery(state.hostDeviceId, delivery.runRef, delivery.deviceId, state, result))
+        .catch(() => this.confirmAndroidFcmDelivery(state.hostDeviceId, delivery.runRef, delivery.deviceId, state, { outcome: 'retryable' }))
+      count++
+    }
+    if (count > 0) this.save()
+    return count
+  }
+
+  /** Stale delivery cleanup: drop a run's Android delivery rows once the run is terminal and
+   *  delivered and 1h old (the card has ended), or once the run is gone from liveActivity and
+   *  24h old (a crashed run the phone already received the terminal state for). Called from the
+   *  existing 1s tick so the data file does not grow unbounded. */
+  pruneStaleAndroidDeliveries(): number {
+    const now = this.liveActivityNowMs()
+    let removed = 0
+    for (const [key, delivery] of Object.entries(this.state.androidRunDeliveries)) {
+      const state = this.state.liveActivity[delivery.runRef]
+      if (state === undefined && now - delivery.occurredAt > 86_400_000) { delete this.state.androidRunDeliveries[key]; removed++ }
+      if (state !== undefined && TERMINAL_STATES.has(state.state) && delivery.deliveredRevision >= state.revision && now - state.occurredAt > 3_600_000) { delete this.state.androidRunDeliveries[key]; removed++ }
+    }
+    if (removed > 0) this.save()
+    return removed
+  }
+
+  /** The Android run-delivery record for (runRef, deviceId), or undefined. */
+  private androidRunDelivery(runRef: string, deviceId: string): AndroidRunDelivery | undefined {
+    return this.state.androidRunDeliveries[`${runRef}|${deviceId}`]
   }
 }

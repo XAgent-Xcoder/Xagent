@@ -73,3 +73,31 @@ describe('live activity state report (protocol section 3.2)', () => {
     expect((await api('/host/liveActivity/state', undefined, report(runRef, 1, 'running'))).status).toBe(401)
   })
 })
+
+describe('live activity unbind cascade (P1 privilege residue)', () => {
+  it('device unbind clears the device permissions and iOS bindings, not other devices', async () => {
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const phoneA = await device(accountToken, 'client')
+    const phoneB = await device(accountToken, 'client')
+    const runRef = randomUUID()
+    expect((await api('/host/liveActivity/state', host.accessToken, report(runRef, 1, 'running'))).data).toEqual({ stored: true })
+    expect((await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: phoneA.deviceId })).data).toEqual({ granted: true })
+    expect((await api('/host/liveActivity/permission', host.accessToken, { runRef, deviceId: phoneB.deviceId })).data).toEqual({ granted: true })
+    expect((await api('/ios/liveActivity/register', phoneA.accessToken, { runRef, iosDeviceId: phoneA.deviceId, activityId: 'a', pushToken: 'token-a', environment: 'production' })).data).toEqual({ bound: true })
+    expect((await api('/ios/liveActivity/register', phoneB.accessToken, { runRef, iosDeviceId: phoneB.deviceId, activityId: 'b', pushToken: 'token-b', environment: 'production' })).data).toEqual({ bound: true })
+    // Both phones hold a permission and a binding before the unbind.
+    expect(app.store.hostForPermission(runRef, phoneA.deviceId)).toBe(host.deviceId)
+    expect(app.store.liveActivityBindingsFor(host.deviceId, runRef)).toHaveLength(2)
+    // Unbind phone A.
+    expect((await api('/devices/self', phoneA.accessToken, undefined, 'DELETE')).data).toEqual({ status: 'revoked' })
+    // phone A's permission and binding are gone...
+    expect(app.store.hostForPermission(runRef, phoneA.deviceId)).toBeUndefined()
+    const bindings = app.store.liveActivityBindingsFor(host.deviceId, runRef)
+    expect(bindings).toHaveLength(1)
+    expect(bindings.every(b => b.iosDeviceId !== phoneA.deviceId)).toBe(true)
+    // ...and phone B's permission and binding are untouched — the cascade is selective.
+    expect(app.store.hostForPermission(runRef, phoneB.deviceId)).toBe(host.deviceId)
+    expect(bindings[0]!.iosDeviceId).toBe(phoneB.deviceId)
+  })
+})

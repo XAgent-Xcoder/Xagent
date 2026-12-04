@@ -44,6 +44,20 @@ const apns = apnsRequired && (apnsEnvironment === 'development' || apnsEnvironme
   ...(process.env.DSH_APNS_HOST === undefined ? {} : { host: process.env.DSH_APNS_HOST }),
   ...(process.env.DSH_APNS_REJECT_UNAUTHORIZED === undefined ? {} : { rejectUnauthorized: process.env.DSH_APNS_REJECT_UNAUTHORIZED === 'false' }),
 } : undefined
+
+// Android FCM Data-only delivery is opt-in. All three required fields must be present or no
+// sender is wired (the Server still stores state, permissions and FCM device tokens, and fans
+// out nothing). The private key is the Service Account PKCS#8 PEM; it never reaches a log.
+// A custom tokenUrl / endpointOrigin supports a test deployment without real Google credentials.
+const fcmRequired = Boolean(process.env.DSH_FCM_PROJECT_ID && process.env.DSH_FCM_CLIENT_EMAIL && process.env.DSH_FCM_PRIVATE_KEY)
+const fcm = fcmRequired ? {
+  projectId: process.env.DSH_FCM_PROJECT_ID!,
+  clientEmail: process.env.DSH_FCM_CLIENT_EMAIL!,
+  privateKeyPem: process.env.DSH_FCM_PRIVATE_KEY!,
+  ...(process.env.DSH_FCM_TOKEN_URL === undefined ? {} : { tokenUrl: process.env.DSH_FCM_TOKEN_URL }),
+  ...(process.env.DSH_FCM_ENDPOINT_ORIGIN === undefined ? {} : { endpointOrigin: process.env.DSH_FCM_ENDPOINT_ORIGIN }),
+  ...(process.env.DSH_FCM_REQUEST_TIMEOUT_MS === undefined ? {} : { requestTimeoutMs: Number(process.env.DSH_FCM_REQUEST_TIMEOUT_MS) }),
+} : undefined
 const app = createRemoteServer({
   authMode,
   deviceLoginRedirectUris: (process.env.DSH_DEVICE_LOGIN_REDIRECT_URIS ?? '').split(',').map(value => value.trim()).filter(Boolean),
@@ -64,6 +78,7 @@ const app = createRemoteServer({
   logLevel,
   ice: parseIceConfig(process.env),
   ...(apns === undefined ? {} : { liveActivityApns: apns }),
+  ...(fcm === undefined ? {} : { liveActivityFcm: fcm }),
 })
 app.server.listen(port, process.env.DSH_SERVER_HOST ?? '127.0.0.1', () => console.info(`Remote Server listening on port ${port}`))
 app.server.on('error', () => { console.error('Remote Server could not listen. Check address and port.'); process.exitCode = 1; app.gateway.close() })
