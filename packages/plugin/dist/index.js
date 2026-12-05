@@ -106135,7 +106135,7 @@ import { spawn as spawn5 } from "node:child_process";
 import { Buffer as Buffer2 } from "node:buffer";
 
 // packages/plugin/src/version.ts
-var PLUGIN_VERSION = "0.7.1-xagent.3";
+var PLUGIN_VERSION = "0.7.1-xagent.4";
 
 // packages/plugin/src/acp/adapters/cursor-process.ts
 var ACP_REQUEST_TIMEOUT_MS = 6e4;
@@ -142045,7 +142045,13 @@ var HarnessRemoteBridge = class {
    * unchanged: the canonical target must stay inside the canonical root.
    */
   async verifyWorkspacePathContainment(root2, path, endpoint) {
-    const candidate = isAbsolute13(path) ? resolve10(path) : resolve10(root2, path);
+    let candidate = isAbsolute13(path) ? resolve10(path) : resolve10(root2, path);
+    if (isAbsolute13(path)) {
+      try {
+        candidate = await realpath7(candidate);
+      } catch {
+      }
+    }
     if (process.platform === "win32") {
       const rootDrive = parse6(root2).root.toLowerCase();
       const candDrive = parse6(candidate).root.toLowerCase();
