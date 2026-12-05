@@ -913,7 +913,13 @@ export class HarnessRemoteBridge {
     path: string,
     endpoint: string,
   ): Promise<string> {
-    const candidate = isAbsolute(path) ? resolve(path) : resolve(root, path)
+    let candidate = isAbsolute(path) ? resolve(path) : resolve(root, path)
+    if (isAbsolute(path)) {
+      // The canonical root (realpath'd) can differ lexically from a raw absolute
+      // request: on macOS /var resolves to /private/var, so an in-root file passed
+      // through the uncanonical link would compare outside the root and be denied.
+      try { candidate = await realpath(candidate) } catch { /* the fs guards below reject a missing target */ }
+    }
     if (process.platform === 'win32') {
       const rootDrive = parse(root).root.toLowerCase()
       const candDrive = parse(candidate).root.toLowerCase()
