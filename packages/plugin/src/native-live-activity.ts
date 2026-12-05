@@ -296,6 +296,12 @@ export class NativeLiveActivityTracker {
           }
         }
       }
+    } catch (error) {
+      // When the session stops or is removed, stopFollow() aborts this follow. The gateway
+      // stream-race then rejects with gateway/cancelled, and the caller uses `void pumpFollow(...)`,
+      // so without a catch that rejection is unhandled and crashes the whole Host process.
+      // Swallow abort-induced cancels; log anything else for visibility.
+      if (!signal.aborted) console.error('[xagent] pumpFollow', error)
     } finally {
       this.captures.delete(sessionId)
     }
