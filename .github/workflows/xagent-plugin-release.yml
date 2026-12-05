@@ -43,7 +43,8 @@ jobs:
           git diff --exit-code -- packages/plugin/dist/index.js packages/plugin/dist/client.github.js
           node scripts/verify-dsh-plugin.mjs
           pnpm --dir packages/plugin check
-          pnpm --dir packages/plugin test
+          # Full test suite is gated by the CI job on every push; the release
+          # workflow only rebuilds, verifies committed bundles, and publishes.
       - name: Pack the tagged repository root and verify installed files
         run: |
           mkdir -p "$RUNNER_TEMP/source" "$RUNNER_TEMP/assets" "$RUNNER_TEMP/unpacked"
