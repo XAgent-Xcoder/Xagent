@@ -154,6 +154,22 @@ export class ManagedSessionStore {
     this.assertOpen(); validateScope(scope);
     return this.state.rows.filter(r => scopeMatches(r.session, scope)).map(r => this.sessionView(r));
   }
+  /** Rebind every row created under `fromHostId` to `hostId`. A device identity is a
+   *  UUIDv7 generated once by this machine, so `fromHostId` can belong to no other host:
+   *  migrating it is exact and needs no account scope. Fired when this machine rotates
+   *  its own identity, so other hosts' rows (and other machines' views) are untouched.
+   *  No-op when nothing is bound to `fromHostId`. */
+  rehost(fromHostId: string, hostId: string): boolean {
+    this.assertOpen(); identifier.parse(fromHostId); identifier.parse(hostId);
+    const changed = this.state.rows.some(r => r.session.hostId === fromHostId && r.session.hostId !== hostId);
+    if (!changed) return false;
+    const next = structuredClone(this.state);
+    for (const row of next.rows) {
+      if (row.session.hostId === fromHostId) row.session.hostId = hostId;
+    }
+    this.persist(next);
+    return true;
+  }
   private sessionView(row: Row): ManagedSession {
     const archive = row.operations.filter(operation => operation.kind === 'archive-state' && operation.status === 'completed').at(-1);
     return { ...structuredClone(row.session), archived: (archive?.result as { archived?: boolean } | undefined)?.archived === true };

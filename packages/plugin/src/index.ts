@@ -274,6 +274,7 @@ async function activate(
     return peer?.dispose?.()
   }, 'xcodex-remote fallback owner peer')
   let managedBackend: ManagedAgentBackend | undefined
+  let managedStore: ManagedSessionStore | undefined
   let removeManagedGateway: (() => void) | undefined
   // Native DSH Live Activity collector. Independent of the phone's session/follow connection:
   // it watches the global $events stream to learn which native sessions are running, then drives
@@ -290,6 +291,7 @@ async function activate(
     nativeLiveTracker.start()
     const scopeKey = createHash('sha256').update(`${config.serverUrl ?? 'local'}:${entryId}`).digest('hex').slice(0, 24)
     const store = ManagedSessionStore.open(join(`${defaultIdentityDirectory}-agent-sessions`, scopeKey))
+    managedStore = store
     const workspaceSnapshot = async (signal?: AbortSignal) => {
       // Harness 0.2.2 exposes the directory through its snapshot stream, not workspace/list.
       const lifetime = new AbortController()
@@ -490,6 +492,10 @@ async function activate(
     const value = typeof peer === 'object' && peer !== null && !Array.isArray(peer) ? (peer as Record<string, unknown>).peerDeviceId : undefined
     return typeof value === 'string' && value !== '' ? value : undefined
   })
+  // When this machine rotates its own device identity (logout, reinstall, DEVICE_REVOKED
+  // re-login), earlier managed sessions must not be orphaned under the old deviceId: rebind
+  // them at the exact rotation moment, where both UUIDv7 identities are known.
+  if (runtime !== undefined) runtime.onIdentityRotation = (previousDeviceId, nextDeviceId) => { managedStore?.rehost(previousDeviceId, nextDeviceId) }
   if (initialStorageError !== undefined) {
     controlRuntime?.setStartupFailure(initialStorageError, { storageAvailable: false })
   }

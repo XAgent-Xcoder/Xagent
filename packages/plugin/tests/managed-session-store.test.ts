@@ -122,3 +122,34 @@ describe('managed session durability and isolation', () => {
   }, 10000);
 
 });
+
+describe('rehost rebinds sessions from a rotated device identity', () => {
+  it('moves sessions from the old hostId to the new hostId without touching other hosts', () => {
+    const { dir, store } = open();
+    const rotatedScope = { ownerId: 'account-a', hostId: 'host-b', workspaceId: 'workspace-a' };
+    const oldA = store.createSession(scope, { ...input, operationId: 'create-old' });
+    const otherHost = { ownerId: 'account-a', hostId: 'host-c', workspaceId: 'workspace-a' };
+    store.createSession(otherHost, { ...input, operationId: 'create-other-host' });
+    expect(store.listSessions(rotatedScope)).toEqual([]);
+    expect(store.rehost('host-a', 'host-b')).toBe(true);
+    expect(store.listSessions(rotatedScope).map(s => s.id)).toEqual([oldA.id]);
+    expect(store.getSession(rotatedScope, oldA.id).hostId).toBe('host-b');
+    // A different host must not be rebound: its session stays on its own host.
+    expect(store.listSessions(otherHost)).toHaveLength(1);
+  });
+  it('is a no-op when nothing is bound to the source host', () => {
+    const { store } = open();
+    store.createSession(scope, input);
+    expect(store.rehost('host-c', 'host-b')).toBe(false);
+    expect(store.listSessions(scope)).toHaveLength(1);
+  });
+  it('survives a store restart', () => {
+    const { dir, store } = open();
+    const session = store.createSession(scope, { ...input, operationId: 'create-old' });
+    store.close();
+    const recovered = open(dir).store;
+    expect(recovered.listSessions({ ...scope, hostId: 'host-b' })).toEqual([]);
+    expect(recovered.rehost('host-a', 'host-b')).toBe(true);
+    expect(recovered.getSession({ ...scope, hostId: 'host-b' }, session.id).hostId).toBe('host-b');
+  });
+});

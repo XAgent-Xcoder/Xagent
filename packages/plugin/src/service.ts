@@ -362,6 +362,30 @@ export class HostPluginRuntime {
       ...(this.harnessVersion === undefined ? {} : { harnessVersion: this.harnessVersion }),
     }, async result => { await this.serverApi!.adoptPairing(result); if (!this.closed) this.serverConnection?.reconnect() }, fetch, this.config.httpServerAllowlist)
   }
+  /** Runs when this machine rotates its own device identity (old → new UUIDv7), so the
+   *  caller can rebind anything namespaced by deviceId (e.g. managed sessions). */
+  onIdentityRotation?: (previousDeviceId: string, nextDeviceId: string) => void
+  /** Rotate the Host identity after a rejected or explicit logout: stop the outgoing
+   *  connection, revoke the outgoing device on the Server (best effort, so the same
+   *  machine does not accumulate ghost host entries across reinstall/rotation), then
+   *  generate the new identity and rewire pairing. The revoke keeps working when the
+   *  Server is unreachable — it just leaves the ghost for a future clean rotation. */
+  private async rotateHostIdentity(): Promise<HostIdentity> {
+    const previousDeviceId = this.identity?.deviceId
+    await this.serverConnection?.stop()
+    await this.pairing?.discard()
+    this.pairing = undefined
+    try { await this.serverApi?.revokeCurrentDevice() } catch { /* revoke is best effort */ }
+    const identity = await this.identities.reset(this.config.deviceName)
+    this.identity = identity
+    this.serverApi!.bindIdentity(identity)
+    this.serverConnection = this.createServerConnection(identity)
+    this.initializePairing()
+    if (previousDeviceId !== undefined && previousDeviceId !== identity.deviceId) {
+      try { this.onIdentityRotation?.(previousDeviceId, identity.deviceId) } catch { /* best-effort rebind */ }
+    }
+    return identity
+  }
 
   async pairingControl(action: 'start' | 'status' | 'confirm' | 'cancel', input: { sessionId?: string; verificationCode?: string }): Promise<HostPairingView | undefined> {
     if (this.pairing === undefined || this.closed) throw new ServerApiError('SERVER_NOT_CONFIGURED', 'Configure and save the Server URL before pairing.', false)
@@ -410,13 +434,7 @@ export class HostPluginRuntime {
     } catch (error) {
       if (error instanceof ServerApiError && error.code === 'DEVICE_REVOKED') {
         await this.serverApi.cancelBrowserLogin()
-        await this.serverConnection?.stop()
-        await this.pairing?.discard()
-        this.pairing = undefined
-        this.identity = await this.identities.reset(this.config.deviceName)
-        this.serverApi.bindIdentity(this.identity)
-        this.serverConnection = this.createServerConnection(this.identity)
-        this.initializePairing()
+        await this.rotateHostIdentity()
       }
       throw error
     }
@@ -441,14 +459,7 @@ export class HostPluginRuntime {
       throw new ServerApiError('SERVER_NOT_CONFIGURED', 'Remote Host Server is unavailable.', false)
     }
     const result = await this.serverApi.pollOAuthQrLogin(this.currentIdentity(), qrId, async () => {
-      await this.serverConnection?.stop()
-      await this.pairing?.discard()
-      this.pairing = undefined
-      this.identity = await this.identities.reset(this.config.deviceName)
-      this.serverApi!.bindIdentity(this.identity)
-      this.serverConnection = this.createServerConnection(this.identity)
-      this.initializePairing()
-      return this.identity
+      return await this.rotateHostIdentity()
     })
     if (result.status === 'complete') {
       this.serverConnection?.reconnect()
@@ -484,14 +495,8 @@ export class HostPluginRuntime {
       result = await this.serverApi.authorizeOwnedRole(this.currentIdentity(), accessToken, account)
     } catch (error) {
       if (!(error instanceof ServerApiError) || error.code !== 'DEVICE_REVOKED') throw error
-      await this.serverConnection?.stop()
-      await this.pairing?.discard()
-      this.pairing = undefined
-      this.identity = await this.identities.reset(this.config.deviceName)
-      this.serverApi.bindIdentity(this.identity)
-      this.serverConnection = this.createServerConnection(this.identity)
-      this.initializePairing()
-      result = await this.serverApi.authorizeOwnedRole(this.identity, accessToken, account)
+      const rotated = await this.rotateHostIdentity()
+      result = await this.serverApi.authorizeOwnedRole(rotated, accessToken, account)
       this.logger.info('Rotated revoked Host identity before owned-device authorization')
     }
     this.serverConnection?.resume()
@@ -504,15 +509,8 @@ export class HostPluginRuntime {
       throw new ServerApiError('SERVER_NOT_CONFIGURED', 'Configure serverUrl before signing in.', false)
     }
     const result = await this.serverApi.authorizeWithAccount(this.currentIdentity(), email, password, async () => {
-      await this.serverConnection?.stop()
-      await this.pairing?.discard()
-      this.pairing = undefined
-      this.identity = await this.identities.reset(this.config.deviceName)
-      this.serverApi!.bindIdentity(this.identity)
-      this.serverConnection = this.createServerConnection(this.identity)
-      this.initializePairing()
       this.logger.info('Rotated revoked Host identity before account authorization')
-      return this.identity
+      return await this.rotateHostIdentity()
     })
     this.serverConnection?.resume()
     this.logger.info('Host account authorized')
