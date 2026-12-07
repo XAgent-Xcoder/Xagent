@@ -315,9 +315,14 @@ export class ManagedAgentBackend {
       this.liveRecompute(session)
     } else if (event.type === 'tool') {
       this.flushStream(session, true)
-      if (event.status === 'running') this.append(session, 'tool/call', { turn, step: this.steps.get(session.id) ?? 1, callId: event.itemId, name: event.name, arguments: JSON.stringify(event.data) })
+      // The native DSH chat view renders tool calls/results from a `view` field
+      // (card + title + rawInput). CodeX supplies it; managed sessions used to
+      // omit it, which degraded their tools to plain text and lost the DSH look.
+      if (event.status === 'running') this.append(session, 'tool/call', { turn, step: this.steps.get(session.id) ?? 1, callId: event.itemId, name: event.name, arguments: JSON.stringify(event.data),
+        view: { for: 'call', view: { card: 'generic', title: event.name, kind: 'other', rawInput: event.data } } })
       else this.append(session, 'tool/result', { turn, step: this.steps.get(session.id) ?? 1, message: { id: `${event.itemId}:result`, role: 'user',
-        content: [{ type: 'tool-result', toolCallId: event.itemId, content: [{ type: 'text', text: JSON.stringify(event.data) }] }], source: { kind: 'tool', callId: event.itemId } } })
+        content: [{ type: 'tool-result', toolCallId: event.itemId, content: [{ type: 'text', text: JSON.stringify(event.data) }] }], source: { kind: 'tool', callId: event.itemId } },
+        view: { for: 'result', view: { card: 'generic', content: [{ type: 'text', text: JSON.stringify(event.data) }] } } })
     } else if (event.type === 'approval') {
       const eventId = `managed-agent:${session.id}:${event.requestId}`
       this.approvals.set(eventId, { session, requestId: event.requestId, choices: event.choices, title: event.title, data: event.data })

@@ -105171,13 +105171,25 @@ var ManagedAgentBackend = class {
       this.liveRecompute(session3);
     } else if (event.type === "tool") {
       this.flushStream(session3, true);
-      if (event.status === "running") this.append(session3, "tool/call", { turn, step: this.steps.get(session3.id) ?? 1, callId: event.itemId, name: event.name, arguments: JSON.stringify(event.data) });
-      else this.append(session3, "tool/result", { turn, step: this.steps.get(session3.id) ?? 1, message: {
-        id: `${event.itemId}:result`,
-        role: "user",
-        content: [{ type: "tool-result", toolCallId: event.itemId, content: [{ type: "text", text: JSON.stringify(event.data) }] }],
-        source: { kind: "tool", callId: event.itemId }
-      } });
+      if (event.status === "running") this.append(session3, "tool/call", {
+        turn,
+        step: this.steps.get(session3.id) ?? 1,
+        callId: event.itemId,
+        name: event.name,
+        arguments: JSON.stringify(event.data),
+        view: { for: "call", view: { card: "generic", title: event.name, kind: "other", rawInput: event.data } }
+      });
+      else this.append(session3, "tool/result", {
+        turn,
+        step: this.steps.get(session3.id) ?? 1,
+        message: {
+          id: `${event.itemId}:result`,
+          role: "user",
+          content: [{ type: "tool-result", toolCallId: event.itemId, content: [{ type: "text", text: JSON.stringify(event.data) }] }],
+          source: { kind: "tool", callId: event.itemId }
+        },
+        view: { for: "result", view: { card: "generic", content: [{ type: "text", text: JSON.stringify(event.data) }] } }
+      });
     } else if (event.type === "approval") {
       const eventId = `managed-agent:${session3.id}:${event.requestId}`;
       this.approvals.set(eventId, { session: session3, requestId: event.requestId, choices: event.choices, title: event.title, data: event.data });
@@ -106153,7 +106165,7 @@ import { spawn as spawn5 } from "node:child_process";
 import { Buffer as Buffer2 } from "node:buffer";
 
 // packages/plugin/src/version.ts
-var PLUGIN_VERSION = "0.7.1-xagent.7";
+var PLUGIN_VERSION = "0.7.1-xagent.8";
 
 // packages/plugin/src/acp/adapters/cursor-process.ts
 var ACP_REQUEST_TIMEOUT_MS = 6e4;
