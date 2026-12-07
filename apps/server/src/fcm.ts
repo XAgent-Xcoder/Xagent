@@ -69,7 +69,8 @@ function base64url(input: Buffer | string): string {
 }
 
 /** Build the RS256 Google Service Account JWT. The header carries alg/typ; the payload carries
- *  iss (clientEmail), aud (tokenUrl), iat, exp. The signature is PKCS#1 v1.5 RSA / SHA-256. */
+ *  iss (clientEmail), aud (tokenUrl), iat, exp and scope (without it Google answers 400
+ *  invalid_scope). The signature is PKCS#1 v1.5 RSA / SHA-256. */
 export function fcmToken(config: FcmConfig, nowSeconds = Math.floor(Date.now() / 1000)): string {
   const tokenUrl = config.tokenUrl ?? DEFAULT_TOKEN_URL
   const header = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
@@ -78,6 +79,7 @@ export function fcmToken(config: FcmConfig, nowSeconds = Math.floor(Date.now() /
     aud: tokenUrl,
     iat: nowSeconds,
     exp: nowSeconds + 3600,
+    scope: 'https://www.googleapis.com/auth/firebase.messaging',
   }))
   const signature = base64url(createSign('RSA-SHA256').update(`${header}.${payload}`).sign(config.privateKeyPem))
   return `${header}.${payload}.${signature}`
