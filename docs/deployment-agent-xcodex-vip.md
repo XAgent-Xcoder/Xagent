@@ -1,6 +1,43 @@
 # agent.xcodex.vip 自部署记录
 
-## 2026-11-13：xcodex Remote 品牌统一（当前线上）
+## 2026-12-07：FCM 服务账号 JWT 补 scope（当前线上）
+
+- 当前构建 `fcm-scope-20261207-5db920c`，来源为仓库提交 `5db920c`（`main`，署名 ljx149）。前一版 `apns-alert-20261207-6f6b587` 保留为回滚目标。
+- 上线内容：`fcmToken()` 签发的 Google 服务账号 JWT 补上 `scope: https://www.googleapis.com/auth/firebase.messaging`，此前 Google 令牌交换返回 `400 invalid_scope`。仅替换 `apps/server` 的 dist（与前一版相差 `fcm.js` 及其类型和映射文件），依赖与网页产物不变。
+- 验证：按 `scripts/check-with-budget.py` 串行完成 Server check、test（12 文件 / 157 tests，含新增 `fcm-token.test.ts`）与 build。切换前用线上真实配置做令牌交换预检，新代码返回 HTTP 200 并取得访问令牌（只记录状态码与有效期）；隔离端口 33059 上新代码读取生产状态副本正常。
+- 切换：仅备份状态文件，原子切换 `current` 并重启 `ds-harness-remote-server.service`，启动到就绪约 0.82 秒。41 条设备记录、5 个用户、67 条凭证、既有 liveActivity 记录与 1 条 iPhone 推送地址登记完整保留。
+- 环境文件：本次未读取改写、未备份用于恢复，切换前后 SHA-256 一致；运行中的进程已加载 3 个 `DSH_FCM_*` 变量。**该文件在 2026-12-07 16:31 新增了 FCM 配置，早于该时间的 `final.env` 备份都不含这 3 个变量，任何回滚都不得用旧备份覆盖环境文件。**
+- 回滚只需把 `current` 指回前一版并重启，不恢复状态和环境文件。
+- 边界：只验证到令牌交换成功，真实 Android 设备的推送送达未验证；线上 `androidFcmDevices` 当前为空，需 Android 客户端登记推送地址后才会发送。
+- 留档 `/root/xagent-deploy-fcm-scope-20261207/`（0700）：`final-state.json`（0600）、检查日志、`preflight-fcm.mjs`、`stage-test.sh`、`cutover.sh`。
+
+## 2026-12-07：iOS APNs 横幅通知通道
+
+- 当前构建 `apns-alert-20261207-6f6b587`，来源为仓库提交 `6f6b587`（`main`，署名 ljx149）；`SOURCE_COMMIT` 记录完整 SHA。前一版 `fcm-brand-20261204-ea49856` 保留为回滚目标。
+- 上线内容：Server 新增 iOS 设备推送地址登记接口 `POST /api/v1/ios/apns/register` / `unregister`（仅 client 角色），以及按任务状态向 Host 所属账号的全部 iPhone 发送 APNs 横幅通知的逻辑（同状态不重复提醒，支持重试退避与失效令牌清理）。Host 插件与 iOS 客户端改动不在本服务范围。
+- 依赖清单与 lockfile 相对上一版无变化，协议包无变化；`node_modules` 沿用上一版，仅替换 `apps/server` 的 dist，网页产物与上一版逐字节相同。
+- 验证：按 `scripts/check-with-budget.py` 串行完成 Server check、test（11 文件 / 155 tests，提交前运行）与 build。隔离端口 33059 上新代码读取生产状态副本正常（41 条设备记录、5 个用户、67 条凭证及既有 liveActivity 记录完整），旧代码可在含 `iosApnsDevices` / `iosApnsRuns` 的状态上启动。
+- 切换：第一次切换因校验条件过严（要求登录凭证逐字节不变）触发自动回滚，回滚后线上恢复正常；查明是重启后在线客户端重新登录所致，修正校验条件后第二次切换成功。备份状态与环境文件后原子切换 `current`，仅重启 `ds-harness-remote-server.service`，启动到就绪约 0.84 秒；41 条设备记录、5 个用户及其账号归属、凭证、salt/verifier 完整保留。
+- 公网 `/healthz`、`/`、`/app/login`、`/app/remote` 返回 200，匿名访问 iOS 登记接口返回 401；本次启动日志无 APNs 配置告警。未修改或重载共享 Nginx、DNS、证书及 systemd 定义，入口配置文件 SHA-256 切换前后一致。
+- 环境：本服务已配置 `DSH_APNS_*`（Team ID / Key ID / Bundle ID / 环境 / 私钥），当前为开发环境（对应 Xcode 直接安装的包）；TestFlight / App Store 包需改为 production。凭据内容不记录。
+- 边界：iOS 客户端的推送地址上报已在 iOS 工程源码中实现（原生层申请系统推送地址、Dart 登记到 `/api/v1/ios/apns/register`），但尚未在 Mac 上编译和安装，线上 `iosApnsDevices` 仍为空，真实横幅送达未验证；灵动岛 / Live Activity 更新链路本次未改动，仍待排查。
+- 留档 `/root/xagent-deploy-apns-alert-20261207/`（0700）：`final-state.json`、`final.env`（0600）、检查日志、`stage-test.sh`、`cutover.sh`。回滚时先保留当前状态，再切换回前一版发布链接；旧版本启动后会丢弃 `iosApnsDevices` / `iosApnsRuns`，客户端重新登记即可恢复。
+
+## 2026-12-04：Android FCM 通道 + Xagent 品牌
+
+- 当前构建 `fcm-brand-20261204-ea49856`，来源为仓库提交 `ea49856`（`main`，与 `origin/main` 一致）；`SOURCE_COMMIT` 记录完整 SHA。前一版 `ios-live-activity-2-20261130-0c8e3b5` 保留为回滚目标。
+- 上线内容：Server 新增 Android FCM 独立推送通道与设备解绑级联清理、`liveActivityStateReport` 协议扩展，以及 Web 品牌重命名为 Xagent（`--xa-*` 主题令牌）。Host 插件改动不在本服务范围，由用户各自升级插件。
+- 依赖清单与 lockfile 相对上一版无变化；`node_modules` 沿用上一版，仅替换 `@dsh-remote/protocol` 的 dist。
+- 验证：按 `scripts/check-with-budget.py` 串行完成 protocol build、Server check、test（10 文件 / 140 tests）与 build。隔离端口 33059 上新代码读取生产状态副本正常，旧代码读取含 `androidFcmDevices` / `androidRunDeliveries` 的新格式状态可启动（回滚安全，但旧代码回写时会丢弃这两个字段）。
+- 切换：备份状态与环境文件后原子切换 `current`，仅重启 `ds-harness-remote-server.service`，启动到就绪约 1.56 秒。23 条设备记录、5 个用户映射、101 条凭证、salt/verifier 与既有 liveActivity 记录完整保留，状态仍为 v2。
+- 公网 `/healthz`、`/`、`/app/login`、`/app/remote` 与新 JS 资源返回 200，页面标题为 Xagent；匿名访问设备列表与 FCM 注册接口均返回 401。切换后观察 30 秒健康检查持续 200，原 2 条 3005 连接已重连，重启后无错误日志。
+- 未修改或重载共享 Nginx、DNS、证书及 systemd 定义；入口配置文件 SHA-256 在本次切换前后一致。该文件当前值已不同于 2026-11-13 记录的 `c261ccbf…`，说明其间被其他操作修改过，本次未调查其原因。
+- **FCM 与 APNs 均未配置凭据**：环境文件中没有 `DSH_FCM_*` / `DSH_APNS_*`，推送功能当前不生效（Server 只存储登记，不发送）。启用需补充 `DSH_FCM_PROJECT_ID`、`DSH_FCM_CLIENT_EMAIL`、`DSH_FCM_PRIVATE_KEY` 后重启本服务。
+- 留档 `/root/xagent-deploy-fcm-brand-20261204/`（0700）：`final-state.json`、`final.env`（0600）、检查日志、`stage-test.sh`、`cutover.sh`。回滚时先保留当前状态，再恢复配套旧发布链接与环境；敏感文件不得提交。本次未运行 33 目标站点监测，也未验证真实账号登录、手机推送或 Host 插件。
+
+未记录的中间发布：2026-11-30 当天 `/opt/ds-harness-remote-server/releases/` 下另有 `auth-error-classify-20261130-bdf487d0db5b`、`identity-me-retryable-20261130-8a832d662577`、`identity-without-me-20261130-52a406217ce5`、`me-removed-20261130-5bf3fca` 与 `ios-live-activity-2-20261130-0c8e3b5` 五个版本，对应身份与登录修复及 iOS Live Activity 二期，留档位于 `/root/xagent-deploy-ios-live-activity-2-20261130/`；本文未逐一补记其验证过程。
+
+## 2026-11-13：xcodex Remote 品牌统一
 
 - 当前构建 `xcodex-brand-20261113-c84a5b59fb6f`，源码快照 SHA-256 `5ad3a5ba3384358c3c16ab34649a07fa7a799a0ce16d1c217d38cee794d6bba8`；仍为未提交工作区构建。
 - 旧 AgentPort A 标识替代鲸鱼；首页/登录/设备页/页脚及标题统一 xcodex Remote，配色参考官网深灰/浅蓝并适配浅色主题。实际插件安装包名不变。见 branding-xcodex.md。
