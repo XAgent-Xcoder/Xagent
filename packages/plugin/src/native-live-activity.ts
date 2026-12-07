@@ -58,6 +58,10 @@ export class NativeLiveActivityTracker {
   private rawGateway: LocalTypertGateway | undefined
   private reporter: ((report: LiveActivityStateReport) => void) | undefined
   private started = false
+  /** True once the startup session/list discovery has run (or failed). Discovery is a single
+   *  one-shot at tracker start; $events has no baseline, so pre-existing sessions must be
+   *  enumerated from the local gateway to fill knownNative. */
+  private discovered = false
 
   constructor(options: { reporter?: (report: LiveActivityStateReport) => void } = {}) {
     this.reporter = options.reporter
@@ -84,6 +88,7 @@ export class NativeLiveActivityTracker {
     this.followControllers.clear()
     this.captures.clear()
     this.knownNative.clear()
+    this.discovered = false
   }
 
   /** A session is "native DSH and known" when the global stream has announced it without a
@@ -186,9 +191,42 @@ export class NativeLiveActivityTracker {
     this.captures.delete(sessionId)
   }
 
+  /** A root native DSH session: no parent, not a subagent origin, and no managed projection.
+   *  Shared by the $events `added` handler and the startup session/list discovery so both use
+   *  the same native-root rule. Managed sessions merged into session/list carry a
+   *  projections.values.managedAgent identity and must be excluded. */
+  private static isNativeRoot(summary: Row | undefined): summary is Row & { sessionId: string } {
+    if (summary === undefined) return false
+    if (str(summary.sessionId) === undefined) return false
+    if (summary.parentSessionId !== undefined) return false
+    if (summary.origin === 'subagent') return false
+    if (summary.managedAgent !== undefined) return false
+    return row(row(summary.projections)?.values)?.managedAgent === undefined
+  }
+
   private async pumpGlobal(signal: AbortSignal): Promise<void> {
     if (this.rawGateway === undefined) return
     try {
+      // The official $events stream sends no baseline: pre-existing sessions never announce
+      // themselves, so knownNative stays empty and status(true) is dropped for them. Enumerate
+      // the local session catalog once before consuming events.
+      if (!this.discovered) {
+        this.discovered = true
+        try {
+          const result = await this.rawGateway.dispatch('session/list', { args: { _request: {} } }, signal)
+          const envelope = result.ok ? row(result.value) : undefined
+          const items = envelope !== undefined && Array.isArray(envelope.items) ? envelope.items : undefined
+          if (items !== undefined) {
+            for (const item of items) {
+              const summary = row(item)
+              if (!NativeLiveActivityTracker.isNativeRoot(summary)) continue
+              if (signal.aborted) break
+              this.knownNative.add(summary.sessionId)
+              if (summary.running === true) this.startFollow(summary.sessionId, signal)
+            }
+          }
+        } catch { /* discovery is best-effort; live added events still populate knownNative */ }
+      }
       const stream = await this.rawGateway.open('$events', { args: {} }, signal)
       for await (const frame of stream) {
         if (signal.aborted) break
@@ -198,11 +236,9 @@ export class NativeLiveActivityTracker {
         const args = Array.isArray(item.args) ? item.args : []
         if (event === 'api-session/added') {
           const summary = row(args[0])
-          const sessionId = str(summary?.sessionId)
-          // A summary with a managedAgent field is a managed session, not a native DSH one.
-          if (sessionId !== undefined && summary?.managedAgent === undefined) {
-            this.knownNative.add(sessionId)
-            if (summary?.running === true) this.startFollow(sessionId, signal)
+          if (NativeLiveActivityTracker.isNativeRoot(summary)) {
+            this.knownNative.add(summary.sessionId)
+            if (summary.running === true) this.startFollow(summary.sessionId, signal)
           }
         }
         if (event === 'api-session/removed') {
@@ -240,6 +276,18 @@ export class NativeLiveActivityTracker {
       for await (const frame of stream) {
         if (signal.aborted) break
         const item = row(frame)
+        // The follow stream's first frame is a snapshot whose records may already contain the
+        // in-progress turn's turn/start. Replaying it recovers that turn; previously-completed
+        // turns in the snapshot resolve to no capture, so no stale notification is re-sent.
+        if (item?.type === 'snapshot') {
+          const restored = this.replaySnapshot(Array.isArray(item.records) ? item.records : [])
+          if (restored !== undefined) {
+            capture = restored
+            this.captures.set(sessionId, capture)
+            this.report(capture)
+          }
+          continue
+        }
         if (item?.type !== 'event') continue
         const event = row(item.event)
         if (event === undefined) continue
@@ -305,5 +353,50 @@ export class NativeLiveActivityTracker {
     } finally {
       this.captures.delete(sessionId)
     }
+  }
+
+  /** Replay the snapshot records a session/follow first frame carries, reconstructing the turn
+   *  that is still in progress when the snapshot was cut. Walks records in order applying the
+   *  same turn/start, turn/end, approval and question rules as the live loop, but accumulates
+   *  into a scratch capture instead of touching this.captures or reporting. Returns the
+   *  reconstructed capture only when the final turn is still open; a snapshot whose turns have
+   *  all ended yields undefined, so a previously-completed turn is never re-notified. */
+  private replaySnapshot(records: readonly unknown[]): Capture | undefined {
+    let working: Capture | undefined
+    for (const frame of records) {
+      const item = row(frame)
+      if (item?.type !== 'event') continue
+      const event = row(item.event)
+      if (event === undefined) continue
+      const eventType = str(event.type)
+      const data = row(event.data) ?? {}
+      if (eventType === 'turn/start') {
+        working = { runRef: randomUUID(), sinceMs: Date.now(), revision: 1, state: 'running', occurredAt: Date.now(), approvals: new Set(), questions: new Set() }
+      } else if (eventType === 'turn/end') {
+        working = undefined
+      } else if (working === undefined) {
+        continue
+      } else {
+        const approvalId = str(data.id)
+        if (eventType === 'approval/asked' && approvalId !== undefined) working.approvals.add(approvalId)
+        else if (eventType === 'approval/decided' && approvalId !== undefined) working.approvals.delete(approvalId)
+        else if (eventType === 'tool/call') {
+          const toolName = str(data.name) ?? str(data.toolName)
+          if (toolName === 'ask_user_question') {
+            const callId = str(row(row(data.message)?.source)?.callId) ?? str(data.callId) ?? str(data.id)
+            if (callId !== undefined) working.questions.add(callId)
+          }
+        } else if (eventType === 'tool/result') {
+          const callId = str(row(row(data.message)?.source)?.callId) ?? str(data.callId) ?? str(data.id)
+          if (callId !== undefined) working.questions.delete(callId)
+        }
+      }
+      if (working !== undefined) {
+        const state: LiveActivityState = working.approvals.size > 0 ? 'waiting_approval'
+          : working.questions.size > 0 ? 'waiting_input' : 'running'
+        if (state !== working.state) { working.state = state; working.revision += 1 }
+      }
+    }
+    return working
   }
 }

@@ -8,6 +8,11 @@ import type { LocalTypertGateway } from '../src/typert-gateway-contract.js'
 function fakeGateway() {
   const globalQueue = new AsyncValueQueueLike()
   const followQueues = new Map<string, AsyncValueQueueLike>()
+  let sessionListItems: unknown[] = []
+  const dispatch = vi.fn(async (method: string, _payload: unknown, _signal: AbortSignal) => {
+    if (method === 'session/list') return { ok: true, value: { items: sessionListItems } }
+    throw new Error(`unexpected dispatch ${method}`)
+  })
   const open = vi.fn(async (endpoint: string, payload: unknown, _signal: AbortSignal) => {
     if (endpoint === '$events') return globalQueue
     if (endpoint === 'session/follow') {
@@ -21,7 +26,7 @@ function fakeGateway() {
   })
   const gateway: LocalTypertGateway = {
     invoke: vi.fn(),
-    dispatch: open as any,
+    dispatch: dispatch as any,
     open,
     failure: error => ({ code: 'internal', message: String(error), details: {} }),
     supportsCarrier: true,
@@ -32,7 +37,8 @@ function fakeGateway() {
     pushGlobal('api-session/added', [{ sessionId, running }])
     if (!running) pushGlobal('api-session/status', [sessionId, false])
   }
-  return { gateway, pushGlobal, pushFollow, announceNativeSession, followQueues }
+  const setSessionList = (items: unknown[]) => { sessionListItems = items }
+  return { gateway, pushGlobal, pushFollow, announceNativeSession, setSessionList, followQueues }
 }
 
 function ev(type: string, data: Record<string, unknown>) {
@@ -65,10 +71,11 @@ class AsyncValueQueueLike implements AsyncIterable<unknown> {
 /** Let the tracker's pump loops process any queued frames. */
 const settle = () => new Promise(resolve => setTimeout(resolve, 5))
 
-function fixture() {
+function fixture(sessionList: unknown[] = []) {
   const reports: Array<{ runRef: string; revision: number; state: string; occurredAt: number; sinceMs?: number; source?: string }> = []
   const tracker = new NativeLiveActivityTracker({ reporter: report => reports.push(report as any) })
   const gw = fakeGateway()
+  gw.setSessionList(sessionList)
   tracker.setRawGateway(gw.gateway)
   tracker.start()
   return { tracker, gw, reports, settle }
@@ -196,5 +203,83 @@ describe('native DSH Live Activity tracker', () => {
     expect(snapshot.runRef).toBe(runRef)
     expect(snapshot.state).toBe('running')
     expect(snapshot.source).toBe('dsh')
+  })
+
+  it('discovers a pre-existing running native session from the startup session/list', async () => {
+    // The tracker opens $events after the discovery; a session that started before the Host
+    // came up never announces itself on the global stream. The session/list call is the
+    // only source that can put it in knownNative.
+    const f = fixture([{ sessionId: 'native-existing', running: true }])
+    await f.settle()
+    // The tracker opened a follow for the session and read its snapshot first frame.
+    expect(f.gw.followQueues.has('native-existing')).toBe(true)
+    // The snapshot carries a turn that started before the subscription — the replay must
+    // recover it as running, revision 1.
+    f.gw.pushFollow('native-existing', { type: 'snapshot', cursor: 'c-1', hasMore: false, records: [ev('turn/start', {})] })
+    await f.settle()
+    expect(f.reports).toHaveLength(1)
+    expect(f.reports[0]!.state).toBe('running')
+    expect(f.reports[0]!.revision).toBe(1)
+    expect(f.reports[0]!.source).toBe('dsh')
+  })
+
+  it('replays the snapshot to recover an in-progress turn that is already blocked on a question', async () => {
+    const f = fixture([{ sessionId: 'native-blocked', running: true }])
+    await f.settle()
+    // The snapshot records a turn that started and is waiting on ask_user_question.
+    f.gw.pushFollow('native-blocked', {
+      type: 'snapshot', cursor: 'c-2', hasMore: false,
+      records: [ev('turn/start', {}), ev('tool/call', { name: 'ask_user_question', callId: 'q-existing' })],
+    })
+    await f.settle()
+    expect(f.reports).toHaveLength(1)
+    expect(f.reports[0]!.state).toBe('waiting_input')
+    expect(f.reports[0]!.revision).toBe(2)
+    const runRef = f.reports[0]!.runRef
+    // A subsequent live question answer continues on the same runRef with the correct revision.
+    f.gw.pushFollow('native-blocked', ev('tool/result', { callId: 'q-existing' }))
+    await f.settle()
+    expect(f.reports.at(-1)?.state).toBe('running')
+    expect(f.reports.at(-1)?.runRef).toBe(runRef)
+    expect(f.reports.at(-1)?.revision).toBe(3)
+  })
+
+  it('does not re-report a previously completed turn that appears in the snapshot', async () => {
+    const f = fixture([{ sessionId: 'native-done', running: true }])
+    await f.settle()
+    // The snapshot records a turn that has already ended — no live capture should exist.
+    f.gw.pushFollow('native-done', {
+      type: 'snapshot', cursor: 'c-3', hasMore: false,
+      records: [ev('turn/start', {}), ev('turn/end', { reason: { kind: 'completed' } })],
+    })
+    await f.settle()
+    expect(f.reports).toHaveLength(0)
+    // track() must fail with TURN_NOT_ACTIVE for the session that has no active turn.
+    await expect(f.tracker.track('native-done', 'android-1', undefined, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'TURN_NOT_ACTIVE' })
+  })
+
+  it('excludes managed and subagent sessions from the startup session/list discovery', async () => {
+    const items = [
+      { sessionId: 'native-root', running: true },
+      { sessionId: 'managed-cc', running: true, managedAgent: 'claude' },
+      { sessionId: 'subagent-child', running: true, parentSessionId: 'native-root', origin: 'subagent' },
+      { sessionId: 'managed-proj', running: true, projections: { values: { managedAgent: 'codex' } } },
+    ]
+    const f = fixture(items)
+    await f.settle()
+    // Only the native-root session opens a follow; the other three are known-native-false.
+    expect(f.gw.followQueues.has('native-root')).toBe(true)
+    expect(f.gw.followQueues.has('managed-cc')).toBe(false)
+    expect(f.gw.followQueues.has('subagent-child')).toBe(false)
+    expect(f.gw.followQueues.has('managed-proj')).toBe(false)
+    // track() on a managed id must fail (the discovery never added it to knownNative).
+    await expect(f.tracker.track('managed-cc', 'android-1', undefined, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'TURN_NOT_ACTIVE' })
+    // The snapshot for the native root session still recovers the turn.
+    f.gw.pushFollow('native-root', { type: 'snapshot', cursor: 'c-4', hasMore: false, records: [ev('turn/start', {})] })
+    await f.settle()
+    expect(f.reports).toHaveLength(1)
+    expect(f.reports[0]!.state).toBe('running')
   })
 })
