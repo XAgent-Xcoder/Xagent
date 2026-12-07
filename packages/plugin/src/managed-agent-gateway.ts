@@ -120,8 +120,9 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
     if (managedAgentOwnsRequest(backend, endpoint, payload)) return true
     const request = requestOf(payload)
     const id = request.sessionId ?? row(request.address)?.sessionId ?? row(request.address)?.id
-    if (isLiveOwner(peer) && typeof id === 'string' && (endpoint.startsWith('session/') || endpoint.startsWith('workspace/'))) {
-      await backend.catalog(ownerSignal(signal, peer))
+    if (typeof id === 'string' && (endpoint.startsWith('session/') || endpoint.startsWith('workspace/'))
+      && (peer === undefined || isLiveOwner(peer))) {
+      await backend.catalog(isLiveOwner(peer) ? ownerSignal(signal, peer) : signal)
       return managedAgentOwnsRequest(backend, endpoint, payload)
     }
     return false
