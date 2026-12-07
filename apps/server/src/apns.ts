@@ -189,13 +189,17 @@ export async function postApnsPush(
   })
 }
 
+/** The APNs authority for the configured environment; a custom `host` (e.g. a local simulated APNs
+ *  with a port) is used verbatim for testing. */
+function apnsHost(config: ApnsConfig): string {
+  return config.host ?? (config.environment === 'development' ? 'api.sandbox.push.apple.com' : 'api.push.apple.com')
+}
+
 /** Create the APNs sender. The caller passes the `aps` for this push (a display `update`, or the
  *  delayed terminal `end` the scheduler emits after a terminal display is accepted); the default is
- *  the dispatcher in `liveActivityAps`. A transport error is a retryable failure. The authority
- *  defaults to the Apple endpoint for the configured environment; a custom `host` (e.g. a local
- *  simulated APNs with a port) is used verbatim for testing. */
+ *  the dispatcher in `liveActivityAps`. A transport error is a retryable failure. */
 export function createApnsSender(config: ApnsConfig, connect: typeof connectHttp2 = connectHttp2): ApnsSender {
-  const host = config.host ?? (config.environment === 'development' ? 'api.sandbox.push.apple.com' : 'api.push.apple.com')
+  const host = apnsHost(config)
   return async (binding, state, aps = liveActivityAps(state)) => {
     const body = JSON.stringify({ aps })
     const headers = {
@@ -207,6 +211,59 @@ export function createApnsSender(config: ApnsConfig, connect: typeof connectHttp
     }
     let outcome: { status: number; body: string }
     try { outcome = await postApnsPush(host, binding.pushToken, headers, body, connect, config.rejectUnauthorized ?? true, config.requestTimeoutMs ?? APNS_REQUEST_TIMEOUT_MS) }
+    catch (error) {
+      return { outcome: 'retryable', reason: error instanceof Error ? error.message : 'transport-error' }
+    }
+    return classifyApnsResponse(outcome.status, outcome.body)
+  }
+}
+
+/** A visible alert (banner, lock-screen notification). It targets the App's own APNs device token,
+ * not an ActivityKit token, so the system shows it while the App is suspended or force-quit. */
+export interface ApnsAlert {
+  title: string
+  body: string
+  /** Routing keys for the App, sent as top-level custom keys of the payload. */
+  data?: Record<string, string>
+}
+export type ApnsAlertSender = (deviceToken: string, alert: ApnsAlert) => Promise<ApnsResult>
+
+/** How long APNs keeps an alert for a phone that is offline. */
+export const APNS_ALERT_TTL_SECONDS = 3600
+
+const ALERT_TEXT: Record<string, string> = {
+  waiting_approval: '任务等待你的确认',
+  waiting_input: '任务需要你回答一个问题',
+  done: '任务已完成',
+  failed: '任务失败',
+}
+
+export function apnsAlertFor(runRef: string, state: LiveActivityRecord): ApnsAlert {
+  return {
+    title: 'Xagent',
+    body: ALERT_TEXT[state.state] ?? `任务状态：${state.state}`,
+    data: { hostDeviceId: state.hostDeviceId, runRef, state: state.state, revision: String(state.revision), source: state.source ?? 'dsh' },
+  }
+}
+
+export function alertAps(alert: ApnsAlert): Record<string, unknown> {
+  return { aps: { alert: { title: alert.title, body: alert.body }, sound: 'default' }, ...(alert.data ?? {}) }
+}
+
+/** Create the alert sender. Same credentials and response classification as the Live Activity
+ *  sender; the push type and topic differ (an alert's topic is the bare bundle id). */
+export function createApnsAlertSender(config: ApnsConfig, connect: typeof connectHttp2 = connectHttp2, nowSeconds: () => number = () => Math.floor(Date.now() / 1000)): ApnsAlertSender {
+  const host = apnsHost(config)
+  return async (deviceToken, alert) => {
+    const headers = {
+      authorization: `bearer ${apnsToken(config)}`,
+      'apns-push-type': 'alert',
+      'apns-topic': config.bundleId,
+      'apns-expiration': String(nowSeconds() + APNS_ALERT_TTL_SECONDS),
+      'apns-priority': '10',
+    }
+    let outcome: { status: number; body: string }
+    try { outcome = await postApnsPush(host, deviceToken, headers, JSON.stringify(alertAps(alert)), connect, config.rejectUnauthorized ?? true, config.requestTimeoutMs ?? APNS_REQUEST_TIMEOUT_MS) }
     catch (error) {
       return { outcome: 'retryable', reason: error instanceof Error ? error.message : 'transport-error' }
     }

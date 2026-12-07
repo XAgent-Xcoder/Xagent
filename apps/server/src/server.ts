@@ -7,7 +7,7 @@ import { isIP } from 'node:net'
 import { z } from 'zod'
 import { deviceRegistrationRequestSchema, deviceRefreshRequestSchema, liveActivityStateReportSchema, parseWireJson } from '@dsh-remote/protocol'
 import { ApiError, Store, equal, hash, secret } from './store.js'
-import { createApnsSender, type ApnsConfig } from './apns.js'
+import { createApnsAlertSender, createApnsSender, type ApnsConfig } from './apns.js'
 import { createFcmSender, FcmTokenCache } from './fcm.js'
 import { IdentitySessions, XcodexProvider, type IdentityProvider } from './xcodex-auth.js'
 import { DeviceLogins, ExchangeValidationError } from './device-login.js'
@@ -229,6 +229,8 @@ export function createRemoteServer(config: Config) {
       ...(config.liveActivityApns.host === undefined ? {} : { host: config.liveActivityApns.host }),
     }
     store.setLiveActivityPushSender(createApnsSender(apns))
+    // The same credentials send visible alerts to the App's device tokens.
+    store.setIosApnsAlertSender(createApnsAlertSender(apns))
   }
   // FCM Data-only delivery is opt-in. Without a configured sender the Server still stores the
   // device tokens and permissions but fans out nothing.
@@ -557,6 +559,20 @@ export function createRemoteServer(config: Config) {
       if (android.descriptor.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
       const data = await body(req)
       const { unregistered } = store.unregisterAndroidFcmDevice(android.descriptor.deviceId, data)
+      json(res, 200, { unregistered }); return
+    }
+    if (method === 'POST' && path === '/api/v1/ios/apns/register') {
+      const ios = await deviceAuth(req)
+      if (ios.descriptor.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const data = await body(req)
+      const { registered } = store.registerIosApnsDevice(ios.ownerId, ios.descriptor.deviceId, data)
+      json(res, 200, { registered }); return
+    }
+    if (method === 'POST' && path === '/api/v1/ios/apns/unregister') {
+      const ios = await deviceAuth(req)
+      if (ios.descriptor.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const data = await body(req)
+      const { unregistered } = store.unregisterIosApnsDevice(ios.descriptor.deviceId, data)
       json(res, 200, { unregistered }); return
     }
     throw new ApiError('METHOD_NOT_FOUND', 404)

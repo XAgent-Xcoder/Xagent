@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from
 import { copyFileSync, constants, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { accountDeviceDescriptorSchema, liveActivityStateReportSchema, liveActivityStateSchema, type AccountDeviceDescriptor } from '@dsh-remote/protocol'
-import { liveActivityAps, liveActivityEndAps, TERMINAL_STATES, type ApnsResult } from './apns.js'
+import { liveActivityAps, liveActivityEndAps, apnsAlertFor, TERMINAL_STATES, type ApnsAlert, type ApnsResult } from './apns.js'
 import { androidShouldAlert, fcmExpiresAt, type FcmResult } from './fcm.js'
 import { z } from 'zod'
 
@@ -23,7 +23,9 @@ const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z
 const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex']), grant: z.string().optional() })
 const androidFcmDeviceSchema = z.object({ ownerId: z.string(), deviceId: z.string(), fcmToken: z.string(), prefs: z.object({ enabled: z.boolean(), live: z.boolean(), approval: z.boolean(), question: z.boolean(), done: z.boolean(), failed: z.boolean() }).default({ enabled: true, live: true, approval: true, question: true, done: true, failed: true }), updatedAt: z.number() })
 const androidRunDeliverySchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), deviceId: z.string(), deliveredRevision: z.number().int().nonnegative().safe(), occurredAt: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pushInFlight: z.boolean().optional(), retryCount: z.number().int().nonnegative().safe().optional(), nextRetryAt: z.number().int().nonnegative().safe().optional(), permanentFailedRevision: z.number().int().nonnegative().safe().optional(), lastSeenState: z.string().max(32).optional() })
-const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}), liveActivityBindings: z.record(z.string(), liveActivityBindingSchema).default({}), androidFcmDevices: z.record(z.string(), androidFcmDeviceSchema).default({}), androidRunDeliveries: z.record(z.string(), androidRunDeliverySchema).default({}) })
+const iosApnsDeviceSchema = z.object({ ownerId: z.string(), deviceId: z.string(), apnsToken: z.string().min(1).max(4096), environment: z.string().min(1).max(64), prefs: z.object({ enabled: z.boolean(), live: z.boolean(), approval: z.boolean(), question: z.boolean(), done: z.boolean(), failed: z.boolean() }).default({ enabled: true, live: true, approval: true, question: true, done: true, failed: true }), updatedAt: z.number() })
+const iosApnsRunSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), deviceId: z.string(), occurredAt: z.number().int().nonnegative().safe(), lastSeenState: z.string().max(32).optional(), failedState: z.string().max(32).optional(), pushInFlight: z.boolean().optional(), retryCount: z.number().int().nonnegative().safe().optional(), nextRetryAt: z.number().int().nonnegative().safe().optional() })
+const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}), liveActivityBindings: z.record(z.string(), liveActivityBindingSchema).default({}), androidFcmDevices: z.record(z.string(), androidFcmDeviceSchema).default({}), androidRunDeliveries: z.record(z.string(), androidRunDeliverySchema).default({}), iosApnsDevices: z.record(z.string(), iosApnsDeviceSchema).default({}), iosApnsRuns: z.record(z.string(), iosApnsRunSchema).default({}) })
 type SavedDevice = z.infer<typeof savedDeviceSchema>
 type SavedToken = z.infer<typeof tokenSchema>
 export type LiveActivityRecord = z.infer<typeof liveActivityRecordSchema>
@@ -31,6 +33,8 @@ export type LiveActivityPermission = z.infer<typeof liveActivityPermissionSchema
 export type LiveActivityBinding = z.infer<typeof liveActivityBindingSchema>
 export type AndroidFcmDevice = z.infer<typeof androidFcmDeviceSchema>
 export type AndroidRunDelivery = z.infer<typeof androidRunDeliverySchema>
+export type IosApnsDevice = z.infer<typeof iosApnsDeviceSchema>
+export type IosApnsRun = z.infer<typeof iosApnsRunSchema>
 
 // Domain-separated HMACs keyed by the presented bearer, NOT its stored digest.
 // The nonce alone cannot recover credentials from a copy of state.json.
@@ -52,6 +56,8 @@ export class Store {
   /** Android FCM Data-only push sender injected by the delivery path; absent when no FCM config
    *  is wired. Same classified-outcome contract as the APNs sender. */
   private androidFcmPushSender?: (fcmToken: string, data: Record<string, string>) => Promise<FcmResult> | FcmResult
+  /** iOS alert push sender (the App's device-token channel); absent when no APNs config is wired. */
+  private iosApnsAlertSender?: (deviceToken: string, alert: ApnsAlert) => Promise<ApnsResult> | ApnsResult
   readonly legacyUserId: string
   checkUser: (id: string) => void = () => {}
   /** The retry loop is driven by a clock the test can advance; a production clock is Date.now. */
@@ -66,6 +72,11 @@ export class Store {
    *  the Server still stores state and permissions but the fan-out is a no-op. */
   setAndroidFcmPushSender(sender: ((fcmToken: string, data: Record<string, string>) => Promise<FcmResult> | FcmResult) | undefined): void {
     this.androidFcmPushSender = sender
+  }
+  /** Bind the iOS alert push sender. Absent when no APNs credentials are configured; the Server
+   *  still stores device tokens but the fan-out is a no-op. */
+  setIosApnsAlertSender(sender: ((deviceToken: string, alert: ApnsAlert) => Promise<ApnsResult> | ApnsResult) | undefined): void {
+    this.iosApnsAlertSender = sender
   }
   /** Test-only clock seam for the retry loop; production uses Date.now. */
   setLiveActivityClock(nowMs: () => number): void { this.liveActivityNowMs = nowMs }
@@ -88,7 +99,7 @@ export class Store {
     if (previous) for (const d of Object.values(previous.devices)) if (!Object.hasOwn(previous.users, d.ownerId)) throw new Error('Invalid device owner')
     const salt = previous?.salt ?? secret()
     const verifier = scryptSync(password, salt, 32).toString('hex')
-    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {}, liveActivityPermissions: {}, liveActivityBindings: {}, androidFcmDevices: {}, androidRunDeliveries: {} }
+    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {}, liveActivityPermissions: {}, liveActivityBindings: {}, androidFcmDevices: {}, androidRunDeliveries: {}, iosApnsDevices: {}, iosApnsRuns: {} }
     const oldOwner = 'legacy:' + hash(this.state.account)
     if (this.state.account !== account || !equal(this.state.verifier, verifier)) {
       for (const [key, token] of Object.entries(this.state.tokens)) if (this.state.devices[token.deviceId]?.ownerId === oldOwner) delete this.state.tokens[key]
@@ -243,6 +254,10 @@ export class Store {
     for (const [key, delivery] of Object.entries(this.state.androidRunDeliveries)) {
       if (delivery.deviceId === id) delete this.state.androidRunDeliveries[key]
     }
+    delete this.state.iosApnsDevices[id]
+    for (const [key, run] of Object.entries(this.state.iosApnsRuns)) {
+      if (run.deviceId === id) delete this.state.iosApnsRuns[key]
+    }
     this.save()
   }
   rename(id: string, name: string): void {
@@ -282,6 +297,9 @@ export class Store {
     // Android FCM fan-out runs in parallel with the iOS delivery. A phone that has both an
     // ActivityKit card and an FCM registration receives one push on each channel.
     this.deliverAndroidFcmUpdate(hostDeviceId, parsed.runRef)
+    // iOS alerts go to every iPhone of the Host's account, independent of any Live Activity
+    // subscription: a banner must reach a phone that never opened (or already left) this run.
+    this.deliverIosApnsAlert(parsed.runRef)
     // A terminal report captures the terminal state on every pending binding so the delayed end
     // push (protocol section 4: display the terminal state, then send an `end` from a recoverable
     // deferred task) carries it even if the run is replaced before the end is due.
@@ -541,6 +559,8 @@ export class Store {
     // whose backoff has elapsed and prune stale delivery rows so the data file stays bounded.
     count += this.tickAndroidFcmDelivery()
     count += this.pruneStaleAndroidDeliveries()
+    count += this.tickIosApnsAlerts()
+    count += this.pruneStaleIosApnsRuns()
     return count
   }
   /** Emit the delayed terminal `end` push for a runRef whose display update was accepted and whose
@@ -875,6 +895,143 @@ export class Store {
       const state = this.state.liveActivity[delivery.runRef]
       if (state === undefined && now - delivery.occurredAt > 86_400_000) { delete this.state.androidRunDeliveries[key]; removed++ }
       if (state !== undefined && TERMINAL_STATES.has(state.state) && delivery.deliveredRevision >= state.revision && now - state.occurredAt > 3_600_000) { delete this.state.androidRunDeliveries[key]; removed++ }
+    }
+    if (removed > 0) this.save()
+    return removed
+  }
+
+  /** Register or update an iPhone's APNs device token (the alert channel). Same idempotence as
+   *  the Android registration: a stale registration of the same token on another deviceId is
+   *  removed so one physical phone is not alerted twice after a token rotation or account switch. */
+  registerIosApnsDevice(ownerId: string, deviceId: string, input: unknown): { registered: boolean } {
+    const parsed = z.object({
+      apnsToken: z.string().min(1).max(4096),
+      environment: z.string().min(1).max(64),
+      prefs: z.object({ enabled: z.boolean(), live: z.boolean(), approval: z.boolean(), question: z.boolean(), done: z.boolean(), failed: z.boolean() }).optional(),
+    }).strict().parse(input)
+    const before = this.state.iosApnsDevices
+    for (const [id, device] of Object.entries(this.state.iosApnsDevices)) {
+      if (device.apnsToken === parsed.apnsToken && id !== deviceId) delete this.state.iosApnsDevices[id]
+    }
+    this.state.iosApnsDevices[deviceId] = { ownerId, deviceId, apnsToken: parsed.apnsToken, environment: parsed.environment, prefs: parsed.prefs ?? { enabled: true, live: true, approval: true, question: true, done: true, failed: true }, updatedAt: Date.now() }
+    try { this.save() } catch (error) { this.state.iosApnsDevices = before; throw error }
+    return { registered: true }
+  }
+
+  /** Unregister an iPhone's device token (logout). If apnsToken is provided it must match the
+   *  stored one, so a late unregister after a rotation cannot delete the new token. */
+  unregisterIosApnsDevice(deviceId: string, input: unknown): { unregistered: boolean } {
+    const parsed = z.object({ apnsToken: z.string().min(1).max(4096).optional() }).strict().parse(input)
+    const device = this.state.iosApnsDevices[deviceId]
+    if (device !== undefined && (parsed.apnsToken === undefined || device.apnsToken === parsed.apnsToken)) {
+      const before = this.state.iosApnsDevices
+      delete this.state.iosApnsDevices[deviceId]
+      try { this.save() } catch (error) { this.state.iosApnsDevices = before; throw error }
+    }
+    return { unregistered: true }
+  }
+
+  /** Alert every iPhone of the run's Host account on a fresh entry into an alert state. The rule
+   *  is the Android single-transition rule: a device is told about every state (so re-entering a
+   *  state after a different one alerts again), alerted only on entering an alert target. Returns
+   *  the number of pushes queued. */
+  deliverIosApnsAlert(runRef: string): number {
+    const state = this.state.liveActivity[runRef]
+    if (state === undefined) return 0
+    const ownerId = this.state.devices[state.hostDeviceId]?.ownerId
+    if (ownerId === undefined) return 0
+    const sender = this.iosApnsAlertSender
+    const toSend: IosApnsDevice[] = []
+    let changed = false
+    for (const device of Object.values(this.state.iosApnsDevices)) {
+      if (device.ownerId !== ownerId) continue
+      const key = `${runRef}|${device.deviceId}`
+      const run = this.state.iosApnsRuns[key]
+      if (run !== undefined && (run.pushInFlight === true || run.failedState === state.state)) continue
+      if (sender === undefined || !androidShouldAlert(state, run?.lastSeenState, device.prefs)) {
+        // Silent refresh: remember the state so a later re-entry into an alert state alerts.
+        if (run !== undefined && run.lastSeenState !== state.state) {
+          run.lastSeenState = state.state
+          delete run.nextRetryAt
+          delete run.retryCount
+          changed = true
+        }
+        continue
+      }
+      toSend.push(device)
+    }
+    if (toSend.length === 0) {
+      if (changed) this.save()
+      return 0
+    }
+    const before = this.state.iosApnsRuns
+    for (const device of toSend) {
+      const existing = this.state.iosApnsRuns[`${runRef}|${device.deviceId}`]
+      this.state.iosApnsRuns[`${runRef}|${device.deviceId}`] = { hostDeviceId: state.hostDeviceId, runRef, deviceId: device.deviceId, occurredAt: state.occurredAt, pushInFlight: true, ...(existing?.lastSeenState === undefined ? {} : { lastSeenState: existing.lastSeenState }) }
+    }
+    try { this.save() } catch { this.state.iosApnsRuns = before; return 0 }
+    const alert = apnsAlertFor(runRef, state)
+    for (const device of toSend) {
+      void Promise.resolve(sender!(device.apnsToken, alert))
+        .then(result => this.confirmIosApnsAlert(runRef, device.deviceId, state, result))
+        .catch(() => this.confirmIosApnsAlert(runRef, device.deviceId, state, { outcome: 'retryable' }))
+    }
+    return toSend.length
+  }
+
+  /** Record an alert's outcome. accepted → the device has seen this state. unregistered → the
+   *  token is dead; drop the registration and the run row. retryable → back off and re-evaluate
+   *  the LIVE state on the next due tick. permanent → never retry this state for this device. */
+  private confirmIosApnsAlert(runRef: string, deviceId: string, sent: LiveActivityRecord, result: ApnsResult): void {
+    const key = `${runRef}|${deviceId}`
+    const run = this.state.iosApnsRuns[key]
+    if (run === undefined) return
+    run.pushInFlight = false
+    if (this.state.iosApnsDevices[deviceId] === undefined) { delete this.state.iosApnsRuns[key]; this.save(); return }
+    if (result.outcome === 'accepted') {
+      run.lastSeenState = sent.state
+      delete run.nextRetryAt
+      delete run.retryCount
+    } else if (result.outcome === 'unregistered') {
+      delete this.state.iosApnsDevices[deviceId]
+      delete this.state.iosApnsRuns[key]
+    } else if (result.outcome === 'retryable') {
+      run.retryCount = (run.retryCount ?? 0) + 1
+      run.nextRetryAt = this.liveActivityNowMs() + this.liveActivityBackoffMs(run.retryCount)
+    } else {
+      run.failedState = sent.state
+      delete run.nextRetryAt
+      delete run.retryCount
+    }
+    this.save()
+  }
+
+  /** One pass of the iOS alert retry loop: every run row whose backoff has elapsed is re-driven
+   *  against the live state (a superseded state is skipped, a still-current one is re-sent). */
+  tickIosApnsAlerts(): number {
+    let count = 0
+    const now = this.liveActivityNowMs()
+    for (const run of Object.values(this.state.iosApnsRuns)) {
+      if (run.pushInFlight === true || run.nextRetryAt === undefined || run.nextRetryAt > now) continue
+      if (this.state.liveActivity[run.runRef] === undefined) {
+        delete run.nextRetryAt
+        delete run.retryCount
+        continue
+      }
+      count += this.deliverIosApnsAlert(run.runRef)
+    }
+    return count
+  }
+
+  /** Stale cleanup, same windows as the Android rows: drop a run row once the run is gone and a
+   *  day old, or once the run is terminal, fully delivered and an hour old. */
+  pruneStaleIosApnsRuns(): number {
+    let removed = 0
+    const now = this.liveActivityNowMs()
+    for (const [key, run] of Object.entries(this.state.iosApnsRuns)) {
+      const state = this.state.liveActivity[run.runRef]
+      if (state === undefined && now - run.occurredAt > 86_400_000) { delete this.state.iosApnsRuns[key]; removed++ }
+      else if (state !== undefined && TERMINAL_STATES.has(state.state) && run.pushInFlight !== true && run.nextRetryAt === undefined && now - state.occurredAt > 3_600_000) { delete this.state.iosApnsRuns[key]; removed++ }
     }
     if (removed > 0) this.save()
     return removed
