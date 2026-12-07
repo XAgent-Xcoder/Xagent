@@ -16,12 +16,12 @@ Agents run on the computer using its local configuration. Mobile access requires
 
 ## Installation
 
-Current test version: `0.7.1-xagent.8`. The package is currently named `xagent` and has not been published to npm.
+Current test version: `0.7.1-xagent.9`. The package is currently named `xagent` and has not been published to npm.
 
 Download the versioned `.tgz` package and install it through DSH plugin management, or run:
 
 ```sh
-dsh plugin --profile desktop add -w /path/to/xagent-0.7.1-xagent.8.tgz
+dsh plugin --profile desktop add -w /path/to/xagent-0.7.1-xagent.9.tgz
 ```
 
 For a Web profile, replace `desktop` with `web`. Restart DSH after installation.

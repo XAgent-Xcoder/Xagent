@@ -5,7 +5,7 @@
 安装下载的插件包：
 
 ```sh
-dsh plugin --profile web add -w /path/to/xagent-0.7.1-xagent.8.tgz
+dsh plugin --profile web add -w /path/to/xagent-0.7.1-xagent.9.tgz
 ```
 
 打开插件设置，选择「使用 Xcodex 账号登录」，填写邮箱、密码，或使用 Google 登录。Google 会打开系统浏览器，完成后自动授权本机。手机使用同一账号即可发现上线的电脑。
