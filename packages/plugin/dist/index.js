@@ -128066,6 +128066,7 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
   captures = /* @__PURE__ */ new Map();
   knownNative = /* @__PURE__ */ new Set();
   followControllers = /* @__PURE__ */ new Map();
+  stopTimers = /* @__PURE__ */ new Map();
   controller = new AbortController();
   rawGateway;
   reporter;
@@ -128074,8 +128075,10 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
    *  one-shot at tracker start; $events has no baseline, so pre-existing sessions must be
    *  enumerated from the local gateway to fill knownNative. */
   discovered = false;
+  stopGraceMs;
   constructor(options = {}) {
     this.reporter = options.reporter;
+    this.stopGraceMs = options.stopGraceMs ?? 5e3;
   }
   setRawGateway(gateway) {
     this.rawGateway = gateway;
@@ -128091,6 +128094,9 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
   stop() {
     this.controller.abort();
     this.started = false;
+    for (const timer2 of this.stopTimers.values()) clearTimeout(timer2);
+    this.stopTimers.clear();
+    for (const [sessionId, capture2] of this.captures) this.closeCapture(sessionId, capture2);
     for (const c of this.followControllers.values()) c.abort();
     this.followControllers.clear();
     this.captures.clear();
@@ -128166,17 +128172,51 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
     capture2.occurredAt = Date.now();
     this.report(capture2);
   }
+  /** Close an open turn as `ended`: bump the revision, report the terminal state and drop the
+   *  capture. Used whenever a turn is known to be over but its turn/end record was not seen, so
+   *  the Server never keeps a run at `running` forever. */
+  closeCapture(sessionId, capture2) {
+    capture2.state = "ended";
+    capture2.revision += 1;
+    capture2.occurredAt = Date.now();
+    capture2.approvals.clear();
+    capture2.questions.clear();
+    this.report(capture2);
+    if (this.captures.get(sessionId) === capture2) this.captures.delete(sessionId);
+  }
   startFollow(sessionId, parentSignal) {
-    if (this.rawGateway === void 0 || this.followControllers.has(sessionId)) return;
+    if (this.rawGateway === void 0) return;
+    const timer2 = this.stopTimers.get(sessionId);
+    if (timer2 !== void 0) {
+      clearTimeout(timer2);
+      this.stopTimers.delete(sessionId);
+    }
+    if (this.followControllers.has(sessionId)) return;
     const controller = new AbortController();
     this.followControllers.set(sessionId, controller);
     const signal = AbortSignal.any([parentSignal, controller.signal]);
     void this.pumpFollow(sessionId, signal);
   }
+  /** The session reports not-running. Its turn/end record travels on the follow stream and can
+   *  arrive moments later, so keep the follow open for a short grace period; only a turn that is
+   *  still open afterwards is closed as `ended`. */
   stopFollow(sessionId) {
-    this.followControllers.get(sessionId)?.abort();
-    this.followControllers.delete(sessionId);
-    this.captures.delete(sessionId);
+    if (this.stopTimers.has(sessionId)) return;
+    const controller = this.followControllers.get(sessionId);
+    const capture2 = this.captures.get(sessionId);
+    if (controller === void 0) {
+      if (capture2 !== void 0) this.closeCapture(sessionId, capture2);
+      return;
+    }
+    const timer2 = setTimeout(() => {
+      this.stopTimers.delete(sessionId);
+      this.followControllers.get(sessionId)?.abort();
+      this.followControllers.delete(sessionId);
+      const open7 = this.captures.get(sessionId);
+      if (open7 !== void 0) this.closeCapture(sessionId, open7);
+    }, this.stopGraceMs);
+    timer2.unref?.();
+    this.stopTimers.set(sessionId, timer2);
   }
   /** A root native DSH session: no parent, not a subagent origin, and no managed projection.
    *  Shared by the $events `added` handler and the startup session/list discovery so both use
@@ -128270,6 +128310,7 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
         const eventType = str(event.type);
         const data2 = row2(event.data) ?? {};
         if (eventType === "turn/start") {
+          if (capture2 !== void 0) this.closeCapture(sessionId, capture2);
           capture2 = {
             runRef: randomUUID8(),
             sinceMs: Date.now(),
@@ -128321,7 +128362,8 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
     } catch (error123) {
       if (!signal.aborted) console.error("[xagent] pumpFollow", error123);
     } finally {
-      this.captures.delete(sessionId);
+      const open7 = this.captures.get(sessionId);
+      if (open7 !== void 0 && open7 === capture2) this.closeCapture(sessionId, open7);
     }
   }
   /** Replay the snapshot records a session/follow first frame carries, reconstructing the turn
