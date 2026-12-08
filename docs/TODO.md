@@ -1,5 +1,7 @@
 ## 2026-12-08 原生 DSH Live Activity 上报修复
 
+> 历史任务记录。后续任务统一维护在根目录 [TODO.md](../TODO.md)，完成记录见 [DONE.md](../DONE.md)。
+
 源码与 bundle 已随 `0.7.1-xagent.10` 发布：session/list 启动前发现既有会话、session/follow snapshot 回放恢复进行中轮次、会话停止后 5 秒宽限补报已结束（修任务永久停留 running）。边界与验证见 AGENTS.md 同日条目。
 
 - [ ] 用户本机装 0.10 包真机验收：原生会话运行中重启 Host 后手机收到灵动岛横幅；停止会话后卡片不再永久挂起。

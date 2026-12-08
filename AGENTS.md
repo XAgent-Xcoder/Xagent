@@ -2,6 +2,10 @@
 
 本仓库 origin 为 https://github.com/XAgent-Xcoder/Xagent.git，默认分支 main。用户指定初始提交说明为 `first commit`，后续提交中文，使用 ljx149 凭据。插件包名和命令为 xagent，当前版本 0.7.1-xagent.10。保留 vip.xcodex.remote Component ID、xcodex-remote 内部命名空间和既有存储目录以保持数据兼容。后面的旧仓库/分支记录是历史背景，不作为本仓库的推送目标。生产机所有测试/构建仍遵循 scripts/check-with-budget.py。发布流程约定（2026-12-07 用户指定）：修改完成默认只提交代码，用户明确说"打包发布"才升版/重建 bundle/打 tag/发 Release。
 
+## 项目任务管理（当前约定）
+
+后续开发任务统一登记到根目录 [TODO.md](TODO.md)。开发和验收进展更新在同一条目。达到约定的验收条件后，在同一次变更中把整条任务从 TODO 移入 [DONE.md](DONE.md)，写明完成日期、结果与验证依据。待验证或受阻的任务留在 TODO 并记录剩余事项。详见[开发规范](docs/development-workflow.md)。
+
 ## 2026-12-08 原生 DSH Live Activity 会话发现、快照回放与停止补报
 
 原生 DSH 对话此前无法上报状态导致手机收不到 APNs 推送，CC/Codex 托管会话正常。`NativeLiveActivityTracker` 补两个时序漏洞并修停止后任务永久停留 running：
@@ -9,7 +13,18 @@
 - 官方 `session/follow` 首帧是 snapshot，其后只发游标未覆盖的增量。旧代码跳过所有非 event 帧，已开始未结束的轮次接不住。`replaySnapshot` 按序回放 snapshot 记录，复用 turn/start、turn/end、审批与 ask_user_question 同一套规则重建仍未结束的轮次并上报；历史已结束的轮次回放后归零，不补发通知。
 - 会话停止时直接丢弃跟踪中的轮次，turn/end 未读到则 Server 上任务永久停留 running、灵动岛卡片一直挂。`stopFollow` 改为最多 5 秒宽限（`stopGraceMs`，timer unref）：宽限内 turn/end 到达按真实结果上报；宽限结束仍未结束才补报 `ended`。同一会话报回 running、`api-session/removed`、follow 流自关、tracker stop 和新 turn/start 覆盖时，未收尾的轮次同样补报 `ended`，不重复上报。
 
-验证：`live-activity-native.test.ts` 15 tests 通过（全生命周期、reason 映射矩阵、伪造/托管 ID 拒绝、TURN_CHANGED、session/list 发现、快照回放、停止补报）；1482a59 曾新建 `native-live-activity.test.ts`，已并入同一文件，同包同类测试不再分裂。移植时发现旧 fake queue 背靠背 push 不唤醒消费者，drain 修正后行为与官方 Feed 一致。全量测试 28 fail 均为沙盒 loopback EPERM 与进程派生超时，stash 回基线复跑证实存量，非本轮引入。bundle 在干净副本 Node 24.9.0 重建，verify-dsh-plugin 通过。GitHub/本地 tgz 安装不走官方一键更新，插件内自更新端点仅有方案未实现。
+验证：`live-activity-native.test.ts` 15 tests 通过（全生命周期、reason 映射矩阵、伪造/托管 ID 拒绝、TURN_CHANGED、session/list 发现、快照回放、停止补报）；1482a59 曾新建 `native-live-activity.test.ts`，已并入同一文件，同包同类测试不再分裂。移植时发现旧 fake queue 背靠背 push 不唤醒消费者，drain 修正后行为与官方 Feed 一致。全量测试 28 fail 均为沙盒 loopback EPERM 与进程派生超时，stash 回基线复跑证实存量，非本轮引入。bundle 在干净副本 Node 24.9.0 重建，verify-dsh-plugin 通过。GitHub/本地 tgz 安装不走官方一键更新，插件内自更新已实现，见下条。
+
+## 2026-12-08 插件新版提醒与插件内自更新（GitHub 链接安装）
+
+`PluginUpdateChecker` 此前从未 `start()`（只实例化、传入 control-runtime、关闭时 `stop()`），更新徽标无数据来源。本轮接通并补进程内自更新：
+
+- **启动检查**：`index.ts` 在 `controlRuntime` 旁（同一 connection 门槛）调 `updateChecker.start()`，启动即查一次、此后每小时重查。无 connection 的纯 CLI/Host 组合不发起请求。
+- **官方入口对 GitHub 链接安装拒绝**（已验证，决定必须进程内自更新）：桌面安装是 `github:XAgent-Xcoder/Xagent` 无 pin 的 git spec，宿主 `updateRefusal` 走到 "installed neither from a registry under its own name nor from a Git commit"，`listVersions` 对 git 安装返回 `not-updatable`。`pnpm-lock.yaml` 把 xagent 锁到 commit `92ff2ca`；纯目录替换会让 profile 根的 `package.json` + lockfile 仍指向旧提交，重启时 pnpm 按旧记录重拉。Release tgz 由工作流 `git archive HEAD` 在仓库根 `npm pack`，布局与 GitHub 链接安装完全同构（`index.js` → `packages/plugin/dist/*`），可直接互换。
+- **进程内自更新**：`self-update.ts` 的 `SelfUpdateController` 下载对应 Release 的 tgz 与 `SHA256SUMS.txt`，用同次发布的摘要校验后，在 profile 根跑 `pnpm add -w file:<tgz> --ignore-scripts`，一次性同步依赖记录、lockfile 与 `node_modules`（与宿主 plugin-manager 同一机制，把旧 commit pin 替换成精确 tgz digest）。`install` 抛错时 lockfile 仍指向旧 spec，回滚是 `pnpm install` 从旧记录重建 node_modules。相位机：idle → downloading → verifying → installing → awaiting_restart（failed）；awaiting_restart 后拒绝二次安装直到 reset。Host bundle 只在启动加载一次，`host.reconnect` 不重载，故必须重启 DSH 才生效——相位停在 awaiting_restart 由用户择时重启。
+- **接线**：`control-runtime.ts` 加 `setSelfUpdate` 与 `update.start` / `update.status` / `update.reset` 端点（插件级，与 client/host 模式无关），并把相位并入每个 status 结果；`index.ts` 仅在 `profileRoot` 可解析（GitHub 链接布局）时构造控制器，npm-pack / 手工复制 / dsh-TUI 组合不挂载，UI 保留手动 GitHub Releases 回退。footer 的跳转链接改为插件内更新按钮，四态（可更新 / 安装中 / 待重启 / 失败）渲染，远程电脑版本落后仍是 `updateAvailableTag` 文本标记、不显示本机更新按钮，二者区分。
+
+验证：`self-update.test.ts` 9 tests 通过（profile 根定位与布局拒绝、SHA256SUMS 解析、摘要校验、相位机成功/回滚/校验失败/在飞拒绝/待重启后拒绝、隔离 temp 树）。`update-check.test.ts` 6 tests 通过（新增 start 立即查 + 每小时 + 幂等）。bundle 在干净副本 Node 24.18.0 重建（本机无 24.9.0；24.18.0 已字节复现 HEAD 提交 dist，新增 7.4KB 即 self-update 代码），verify-dsh-plugin 通过。**待真机验收**：宿主真实 pnpm v11.28.5 store 下 `pnpm add -w file:tgz` 端到端同步三处记录、重启后新版确认自己、校验失败旧版仍可用、仓库链接与 tgz 两种安装来源、新版无法加载时从插件外恢复——这些是 pnpm 在宿主真实 store/版本下的行为，沙盒 pnpm 版本差异挡住的端到端安装属真机验收范围。
 
 ## 2026-11-20 模型发现与原生新建修复
 

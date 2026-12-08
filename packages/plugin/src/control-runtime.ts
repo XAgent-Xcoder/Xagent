@@ -23,6 +23,7 @@ import { ServerCredentialStore, ServerCredentialsInvalidError } from './server-c
 import { registerControlRoute, type HostWebServerLike } from './control-route.js'
 import { ControlStatusStream } from './control-stream.js'
 import type { PluginUpdateSnapshot } from './update-check.js'
+import type { SelfUpdateController, SelfUpdatePhase } from './self-update.js'
 import { codexBinaryCandidates } from './codex/domain.js'
 import { cursorBinaryCandidates } from './acp/gateway.js'
 import { defaultCheckExecutable, installOrConfigureBackend, isBuiltinAcpBackend } from './acp/backend-installer.js'
@@ -112,6 +113,16 @@ export class PluginControlRuntime {
 
   setManagedAgents(backend: ManagedAgentBackend | undefined): void { this.managedAgents = backend }
 
+  /** In-process self-update controller; absent for compositions without the GitHub-link install root. */
+  private selfUpdate?: SelfUpdateController
+
+  setSelfUpdate(controller: SelfUpdateController | undefined): void { this.selfUpdate = controller }
+
+  /** The phase merged into status; absent when no self-update controller exists. */
+  private selfUpdatePhase(): { phase: string; version: string | undefined } | undefined {
+    return this.selfUpdate === undefined ? undefined : { phase: this.selfUpdate.phase, version: this.selfUpdate.version }
+  }
+
   register(connection: HostConnectionHandle, webServer?: HostWebServerLike): () => Promise<void> {
     const statusStream = new ControlStatusStream(() => this.streamStatus())
     return registerControlRoute(
@@ -144,6 +155,20 @@ export class PluginControlRuntime {
         signal.throwIfAborted()
         if (endpoint === 'managedAgent.catalog') return ok({ items: (await this.managedAgents.catalog(signal)).map(({ sessionId, agentId }) => ({ sessionId, agentId })) })
         return ok(await this.managedAgents.invoke({ namespace: 'managedAgent', method: endpoint.split('.')[1]!, args: record(payload), signal }))
+      }
+      if (endpoint.startsWith('update.')) {
+        if (this.selfUpdate === undefined) throw new ClientModeError('METHOD_NOT_ALLOWED', 'Self-update is unavailable for this installation.')
+        if (endpoint === 'update.start') {
+          const value = record(payload)
+          if (typeof value.version !== 'string' || value.version === '') throw new ClientModeError('INVALID_MESSAGE', 'A target version is required.')
+          // install() is async and keeps the phase observable; the unary call returns once the
+          // download/verify/install sequence settles, so a failure surfaces as a control error.
+          await this.selfUpdate.install(value.version)
+          return ok({ phase: this.selfUpdate.phase, version: value.version })
+        }
+        if (endpoint === 'update.status') return ok({ phase: this.selfUpdate.phase, version: this.selfUpdate.version })
+        if (endpoint === 'update.reset') { this.selfUpdate.reset(); return ok({ phase: this.selfUpdate.phase }) }
+        throw new ClientModeError('METHOD_NOT_ALLOWED', 'Unknown self-update endpoint.')
       }
       if (endpoint.startsWith('host.pairing.')) {
         if (this.host?.pairingControl === undefined) throw new ClientModeError('METHOD_NOT_ALLOWED', 'Host device pairing is unavailable.')
@@ -186,7 +211,7 @@ export class PluginControlRuntime {
       if (endpoint === 'host.reconnect') {
         if (this.host === undefined) throw new ClientModeError('METHOD_NOT_ALLOWED', 'This plugin is not running as a Host.')
         this.host.reconnectHost()
-        return withUpdate(ok(this.hostOnlyStatus()), this.updates?.snapshot())
+        return withUpdate(ok(this.hostOnlyStatus()), this.updates?.snapshot(), this.selfUpdatePhase())
       }
       if (endpoint === 'status') {
         if (this.startupFailure !== undefined) {
@@ -200,14 +225,14 @@ export class PluginControlRuntime {
             startupError,
             hostAuthorizationAvailable: false,
           }
-          return withUpdate(ok(failureStatus), this.updates?.snapshot())
+          return withUpdate(ok(failureStatus), this.updates?.snapshot(), this.selfUpdatePhase())
         }
         // Both mode paths merge the update snapshot here, so the SSE stream,
         // polling, and the unary call always observe the same payload shape.
         const base = this.client !== undefined
           ? await this.client.handleControl(endpoint, payload, signal)
           : ok(this.hostOnlyStatus())
-        return withUpdate(base, this.updates?.snapshot())
+        return withUpdate(base, this.updates?.snapshot(), this.selfUpdatePhase())
       }
       if (['account.browser.start', 'account.browser.poll', 'account.browser.cancel', 'host.browser.start', 'host.browser.poll', 'host.browser.cancel'].includes(endpoint)) {
         if (this.logoutFlight || this.serverSwitchFlight) throw new ClientModeError('CONNECTION_FAILED', 'Wait for the current settings change.', true)
@@ -238,7 +263,7 @@ export class PluginControlRuntime {
         return ok(await this.host.authorizeHostWithCode(value.code))
       }
       if (endpoint === 'mode.set' && record(payload).mode === 'local') {
-        return withUpdate(ok(this.hostOnlyStatus()), this.updates?.snapshot())
+        return withUpdate(ok(this.hostOnlyStatus()), this.updates?.snapshot(), this.selfUpdatePhase())
       }
       if (this.startupFailure instanceof Error) {
         throw this.startupFailure
@@ -796,10 +821,13 @@ function record(value: unknown): Record<string, unknown> {
 
 function ok(value: unknown): ControlResult<unknown> { return { ok: true, value } }
 
-/** Attach the update-check snapshot to a successful status-shaped result. */
-function withUpdate(result: ControlResult<unknown>, update: PluginUpdateSnapshot | undefined): ControlResult<unknown> {
-  if (update === undefined || !result.ok || !isRecord(result.value)) return result
-  return ok({ ...result.value, update })
+/** Attach the update-check snapshot and, when present, the self-update phase to a status result. */
+function withUpdate(result: ControlResult<unknown>, update: PluginUpdateSnapshot | undefined, selfUpdate?: { phase: string; version: string | undefined }): ControlResult<unknown> {
+  if (!result.ok || !isRecord(result.value)) return result
+  const merged: Record<string, unknown> = { ...result.value }
+  if (update !== undefined) merged.update = update
+  if (selfUpdate !== undefined) merged.selfUpdate = selfUpdate
+  return ok(merged)
 }
 
 function fail(error: unknown): ControlResult<unknown> {

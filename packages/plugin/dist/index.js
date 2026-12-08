@@ -38966,7 +38966,7 @@ var require_websocket = __commonJS({
     var http = __require("http");
     var net2 = __require("net");
     var tls3 = __require("tls");
-    var { randomBytes: randomBytes14, createHash: createHash12 } = __require("crypto");
+    var { randomBytes: randomBytes14, createHash: createHash13 } = __require("crypto");
     var { Duplex, Readable } = __require("stream");
     var { URL: URL2 } = __require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -39634,7 +39634,7 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest = createHash12("sha1").update(key + GUID).digest("base64");
+        const digest = createHash13("sha1").update(key + GUID).digest("base64");
         if (res.headers["sec-websocket-accept"] !== digest) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
@@ -40003,7 +40003,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter3 = __require("events");
     var http = __require("http");
     var { Duplex } = __require("stream");
-    var { createHash: createHash12 } = __require("crypto");
+    var { createHash: createHash13 } = __require("crypto");
     var extension2 = require_extension();
     var PerMessageDeflate2 = require_permessage_deflate();
     var subprotocol2 = require_subprotocol();
@@ -40310,7 +40310,7 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest = createHash12("sha1").update(key + GUID).digest("base64");
+        const digest = createHash13("sha1").update(key + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
@@ -101629,8 +101629,9 @@ async function generateManagedTitle(input5) {
 }
 
 // packages/plugin/src/index.ts
-import { createHash as createHash11 } from "node:crypto";
-import { join as join21 } from "node:path";
+import { createHash as createHash12 } from "node:crypto";
+import { join as join22 } from "node:path";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // packages/plugin/src/managed-agents/questions.ts
 var questionsSchema = external_exports.array(external_exports.object({
@@ -155744,15 +155745,15 @@ async function querySqliteJson(dbPath, sql, params = []) {
   } catch {
   }
   try {
-    const { execFile: execFile4 } = await import("node:child_process");
-    const { promisify: promisify5 } = await import("node:util");
-    const execFileAsync3 = promisify5(execFile4);
+    const { execFile: execFile5 } = await import("node:child_process");
+    const { promisify: promisify6 } = await import("node:util");
+    const execFileAsync4 = promisify6(execFile5);
     let formattedSql = sql;
     for (const p of params) {
       const val = typeof p === "number" ? String(p) : `'${String(p).replace(/'/g, "''")}'`;
       formattedSql = formattedSql.replace("?", val);
     }
-    const { stdout } = await execFileAsync3("sqlite3", [dbPath, "-json", formattedSql]);
+    const { stdout } = await execFileAsync4("sqlite3", [dbPath, "-json", formattedSql]);
     return JSON.parse(stdout || "[]");
   } catch {
     return [];
@@ -158026,6 +158027,15 @@ var PluginControlRuntime = class {
   setManagedAgents(backend) {
     this.managedAgents = backend;
   }
+  /** In-process self-update controller; absent for compositions without the GitHub-link install root. */
+  selfUpdate;
+  setSelfUpdate(controller) {
+    this.selfUpdate = controller;
+  }
+  /** The phase merged into status; absent when no self-update controller exists. */
+  selfUpdatePhase() {
+    return this.selfUpdate === void 0 ? void 0 : { phase: this.selfUpdate.phase, version: this.selfUpdate.version };
+  }
   register(connection, webServer) {
     const statusStream = new ControlStatusStream(() => this.streamStatus());
     return registerControlRoute(
@@ -158054,6 +158064,21 @@ var PluginControlRuntime = class {
         signal.throwIfAborted();
         if (endpoint === "managedAgent.catalog") return ok4({ items: (await this.managedAgents.catalog(signal)).map(({ sessionId, agentId }) => ({ sessionId, agentId })) });
         return ok4(await this.managedAgents.invoke({ namespace: "managedAgent", method: endpoint.split(".")[1], args: record13(payload), signal }));
+      }
+      if (endpoint.startsWith("update.")) {
+        if (this.selfUpdate === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "Self-update is unavailable for this installation.");
+        if (endpoint === "update.start") {
+          const value = record13(payload);
+          if (typeof value.version !== "string" || value.version === "") throw new ClientModeError("INVALID_MESSAGE", "A target version is required.");
+          await this.selfUpdate.install(value.version);
+          return ok4({ phase: this.selfUpdate.phase, version: value.version });
+        }
+        if (endpoint === "update.status") return ok4({ phase: this.selfUpdate.phase, version: this.selfUpdate.version });
+        if (endpoint === "update.reset") {
+          this.selfUpdate.reset();
+          return ok4({ phase: this.selfUpdate.phase });
+        }
+        throw new ClientModeError("METHOD_NOT_ALLOWED", "Unknown self-update endpoint.");
       }
       if (endpoint.startsWith("host.pairing.")) {
         if (this.host?.pairingControl === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "Host device pairing is unavailable.");
@@ -158094,7 +158119,7 @@ var PluginControlRuntime = class {
       if (endpoint === "host.reconnect") {
         if (this.host === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "This plugin is not running as a Host.");
         this.host.reconnectHost();
-        return withUpdate(ok4(this.hostOnlyStatus()), this.updates?.snapshot());
+        return withUpdate(ok4(this.hostOnlyStatus()), this.updates?.snapshot(), this.selfUpdatePhase());
       }
       if (endpoint === "status") {
         if (this.startupFailure !== void 0) {
@@ -158108,10 +158133,10 @@ var PluginControlRuntime = class {
             startupError,
             hostAuthorizationAvailable: false
           };
-          return withUpdate(ok4(failureStatus), this.updates?.snapshot());
+          return withUpdate(ok4(failureStatus), this.updates?.snapshot(), this.selfUpdatePhase());
         }
         const base = this.client !== void 0 ? await this.client.handleControl(endpoint, payload, signal) : ok4(this.hostOnlyStatus());
-        return withUpdate(base, this.updates?.snapshot());
+        return withUpdate(base, this.updates?.snapshot(), this.selfUpdatePhase());
       }
       if (["account.browser.start", "account.browser.poll", "account.browser.cancel", "host.browser.start", "host.browser.poll", "host.browser.cancel"].includes(endpoint)) {
         if (this.logoutFlight || this.serverSwitchFlight) throw new ClientModeError("CONNECTION_FAILED", "Wait for the current settings change.", true);
@@ -158141,7 +158166,7 @@ var PluginControlRuntime = class {
         return ok4(await this.host.authorizeHostWithCode(value.code));
       }
       if (endpoint === "mode.set" && record13(payload).mode === "local") {
-        return withUpdate(ok4(this.hostOnlyStatus()), this.updates?.snapshot());
+        return withUpdate(ok4(this.hostOnlyStatus()), this.updates?.snapshot(), this.selfUpdatePhase());
       }
       if (this.startupFailure instanceof Error) {
         throw this.startupFailure;
@@ -158652,9 +158677,12 @@ function record13(value) {
 function ok4(value) {
   return { ok: true, value };
 }
-function withUpdate(result, update) {
-  if (update === void 0 || !result.ok || !isRecord20(result.value)) return result;
-  return ok4({ ...result.value, update });
+function withUpdate(result, update, selfUpdate) {
+  if (!result.ok || !isRecord20(result.value)) return result;
+  const merged = { ...result.value };
+  if (update !== void 0) merged.update = update;
+  if (selfUpdate !== void 0) merged.selfUpdate = selfUpdate;
+  return ok4(merged);
 }
 function fail5(error123) {
   const source = error123 instanceof Error ? error123 : void 0;
@@ -163400,6 +163428,141 @@ var PluginUpdateChecker = class {
   }
 };
 
+// packages/plugin/src/self-update.ts
+import { join as join20 } from "node:path";
+import { createHash as createHash11 } from "node:crypto";
+import { mkdir as mkdir5, readFile as readFile4, writeFile as writeFile3 } from "node:fs/promises";
+import { execFile as execFile4 } from "node:child_process";
+import { promisify as promisify5 } from "node:util";
+function profileRoot(bundleFile) {
+  if (!bundleFile.endsWith("/packages/plugin/dist/index.js")) return void 0;
+  const segments = bundleFile.split("/");
+  if (segments[segments.length - 5] !== "xagent" || segments[segments.length - 6] !== "node_modules") return void 0;
+  return segments.slice(0, segments.length - 6).join("/");
+}
+function parseSha256Sums(text) {
+  const sums = {};
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    const match = /^([0-9a-f]{64})[ \t]+(.+)$/.exec(trimmed);
+    if (match !== null) sums[match[2]] = match[1].toLowerCase();
+  }
+  return sums;
+}
+function verifySha256(bytes, expected) {
+  if (expected === void 0 || expected === "") return false;
+  return createHash11("sha256").update(bytes).digest("hex") === expected.toLowerCase();
+}
+var SelfUpdateController = class {
+  phase = "idle";
+  version;
+  /** The version installed before this update, retained for a rollback while awaiting a restart. */
+  previousVersion;
+  deps;
+  observers = /* @__PURE__ */ new Set();
+  flight;
+  constructor(deps) {
+    this.deps = deps;
+  }
+  subscribe(observer) {
+    this.observers.add(observer);
+    return () => {
+      this.observers.delete(observer);
+    };
+  }
+  transition(phase) {
+    this.phase = phase;
+    for (const observer of [...this.observers]) observer(phase);
+  }
+  /**
+   * Apply a verified update. Refused while an install is in flight, already awaiting a restart, or
+   * when `version` is the one already running — a half-finished state must not be re-driven.
+   */
+  async install(version3) {
+    if (this.flight !== void 0) throw new Error("UPDATE_IN_FLIGHT");
+    if (this.phase === "awaiting_restart" || this.phase === "active") throw new Error("UPDATE_REQUIRES_RESET");
+    if (version3 === PLUGIN_VERSION) throw new Error("VERSION_ALREADY_CURRENT");
+    this.version = version3;
+    this.flight = this.run(version3).finally(() => {
+      this.flight = void 0;
+    });
+    return this.flight;
+  }
+  /** Drop a finished or failed state so a newer version can be applied. */
+  reset() {
+    this.previousVersion = void 0;
+    this.transition("idle");
+  }
+  async run(version3) {
+    const root2 = (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile);
+    if (root2 === void 0) {
+      this.transition("failed");
+      throw new Error("INSTALL_ROOT_UNRESOLVED");
+    }
+    const base = this.deps.baseUrl ?? "https://github.com/XAgent-Xcoder/Xagent/releases/download";
+    const tgzName = `xagent-${version3}.tgz`;
+    const workDir = join20(root2, ".xagent-update");
+    await mkdir5(workDir, { recursive: true });
+    const tgz = join20(workDir, tgzName);
+    const sums = join20(workDir, "SHA256SUMS.txt");
+    try {
+      this.transition("downloading");
+      await this.deps.download(`${base}/xagent-${version3}/${tgzName}`, tgz);
+      await this.deps.download(`${base}/xagent-${version3}/SHA256SUMS.txt`, sums);
+      this.transition("verifying");
+      const expected = parseSha256Sums(await readFile4(sums, "utf8"))[tgzName];
+      if (!verifySha256(await readFile4(tgz), expected)) throw new Error("SHA256_MISMATCH");
+      this.previousVersion = this.previousVersion ?? PLUGIN_VERSION;
+      this.transition("installing");
+      await this.deps.install(tgz, version3, root2);
+      this.transition("awaiting_restart");
+    } catch (error123) {
+      this.deps.logger?.debug("self-update install failed", { code: error123 instanceof Error ? error123.message : "UNKNOWN" });
+      await this.deps.rollback?.(root2, this.previousVersion);
+      this.transition("failed");
+      throw error123;
+    }
+  }
+};
+var PNPY_COMMAND = "pnpm";
+var execFileAsync3 = promisify5(execFile4);
+function createProductionSelfUpdateDeps(options = { bundleFile: "" }) {
+  const fetchImpl = options.fetchImplementation ?? fetch;
+  const pnpm = options.pnpmCommand ?? PNPY_COMMAND;
+  const timeout = options.pnpmTimeoutMs ?? 18e4;
+  const runPnpm = (args, cwd2) => execFileAsync3(pnpm, args, {
+    cwd: cwd2,
+    timeout,
+    encoding: "utf8",
+    // The Desktop process is an Electron binary; run it as plain Node so pnpm resolves and its
+    // git/tar child processes behave like a terminal install.
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
+  });
+  return {
+    bundleFile: options.bundleFile,
+    profileRootResolver: profileRoot,
+    download: async (url3, dest) => {
+      const response = await fetchImpl(url3);
+      if (!response.ok) throw new Error("RELEASE_DOWNLOAD_FAILED");
+      if (response.body === void 0) {
+        await writeFile3(dest, Buffer.from(await response.arrayBuffer()));
+        return;
+      }
+      const { createWriteStream: createWriteStream2 } = await import("node:fs");
+      const { pipeline } = await import("node:stream/promises");
+      const stream = response.body;
+      await pipeline(stream, createWriteStream2(dest));
+    },
+    install: async (tgz, _version, root2) => {
+      await runPnpm(["add", "-w", `file:${tgz}`, "--ignore-scripts"], root2);
+    },
+    rollback: async (root2) => {
+      await runPnpm(["install", "--ignore-scripts"], root2);
+    }
+  };
+}
+
 // packages/plugin/src/tui-event-source.ts
 async function assertRemoteEventSource(gateway) {
   const peerGateway = gateway.createPeer?.();
@@ -163524,7 +163687,7 @@ function decodeBase64(value) {
 // packages/plugin/src/cli.ts
 import { stat as stat9 } from "node:fs/promises";
 import { hostname as hostname7 } from "node:os";
-import { join as join20 } from "node:path";
+import { join as join21 } from "node:path";
 var QR_POLL_INTERVAL_MS = 2e3;
 var TERMINAL_QR_MARGIN = 4;
 async function runCli(args = process.argv.slice(2), dependencies = {}) {
@@ -163642,7 +163805,7 @@ async function status(args, runtime) {
     `Server: ${serverUrl}`,
     "Host control: enabled"
   ];
-  if (!await exists3(join20(directory, "device.json"))) {
+  if (!await exists3(join21(directory, "device.json"))) {
     lines.push("Device: not initialized", "Authorization: logged out", "Credential: unavailable");
     write2(runtime.stdout, `${lines.join("\n")}
 
@@ -163702,9 +163865,9 @@ async function logout(args, runtime) {
   }
   const directory = serverStorageDirectory(root2, serverUrl, "host");
   const [hasDevice, hasKey, hasCredentials] = await Promise.all([
-    exists3(join20(directory, "device.json")),
-    exists3(join20(directory, "device.key")),
-    exists3(join20(directory, "server-credentials.json"))
+    exists3(join21(directory, "device.json")),
+    exists3(join21(directory, "device.key")),
+    exists3(join21(directory, "server-credentials.json"))
   ]);
   if (!hasDevice && !hasKey && !hasCredentials) {
     await new ServerCredentialStore(directory).clear();
@@ -164029,8 +164192,8 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
     nativeLiveTracker.setRawGateway(rawGateway);
     nativeLiveTracker.setReporter((report) => runtime?.reportLiveActivity(report));
     nativeLiveTracker.start();
-    const scopeKey = createHash11("sha256").update(`${config3.serverUrl ?? "local"}:${entryId}`).digest("hex").slice(0, 24);
-    const store = ManagedSessionStore.open(join21(`${defaultIdentityDirectory}-agent-sessions`, scopeKey));
+    const scopeKey = createHash12("sha256").update(`${config3.serverUrl ?? "local"}:${entryId}`).digest("hex").slice(0, 24);
+    const store = ManagedSessionStore.open(join22(`${defaultIdentityDirectory}-agent-sessions`, scopeKey));
     managedStore = store;
     const workspaceSnapshot = async (signal) => {
       const lifetime = new AbortController();
@@ -164047,12 +164210,12 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
         await iterator.return?.();
       }
     };
-    const ownership = process.platform === "linux" ? new ManagedProcessOwnership(join21(`${defaultIdentityDirectory}-agent-sessions`, scopeKey, "process-ownership"), { exclusiveHostLockHeld: true }) : void 0;
+    const ownership = process.platform === "linux" ? new ManagedProcessOwnership(join22(`${defaultIdentityDirectory}-agent-sessions`, scopeKey, "process-ownership"), { exclusiveHostLockHeld: true }) : void 0;
     const launches = new ManagedLaunchRegistry({ profiles: config3.managedAgents.profiles }, void 0, ownership ? (input5) => ownership.forSession(input5) : void 0);
     managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches), () => {
       const status2 = runtime?.hostStatus();
       if (!status2?.authorized || !status2.account || !status2.deviceId || status2.accountRequired) return void 0;
-      return { ownerId: createHash11("sha256").update(`${config3.serverUrl}:${status2.account}`).digest("hex"), hostId: status2.deviceId };
+      return { ownerId: createHash12("sha256").update(`${config3.serverUrl}:${status2.account}`).digest("hex"), hostId: status2.deviceId };
     }, async (signal) => (await workspaceSnapshot(signal)).items, { launches, idleTimeoutMs: config3.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async (signal) => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] });
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend);
   } else {
@@ -164190,6 +164353,11 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
     true
   );
   controlRuntime?.setManagedAgents(managedBackend);
+  if (controlRuntime !== void 0) updateChecker.start();
+  const bundleFile = fileURLToPath3(import.meta.url);
+  if (controlRuntime !== void 0 && profileRoot(bundleFile) !== void 0) {
+    controlRuntime.setSelfUpdate(new SelfUpdateController(createProductionSelfUpdateDeps({ bundleFile })));
+  }
   managedBackend?.setLiveActivityReporter((report) => runtime?.reportLiveActivity(report));
   managedBackend?.setLivePermissionRegistrar((runRef, deviceId) => runtime?.registerLiveActivityPermission(runRef, deviceId) ?? Promise.resolve());
   managedBackend?.setPeerDeviceResolver((peer) => {

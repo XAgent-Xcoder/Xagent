@@ -59,6 +59,11 @@ export interface RemoteStatus {
     latestVersion: string
     checkedAt: number
   }
+  /** In-plugin self-update progress; present only for GitHub-link installs with a wired controller. */
+  selfUpdate?: {
+    phase: 'idle' | 'downloading' | 'verifying' | 'installing' | 'awaiting_restart' | 'active' | 'failed'
+    version: string | undefined
+  }
   hostAuthorizationAvailable: boolean
   host?: {
     deviceId?: string

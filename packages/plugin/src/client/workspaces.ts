@@ -164,6 +164,25 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const claudeWorkspaceListId = 'xcodex-remote-claude-workspace-list'
     const hermesWorkspaceListId = 'xcodex-remote-hermes-workspace-list'
     const [busy, setBusy] = React.useState(false)
+    // The self-update phase the footer button renders: idle / downloading / verifying / installing /
+    // awaiting_restart / failed. It is read straight from the status payload's `selfUpdate` field
+    // (merged by the control runtime), so no extra subscribe is needed — the SSE status stream
+    // already pushes every phase transition. A local busy flag tracks the in-flight `update.start`
+    // call so a double-click can't fire a second install while the first is settling.
+    const [selfUpdateBusy, setSelfUpdateBusy] = React.useState(false)
+    const startSelfUpdate = React.useCallback(async () => {
+      const latest = status?.update?.latestVersion
+      if (latest === undefined || selfUpdateBusy) return
+      setSelfUpdateBusy(true)
+      try {
+        await props.control('update.start', { version: latest })
+      } catch {
+        // The control endpoint already surfaced a failed phase via `selfUpdate.phase`; the status
+        // stream re-pushes it and the footer flips to the failed state. No separate error to render.
+      } finally {
+        setSelfUpdateBusy(false)
+      }
+    }, [props.control, status?.update?.latestVersion, selfUpdateBusy])
     // Remain undecided until local credentials or an explicit auth rejection
     // establish that login is required. Network failures are not sign-outs.
     const [needsAuthorization, setNeedsAuthorization] = React.useState<boolean | undefined>(undefined)
@@ -1072,6 +1091,9 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const updateNotice = updateInfo !== undefined && localUpdateAvailable
       ? t('updateAvailable', { latest: updateInfo.latestVersion, current: updateInfo.currentVersion })
       : undefined
+    // The in-plugin self-update phase; 'idle' before the first `update.start` or for installs
+    // without a wired controller (the button stays a plain "Update" that triggers the flow).
+    const selfUpdatePhase = status?.selfUpdate?.phase ?? 'idle'
     const deviceUpdateAvailable = (device: RemoteDevice): boolean =>
       updateInfo !== undefined
       && device.clientVersion !== undefined
@@ -1358,13 +1380,20 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                         linked: connectedCount > 0 || status?.connected === true,
                         expiresAt: status?.host?.recoveryExpiresAt ?? status?.network?.recoveryExpiresAt, t,
                       })),
-                    updateNotice === undefined ? null : React.createElement('a', {
-                      className: 'xcodexRemoteAccountUpdate',
-                      href: 'https://github.com/XAgent-Xcoder/Xagent/releases',
-                      target: '_blank',
-                      rel: 'noreferrer',
+                    updateNotice === undefined ? null : React.createElement('button', {
+                      className: `xcodexRemoteAccountUpdate${selfUpdatePhase === 'awaiting_restart' ? ' isAwaiting' : ''}${selfUpdatePhase === 'failed' ? ' isFailed' : ''}`,
+                      type: 'button',
+                      disabled: selfUpdateBusy || localUpdateAvailable === false,
+                      onClick: () => void startSelfUpdate(),
                       title: updateNotice,
-                    }, t('updateAvailableShort', { version: updateInfo?.latestVersion ?? '' })),
+                    }, (() => {
+                      switch (selfUpdatePhase) {
+                        case 'downloading': case 'verifying': case 'installing': return t('selfUpdateInstalling')
+                        case 'awaiting_restart': return t('selfUpdateAwaitingRestart')
+                        case 'failed': return t('selfUpdateFailed')
+                        default: return t('selfUpdateButton')
+                      }
+                    })()),
                     props.openSettings === undefined ? null : React.createElement('button', {
                       type: 'button', className: 'xcodexRemoteAccountSettings',
                       onClick: props.openSettings,

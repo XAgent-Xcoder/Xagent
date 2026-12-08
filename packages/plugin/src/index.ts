@@ -3,6 +3,7 @@ import { ManagedProcessOwnership } from './managed-agents/process-ownership.js'
 import { generateManagedTitle } from './managed-agents/title.js'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { ManagedAgentBackend } from './managed-agent-backend.js'
 import { ManagedSessionStore } from './managed-session-store/index.js'
 import { createManagedAgentRuntime } from './managed-agents/index.js'
@@ -44,6 +45,7 @@ import { createPluginRouteDispatcher, type PluginRouteConnectionLike } from './p
 import { installRemoteDiscoveryTools } from './remote-tools.js'
 import { runHmrSafe, type HmrContextLike } from './hmr-safe-settings.js'
 import { PluginUpdateChecker } from './update-check.js'
+import { SelfUpdateController, createProductionSelfUpdateDeps, profileRoot } from './self-update.js'
 import { assertRemoteEventSource } from './tui-event-source.js'
 import {
   createOwnerPeerFactory,
@@ -476,6 +478,19 @@ async function activate(
         true,
       )
   controlRuntime?.setManagedAgents(managedBackend)
+  // The update badge only exists on the browser/Desktop connection; a pure CLI/Host
+  // composition has no control-runtime to read the snapshot, so no registry call.
+  // Same condition that gates the control-runtime above — start the hourly check
+  // once the UI can surface it, never before the first status call reads the field.
+  if (controlRuntime !== undefined) updateChecker.start()
+  // Self-update is only wired for the GitHub-link install layout, where the running bundle's own
+  // path resolves to the profile root that owns `package.json` + `pnpm-lock.yaml` + `node_modules`.
+  // npm-pack, manual-copy and dsh-TUI compositions leave `profileRoot` undefined, so the UI keeps
+  // the manual GitHub-Release fallback and never offers an in-plugin update that can't verify.
+  const bundleFile = fileURLToPath(import.meta.url)
+  if (controlRuntime !== undefined && profileRoot(bundleFile) !== undefined) {
+    controlRuntime.setSelfUpdate(new SelfUpdateController(createProductionSelfUpdateDeps({ bundleFile })))
+  }
   // Live Activity capture stays independent of the phone connection; the reporter
   // only carries confirmed Host state to the Server when the Host is authorized.
   managedBackend?.setLiveActivityReporter(report => runtime?.reportLiveActivity(report))
@@ -528,8 +543,8 @@ async function activate(
         })()
         await startup
         // Only the browser/Desktop connection surfaces the update notice, so a
-        // Host composition without it skips the registry calls.
-        // URL release: automatic npm update checks disabled until a trusted registry exists.
+        // Host composition without it skips the registry calls. The checker is
+        // started beside the control-runtime above under the same connection gate.
       } catch (error) {
         clientActive = false
         logger.error('Remote plugin startup failed', safeStartupError(error))
