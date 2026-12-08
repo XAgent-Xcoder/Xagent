@@ -41,7 +41,7 @@ function fakeGateway() {
   return { gateway, pushGlobal, pushFollow, announceNativeSession, setSessionList, followQueues }
 }
 
-function ev(type: string, data: Record<string, unknown>) {
+function ev(type: string, data: Record<string, unknown> = {}) {
   return { type: 'event', event: { type, data } }
 }
 
