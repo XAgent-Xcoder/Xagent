@@ -1,3 +1,10 @@
+## 2026-12-08 原生 DSH Live Activity 上报修复
+
+源码与 bundle 已随 `0.7.1-xagent.10` 发布：session/list 启动前发现既有会话、session/follow snapshot 回放恢复进行中轮次、会话停止后 5 秒宽限补报已结束（修任务永久停留 running）。边界与验证见 AGENTS.md 同日条目。
+
+- [ ] 用户本机装 0.10 包真机验收：原生会话运行中重启 Host 后手机收到灵动岛横幅；停止会话后卡片不再永久挂起。
+- [ ] CC/Codex 托管会话推送回归（本轮未改动其路径，确认无副作用）。
+
 ## 2026-11-20 模型读取与新建会话修复
 
 - [x] Codex 并行模型预取、连接内短缓存/去重及安全阶段耗时诊断。
@@ -26,8 +33,9 @@
 
 ## 2026-11-19 更新检测与 Orca 差距复核
 
-- [x] GitHub Releases 更新检测、测试版比较和 fork 下载入口修复（源码已改，待随新版发行）。
-- [ ] 发布包含更新检测修复的新包，旧 tgz 用户手动更新一次；registry 原生一键更新另行接入。
+- [x] GitHub Releases 更新检测、测试版比较和 fork 下载入口修复。
+- [x] 随 `0.7.1-xagent.10` 发行包含更新检测的包；旧 tgz 用户手动更新一次。
+- [ ] 插件内一键更新端点（loopback `plugin.update.run` + 宿主 dsh launcher spawn 自更新），方案已出未实现；GitHub/本地 tgz 安装不走官方热更新。
 - Orca 未接入项与优先级：[差距审计](design/orca-agent-management-gap-audit.md)。
 - 更新来源与限制：[更新检测说明](plugin-update-discovery.md)。
 

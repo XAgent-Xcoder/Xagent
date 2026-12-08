@@ -1,6 +1,15 @@
 ## Xagent 新仓库（2026-11-21，当前约定）
 
-本仓库 origin 为 https://github.com/XAgent-Xcoder/Xagent.git，默认分支 main。用户指定初始提交说明为 `first commit`，后续提交中文，使用 ljx149 凭据。插件包名和命令为 xagent，当前版本 0.7.1-xagent.1。保留 vip.xcodex.remote Component ID、xcodex-remote 内部命名空间和既有存储目录以保持数据兼容。后面的旧仓库/分支记录是历史背景，不作为本仓库的推送目标。生产机所有测试/构建仍遵循 scripts/check-with-budget.py。
+本仓库 origin 为 https://github.com/XAgent-Xcoder/Xagent.git，默认分支 main。用户指定初始提交说明为 `first commit`，后续提交中文，使用 ljx149 凭据。插件包名和命令为 xagent，当前版本 0.7.1-xagent.10。保留 vip.xcodex.remote Component ID、xcodex-remote 内部命名空间和既有存储目录以保持数据兼容。后面的旧仓库/分支记录是历史背景，不作为本仓库的推送目标。生产机所有测试/构建仍遵循 scripts/check-with-budget.py。发布流程约定（2026-12-07 用户指定）：修改完成默认只提交代码，用户明确说"打包发布"才升版/重建 bundle/打 tag/发 Release。
+
+## 2026-12-08 原生 DSH Live Activity 会话发现、快照回放与停止补报
+
+原生 DSH 对话此前无法上报状态导致手机收不到 APNs 推送，CC/Codex 托管会话正常。`NativeLiveActivityTracker` 补两个时序漏洞并修停止后任务永久停留 running：
+- `$events` 无基线，Host 启动前已存在的会话永不宣告自己，`knownNative` 为空导致状态全丢。tracker 启动后经同一本地 gateway 调 `session/list` 枚举既有原生根会话；`isNativeRoot` 过滤 subagent（parentSessionId/origin）、managedAgent 字段和 projections.values.managedAgent 托管投影，`added` 事件与启动发现共用同一规则。
+- 官方 `session/follow` 首帧是 snapshot，其后只发游标未覆盖的增量。旧代码跳过所有非 event 帧，已开始未结束的轮次接不住。`replaySnapshot` 按序回放 snapshot 记录，复用 turn/start、turn/end、审批与 ask_user_question 同一套规则重建仍未结束的轮次并上报；历史已结束的轮次回放后归零，不补发通知。
+- 会话停止时直接丢弃跟踪中的轮次，turn/end 未读到则 Server 上任务永久停留 running、灵动岛卡片一直挂。`stopFollow` 改为最多 5 秒宽限（`stopGraceMs`，timer unref）：宽限内 turn/end 到达按真实结果上报；宽限结束仍未结束才补报 `ended`。同一会话报回 running、`api-session/removed`、follow 流自关、tracker stop 和新 turn/start 覆盖时，未收尾的轮次同样补报 `ended`，不重复上报。
+
+验证：`live-activity-native.test.ts` 15 tests 通过（全生命周期、reason 映射矩阵、伪造/托管 ID 拒绝、TURN_CHANGED、session/list 发现、快照回放、停止补报）；1482a59 曾新建 `native-live-activity.test.ts`，已并入同一文件，同包同类测试不再分裂。移植时发现旧 fake queue 背靠背 push 不唤醒消费者，drain 修正后行为与官方 Feed 一致。全量测试 28 fail 均为沙盒 loopback EPERM 与进程派生超时，stash 回基线复跑证实存量，非本轮引入。bundle 在干净副本 Node 24.9.0 重建，verify-dsh-plugin 通过。GitHub/本地 tgz 安装不走官方一键更新，插件内自更新端点仅有方案未实现。
 
 ## 2026-11-20 模型发现与原生新建修复
 
