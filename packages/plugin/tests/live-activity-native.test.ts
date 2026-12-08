@@ -52,28 +52,36 @@ class AsyncValueQueueLike implements AsyncIterable<unknown> {
   private done = false
   push(value: unknown): void {
     this.items.push(value)
-    this.wait?.()
+    this.drain()
   }
-  close(): void { this.done = true; this.wait?.() }
-  next(): Promise<IteratorResult<unknown>> {
-    while (true) {
-      const value = this.items.shift()
-      if (value !== undefined) return Promise.resolve({ done: false, value })
-      if (this.done) return Promise.resolve({ done: true, value: undefined })
-      return new Promise(resolve => { this.wait = () => resolve(this.next()) })
+  close(): void { this.done = true; this.drain() }
+  /** Resume the waiting consumer once, and keep draining while it is inside its own await. */
+  private drain(): void {
+    if (this.wait !== undefined) {
+      const w = this.wait
+      this.wait = undefined
+      w()
+      void Promise.resolve().then(() => { if (this.wait !== undefined) this.drain() })
     }
+  }
+  next(): Promise<IteratorResult<unknown>> {
+    const value = this.items.shift()
+    if (value !== undefined) return Promise.resolve({ done: false, value })
+    if (this.done) return Promise.resolve({ done: true, value: undefined })
+    return new Promise(resolve => { this.wait = () => resolve(this.next()) })
   }
   [Symbol.asyncIterator](): AsyncIterator<unknown> {
     return { next: () => this.next() }
   }
 }
 
-/** Let the tracker's pump loops process any queued frames. */
-const settle = () => new Promise(resolve => setTimeout(resolve, 5))
+/** Let the tracker's pump loops process any queued frames. Takes a wait in ms when a
+ *  stop-grace timer or other delayed behavior must elapse. */
+const settle = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
 
-function fixture(sessionList: unknown[] = []) {
+function fixture(sessionList: unknown[] = [], graceMs = 40) {
   const reports: Array<{ runRef: string; revision: number; state: string; occurredAt: number; sinceMs?: number; source?: string }> = []
-  const tracker = new NativeLiveActivityTracker({ reporter: report => reports.push(report as any) })
+  const tracker = new NativeLiveActivityTracker({ reporter: report => reports.push(report as any), stopGraceMs: graceMs })
   const gw = fakeGateway()
   gw.setSessionList(sessionList)
   tracker.setRawGateway(gw.gateway)
@@ -281,5 +289,84 @@ describe('native DSH Live Activity tracker', () => {
     await f.settle()
     expect(f.reports).toHaveLength(1)
     expect(f.reports[0]!.state).toBe('running')
+  })
+
+  // ---------------------------------------------------------------------------
+  // 永不留开放轮次：stopFollow 的 5 秒宽限期与 closeCapture 补报
+  // ---------------------------------------------------------------------------
+
+  it('reports done from turn/end when it arrives after the session stopped', async () => {
+    const f = fixture([], 40)
+    await f.settle()
+    f.gw.announceNativeSession('s1', true)
+    await f.settle()
+    f.gw.pushFollow('s1', { type: 'snapshot', records: [ev('turn/start')] })
+    await f.settle()
+    f.gw.pushGlobal('api-session/status', ['s1', false])
+    f.gw.pushFollow('s1', ev('turn/end', { reason: 'completed' }))
+    await f.settle(150)
+    f.tracker.stop()
+    expect(f.reports.map(r => [r.state, r.revision])).toEqual([['running', 1], ['done', 2]])
+  })
+
+  it('closes a turn as ended when the session stops and no turn/end follows', async () => {
+    const f = fixture([], 40)
+    await f.settle()
+    f.gw.announceNativeSession('s1', true)
+    await f.settle()
+    f.gw.pushFollow('s1', { type: 'snapshot', records: [ev('turn/start')] })
+    await f.settle()
+    f.gw.pushGlobal('api-session/status', ['s1', false])
+    await f.settle(10)
+    expect(f.reports.map(r => r.state)).toEqual(['running'])
+    await f.settle(150)
+    f.tracker.stop()
+    expect(f.reports.map(r => [r.state, r.revision])).toEqual([['running', 1], ['ended', 2]])
+    expect(f.reports[1]!.runRef).toBe(f.reports[0]!.runRef)
+  })
+
+  it('keeps the turn open when the session reports running again within the grace period', async () => {
+    const f = fixture([], 40)
+    await f.settle()
+    f.gw.announceNativeSession('s1', true)
+    await f.settle()
+    f.gw.pushFollow('s1', { type: 'snapshot', records: [ev('turn/start')] })
+    await f.settle()
+    f.gw.pushGlobal('api-session/status', ['s1', false])
+    f.gw.pushGlobal('api-session/status', ['s1', true])
+    await f.settle(150)
+    expect(f.reports.map(r => r.state)).toEqual(['running'])
+    f.tracker.stop()
+  })
+
+  it('closes the previous turn as ended when a new turn starts in the same session', async () => {
+    const f = fixture([], 40)
+    await f.settle()
+    f.gw.announceNativeSession('s1', true)
+    await f.settle()
+    f.gw.pushFollow('s1', { type: 'snapshot', records: [ev('turn/start')] })
+    await f.settle()
+    f.gw.pushFollow('s1', ev('turn/start'))
+    await f.settle()
+    f.tracker.stop()
+    // tracker.stop() then closes the second turn as ended too.
+    expect(f.reports.map(r => [r.state, r.revision])).toEqual([['running', 1], ['ended', 2], ['running', 1], ['ended', 2]])
+    expect(f.reports[2]!.runRef).not.toBe(f.reports[0]!.runRef)
+    expect(f.reports[1]!.runRef).toBe(f.reports[0]!.runRef)
+    expect(f.reports[3]!.runRef).toBe(f.reports[2]!.runRef)
+  })
+
+  it('closes a turn as ended when the follow stream closes on its own', async () => {
+    const f = fixture([], 40)
+    await f.settle()
+    f.gw.announceNativeSession('s1', true)
+    await f.settle()
+    const feed = f.gw.followQueues.get('s1')!
+    feed.push({ type: 'snapshot', records: [ev('turn/start')] })
+    await f.settle()
+    feed.close()
+    await f.settle()
+    f.tracker.stop()
+    expect(f.reports.map(r => [r.state, r.revision])).toEqual([['running', 1], ['ended', 2]])
   })
 })
