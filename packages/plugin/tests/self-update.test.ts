@@ -1,22 +1,25 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
-import { mkdtemp } from 'node:fs/promises'
+import { writeFileSync, existsSync } from 'node:fs'
+import { mkdtemp, mkdir, readFile, writeFile, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import {
   parseSha256Sums,
   profileRoot,
   verifySha256,
   SelfUpdateController,
+  createProductionSelfUpdateDeps,
   type SelfUpdatePhase,
   type SelfUpdateDeps,
 } from '../src/self-update.js'
 import type { SafeLogger } from '../src/logging.js'
+import { PLUGIN_VERSION } from '../src/version.js'
 
 const BUNDLE = '/Users/joseph/.dsh/profiles/desktop/node_modules/xagent/packages/plugin/dist/index.js'
 const quiet = () => ({ debug() {}, info() {}, warn() {}, error() {} }) as unknown as SafeLogger
 const sha = (payload: string | Buffer) => createHash('sha256').update(payload).digest('hex')
+const NEW = '0.7.1-xagent.11'
 
 describe('self-update core', () => {
   it('derives the profile root from the GitHub-link bundle location', () => {
@@ -28,6 +31,8 @@ describe('self-update core', () => {
     expect(profileRoot(BUNDLE.replace('.js', '.map'))).toBeUndefined()
     expect(profileRoot('not-a-path')).toBeUndefined()
     expect(profileRoot('/Users/joseph/.dsh/profiles/desktop/node_modules/other/packages/plugin/dist/index.js')).toBeUndefined()
+    // Windows separators fail closed: the exact `/`-anchored suffix does not match.
+    expect(profileRoot('C:\\Users\\j\\.dsh\\profiles\\desktop\\node_modules\\xagent\\packages\\plugin\\dist\\index.js')).toBeUndefined()
   })
 
   it('parses the sha256sum line format (two-space separator) and ignores comments', () => {
@@ -45,13 +50,11 @@ describe('self-update core', () => {
   })
 
   describe('SelfUpdateController phase machine', () => {
-    // A download mock that writes the tgz payload for *.tgz and a matching SHA256SUMS.txt
-    // (the controller parses the sums file and verifies the tgz against it).
     const download = (payload = 'payload') => async (url: string, dest: string) => {
-      if (url.endsWith('SHA256SUMS.txt')) writeFileSync(dest, `${sha(payload)}  xagent-0.7.1-xagent.11.tgz\n`)
+      if (url.endsWith('SHA256SUMS.txt')) writeFileSync(dest, `${sha(payload)}  xagent-${NEW}.tgz\n`)
       else writeFileSync(dest, Buffer.from(payload))
     }
-    function make(overrides: Partial<Omit<SelfUpdateDeps, 'bundleFile' | 'logger' | 'profileRootResolver'>> = {}): { c: SelfUpdateController; observer: SelfUpdatePhase[] } {
+    function make(overrides: Partial<Omit<SelfUpdateDeps, 'bundleFile' | 'logger' | 'profileRootResolver'>> = {}): { c: SelfUpdateController; observer: SelfUpdatePhase[]; root: string } {
       const observer: SelfUpdatePhase[] = []
       // A temp tree with the GitHub-link layout; the resolver maps the bundle back to its profile
       // root, so the controller's work directory lands in the temp tree, not a real install.
@@ -66,60 +69,109 @@ describe('self-update core', () => {
         ...overrides,
       })
       c.subscribe(p => observer.push(p))
-      return { c, observer }
+      return { c, observer, root }
     }
+    const markerPath = (root: string) => join(root, '.xagent-update', 'just-updated.json')
 
-    it('advances idle → downloading → verifying → installing → awaiting_restart on success', async () => {
-      const { c, observer } = make()
-      await c.install('0.7.1-xagent.11')
+    it('advances idle → downloading → verifying → installing → awaiting_restart and writes its confirmation marker', async () => {
+      const { c, observer, root } = make()
+      await c.install(NEW)
       expect(observer).toEqual(['downloading', 'verifying', 'installing', 'awaiting_restart'])
       expect(c.phase).toBe('awaiting_restart')
+      // A finished update leaves a marker naming the installed version so the restarted process
+      // can confirm itself as the new build.
+      expect(JSON.parse(await readFile(markerPath(root), 'utf8'))).toEqual({ version: NEW })
     })
 
-    it('rolls back the installed dir and lands in failed when install throws', async () => {
+    it('confirms the new version after a restart (active) when the marker names the running build', async () => {
+      const { root } = make()
+      await mkdir(dirname(markerPath(root)), { recursive: true })
+      // Write a marker naming the CURRENT running version, as a prior process finishing the
+      // install of this same build would have.
+      await writeFile(markerPath(root), JSON.stringify({ version: PLUGIN_VERSION }))
+      const fresh = new SelfUpdateController({
+        bundleFile: join(root, 'node_modules/xagent/packages/plugin/dist/index.js'),
+        profileRootResolver: () => root,
+        download: download(),
+        install: async () => undefined,
+        logger: quiet(),
+      })
+      const confirmed = await fresh.resumeAfterRestart()
+      expect(confirmed).toBe(true)
+      expect(fresh.phase).toBe('active')
+      expect(existsSync(markerPath(root))).toBe(false) // consumed on confirmation
+    })
+
+    it('drops a marker that names a different version without confirming', async () => {
+      const { root } = make()
+      await mkdir(dirname(markerPath(root)), { recursive: true })
+      await writeFile(markerPath(root), JSON.stringify({ version: NEW }))
+      const fresh = new SelfUpdateController({
+        bundleFile: join(root, 'node_modules/xagent/packages/plugin/dist/index.js'),
+        profileRootResolver: () => root,
+        download: download(),
+        install: async () => undefined,
+        logger: quiet(),
+      })
+      const confirmed = await fresh.resumeAfterRestart()
+      expect(confirmed).toBe(false) // running PLUGIN_VERSION != NEW
+      expect(fresh.phase).toBe('idle')
+      expect(existsSync(markerPath(root))).toBe(false) // dropped, not re-surfaced
+    })
+
+    it('rolls back and lands in failed when install throws', async () => {
       const rollback = vi.fn(async () => undefined)
       const { c, observer } = make({
         install: async () => { throw new Error('pnpm failed') },
         rollback,
       })
-      await c.install('0.7.1-xagent.11').catch(() => undefined)
+      await c.install(NEW).catch(() => undefined)
       expect(c.phase).toBe('failed')
       expect(rollback).toHaveBeenCalledTimes(1)
       expect(observer.at(-1)).toBe('failed')
     })
 
+    it('failed is retryable without a reset (the previous version is still intact)', async () => {
+      let attempts = 0
+      const install = vi.fn(async () => { attempts++; if (attempts === 1) throw new Error('pnpm failed') })
+      const { c } = make({ install })
+      await c.install(NEW).catch(() => undefined)
+      expect(c.phase).toBe('failed')
+      // A retry is allowed (not blocked by the failed phase); it now succeeds and reaches awaiting_restart.
+      const retry = await c.install(NEW).then(() => 'ran', () => 'rejected')
+      expect(retry).toBe('ran')
+      expect(install).toHaveBeenCalledTimes(2)
+      expect(c.phase).toBe('awaiting_restart')
+    })
+
     it('fails verification when the downloaded bytes do not match the release sums', async () => {
       const install = vi.fn(async () => undefined)
-      const { c, observer } = make({
-        // The tgz arrives corrupted, but the release sums still declare the original payload's
-        // digest — verification must fail before install runs.
+      const { c, observer, root } = make({
         download: async (url, dest) => {
-          if (url.endsWith('SHA256SUMS.txt')) writeFileSync(dest, `${sha('payload')}  xagent-0.7.1-xagent.11.tgz\n`)
+          if (url.endsWith('SHA256SUMS.txt')) writeFileSync(dest, `${sha('payload')}  xagent-${NEW}.tgz\n`)
           else writeFileSync(dest, Buffer.from('corrupted'))
         },
         install,
       })
-      await c.install('0.7.1-xagent.11').catch(() => undefined)
+      await c.install(NEW).catch(() => undefined)
       expect(c.phase).toBe('failed')
       expect(install).not.toHaveBeenCalled()
       expect(observer).toEqual(['downloading', 'verifying', 'failed'])
+      // No marker: a checksum failure never reaches install, so the prior version is untouched.
+      expect(existsSync(markerPath(root))).toBe(false)
     })
 
     it('rejects a second install while one is in flight', async () => {
       let release: () => void = () => undefined
       const { c, observer } = make({
-        // Only the tgz download hangs, so release() lets the whole sequence (sums write, verify,
-        // install) proceed and `first` resolves.
         download: async (url, dest) => {
           if (url.endsWith('.tgz')) { await new Promise<void>(r => { release = r }); writeFileSync(dest, Buffer.from('payload')) }
-          else writeFileSync(dest, `${sha('payload')}  xagent-0.7.1-xagent.11.tgz\n`)
+          else writeFileSync(dest, `${sha('payload')}  xagent-${NEW}.tgz\n`)
         },
       })
-      const first = c.install('0.7.1-xagent.11')
-      // Wait until the download is actually hung (phase reached 'downloading'), so `release`
-      // is the real resolver and not the initial no-op.
+      const first = c.install(NEW)
       while (observer.at(-1) !== 'downloading') await new Promise<void>(r => setTimeout(r, 5))
-      const second = await c.install('0.7.1-xagent.11').then(() => 'ran', () => 'rejected')
+      const second = await c.install(NEW).then(() => 'ran', () => 'rejected')
       expect(second).toBe('rejected')
       release()
       await first
@@ -128,12 +180,97 @@ describe('self-update core', () => {
 
     it('refuses to install again after awaiting_restart without a reset', async () => {
       const { c } = make()
-      await c.install('0.7.1-xagent.11')
+      await c.install(NEW)
       expect(c.phase).toBe('awaiting_restart')
       const again = await c.install('0.7.1-xagent.12').then(() => 'ran', () => 'rejected')
       expect(again).toBe('rejected')
       c.reset()
       expect(c.phase).toBe('idle')
+    })
+  })
+
+  describe('production rollback through the real deps factory', () => {
+    // The only non-injectable part of the production deps is the pnpm subprocess itself. A tiny
+    // fake pnpm CLI (an executable shell script) lets the real factory run its snapshot + install
+    // + restore wiring end to end: `add` rewrites package.json to the local tgz (as pnpm does
+    // before linking) then fails mid-link; `install` records which manifest it rebuilt from so the
+    // test can assert the rollback restored the original github spec.
+    async function fakePnpm(root: string): Promise<string> {
+      const script = join(root, 'fake-pnpm.sh')
+      await writeFile(script, [
+        '#!/bin/sh',
+        'cmd="$1"',
+        'if [ "$cmd" = "add" ]; then',
+        `  printf '{"name":"dsh-profile-desktop","dependencies":{"xagent":"file:./.xagent-update/xagent-${NEW}.tgz"}}' > package.json`,
+        "  printf 'lockfileVersion: 9.0\\n  xagent: file:…\\n' > pnpm-lock.yaml",
+        '  exit 1',
+        'fi',
+        'if [ "$cmd" = "install" ]; then',
+        '  cp package.json restored-from.json',
+        '  exit 0',
+        'fi',
+        'exit 0',
+      ].join('\n'))
+      await chmod(script, 0o755)
+      return script
+    }
+
+    it('restores package.json and pnpm-lock.yaml from the pre-install snapshot when pnpm add fails', async () => {
+      const root = join(tmpdir(), `xagent-rb-${process.pid}-${Math.random().toString(36).slice(2)}`)
+      await mkdir(root, { recursive: true })
+      const originalManifest = { name: 'dsh-profile-desktop', dependencies: { xagent: 'github:XAgent-Xcoder/Xagent' } }
+      await writeFile(join(root, 'package.json'), JSON.stringify(originalManifest))
+      await writeFile(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n  xagent@https://codeload.github.com/XAgent-Xcoder/Xagent/tar.gz/92ff2ca:\n')
+      const fake = await fakePnpm(root)
+      // A fake fetch serves the tgz bytes and a matching SHA256SUMS.txt so the download+verify
+      // phases succeed and the failure lands exactly where the test wants it: mid-`pnpm add`.
+      const fakeFetch = (async (url: unknown) => {
+        const u = String(url)
+        if (u.endsWith('SHA256SUMS.txt')) return new Response(`${sha('payload')}  xagent-${NEW}.tgz\n`)
+        return new Response('payload')
+      }) as unknown as typeof fetch
+      const deps = createProductionSelfUpdateDeps({
+        bundleFile: join(root, 'node_modules/xagent/packages/plugin/dist/index.js'),
+        pnpmCommand: fake,
+        fetchImplementation: fakeFetch,
+      })
+      const c = new SelfUpdateController({ ...deps, profileRootResolver: () => root, logger: quiet() })
+      await c.install(NEW).catch(() => undefined)
+      expect(c.phase).toBe('failed')
+      // pnpm add rewrote package.json to the local tgz before failing; rollback must have restored
+      // the original github spec, and the subsequent `pnpm install` rebuilt from that spec.
+      const restored = JSON.parse(await readFile(join(root, 'restored-from.json'), 'utf8'))
+      expect(restored.dependencies.xagent).toBe('github:XAgent-Xcoder/Xagent')
+      const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+      expect(manifest.dependencies.xagent).toBe('github:XAgent-Xcoder/Xagent')
+      const lockfile = await readFile(join(root, 'pnpm-lock.yaml'), 'utf8')
+      expect(lockfile).toContain('tar.gz/92ff2ca')
+    })
+
+    it('leaves the profile intact when verification fails before install runs', async () => {
+      const root = join(tmpdir(), `xagent-rb-${process.pid}-${Math.random().toString(36).slice(2)}`)
+      await mkdir(root, { recursive: true })
+      await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { xagent: 'github:XAgent-Xcoder/Xagent' } }))
+      const fake = await fakePnpm(root)
+      const deps = createProductionSelfUpdateDeps({
+        bundleFile: join(root, 'node_modules/xagent/packages/plugin/dist/index.js'),
+        pnpmCommand: fake,
+      })
+      // Corrupt the tgz so the checksum fails before install snapshots anything.
+      const c = new SelfUpdateController({
+        ...deps,
+        profileRootResolver: () => root,
+        download: async (url, dest) => {
+          if (url.endsWith('SHA256SUMS.txt')) writeFileSync(dest, `${sha('payload')}  xagent-${NEW}.tgz\n`)
+          else writeFileSync(dest, Buffer.from('corrupted'))
+        },
+        logger: quiet(),
+      })
+      await c.install(NEW).catch(() => undefined)
+      expect(c.phase).toBe('failed')
+      expect(existsSync(join(root, 'restored-from.json'))).toBe(false) // no pnpm install ran
+      const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+      expect(manifest.dependencies.xagent).toBe('github:XAgent-Xcoder/Xagent')
     })
   })
 })

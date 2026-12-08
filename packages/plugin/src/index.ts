@@ -489,7 +489,12 @@ async function activate(
   // the manual GitHub-Release fallback and never offers an in-plugin update that can't verify.
   const bundleFile = fileURLToPath(import.meta.url)
   if (controlRuntime !== undefined && profileRoot(bundleFile) !== undefined) {
-    controlRuntime.setSelfUpdate(new SelfUpdateController(createProductionSelfUpdateDeps({ bundleFile })))
+    const selfUpdate = new SelfUpdateController(createProductionSelfUpdateDeps({ bundleFile }))
+    controlRuntime.setSelfUpdate(selfUpdate)
+    // A restarted process is the just-updated version when a finished update left its marker.
+    // Confirming it transitions the controller to `active`, surfacing the UI's 已生效 state and
+    // clearing the marker so a second boot doesn't re-confirm.
+    void selfUpdate.resumeAfterRestart().catch(() => undefined)
   }
   // Live Activity capture stays independent of the phone connection; the reporter
   // only carries confirmed Host state to the Server when the Host is authorized.

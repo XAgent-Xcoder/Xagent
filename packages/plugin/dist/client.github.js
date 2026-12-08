@@ -2571,6 +2571,7 @@ If a code was sent, recover the original submission without changing it.`,
     selfUpdateButton: "Update",
     selfUpdateInstalling: "Installing\u2026",
     selfUpdateAwaitingRestart: "Restart to apply",
+    selfUpdateActive: "Updated",
     selfUpdateFailed: "Update failed",
     existingWorkspaces: "DSH workspaces",
     remotePathPlaceholder: "/home/user/project",
@@ -2935,6 +2936,7 @@ If a code was sent, recover the original submission without changing it.`,
     selfUpdateButton: "\u66F4\u65B0",
     selfUpdateInstalling: "\u5B89\u88C5\u4E2D\u2026",
     selfUpdateAwaitingRestart: "\u91CD\u542F\u540E\u751F\u6548",
+    selfUpdateActive: "\u5DF2\u66F4\u65B0",
     selfUpdateFailed: "\u66F4\u65B0\u5931\u8D25",
     existingWorkspaces: "DSH \u5DE5\u4F5C\u533A",
     remotePathPlaceholder: "/home/user/project",
@@ -5409,7 +5411,7 @@ If a code was sent, recover the original submission without changing it.`,
                         t
                       })
                     ),
-                    updateNotice === void 0 ? null : React.createElement("button", {
+                    updateNotice === void 0 ? null : status?.selfUpdate !== void 0 ? React.createElement("button", {
                       className: `xcodexRemoteAccountUpdate${selfUpdatePhase === "awaiting_restart" ? " isAwaiting" : ""}${selfUpdatePhase === "failed" ? " isFailed" : ""}`,
                       type: "button",
                       disabled: selfUpdateBusy || localUpdateAvailable === !1,
@@ -5423,12 +5425,20 @@ If a code was sent, recover the original submission without changing it.`,
                           return t("selfUpdateInstalling");
                         case "awaiting_restart":
                           return t("selfUpdateAwaitingRestart");
+                        case "active":
+                          return t("selfUpdateActive");
                         case "failed":
                           return t("selfUpdateFailed");
                         default:
                           return t("selfUpdateButton");
                       }
-                    })()),
+                    })()) : React.createElement("a", {
+                      className: "xcodexRemoteAccountUpdate",
+                      href: "https://github.com/XAgent-Xcoder/Xagent/releases",
+                      target: "_blank",
+                      rel: "noreferrer",
+                      title: updateNotice
+                    }, t("updateAvailableShort", { version: updateInfo?.latestVersion ?? "" })),
                     props.openSettings === void 0 ? null : React.createElement("button", {
                       type: "button",
                       className: "xcodexRemoteAccountSettings",

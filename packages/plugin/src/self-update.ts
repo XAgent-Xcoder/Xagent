@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { SafeLogger } from './logging.js'
@@ -16,8 +17,14 @@ import { PLUGIN_VERSION } from './version.js'
  * record, lockfile, and `node_modules` in one pass — leaving the stale commit pin behind.
  *
  * Phases mirror what the UI must show: idle, downloading, verifying, installing, awaiting_restart,
- * active (the restarted bundle confirmed itself), failed. After `awaiting_restart` the controller
- * refuses further installs until `reset()`, so a user never double-applies a half-finished update.
+ * active (the restarted bundle confirmed itself after the user restarted), failed. Only a
+ * half-finished `awaiting_restart` blocks a new install; `failed` is retryable and `active` is the
+ * confirmed new process, so both allow the next update to start.
+ *
+ * **Checksum trust boundary.** The tgz and `SHA256SUMS.txt` come from the same unidentity-pinned
+ * GitHub release over one TLS channel. The digest guards transit corruption and a partial download —
+ * it does NOT authenticate the release itself: a release compromised at the origin ships both
+ * artifacts tampered consistently and verification passes. There is no GPG/cosign signature check.
  */
 export type SelfUpdatePhase =
   | 'idle'
@@ -29,10 +36,13 @@ export type SelfUpdatePhase =
   | 'failed'
 
 /**
- * The profile root that owns this install, the directory holding `package.json`, `pnpm-lock.yaml`, and `node_modules`. Derivable only from the GitHub-link layout,
- * where the running bundle sits at `<profile>/node_modules/xagent/packages/plugin/dist/index.js`.
- * Any other layout (npm pack, manual copy, dsh-TUI) returns `undefined` so the caller falls back
- * to the manual GitHub-Release path instead of guessing a root.
+ * The profile root that owns this install, the directory holding `package.json`,
+ * `pnpm-lock.yaml`, and `node_modules`. Derivable only from the GitHub-link layout, where the
+ * running bundle sits at `<profile>/node_modules/xagent/packages/plugin/dist/index.js`.
+ * Any other layout (npm pack, manual copy, dsh-TUI, or a wrong package name) returns `undefined`
+ * so the caller falls back to the manual GitHub-Release path instead of guessing a root.
+ * macOS/Linux only: the separators are `/`. On Windows `fileURLToPath` yields `\\`, the suffix and
+ * anchor checks fail, and self-update is not wired — fail-closed, matching the known Windows gap.
  */
 export function profileRoot(bundleFile: string): string | undefined {
   if (!bundleFile.endsWith('/packages/plugin/dist/index.js')) return undefined
@@ -76,6 +86,9 @@ export interface SelfUpdateDeps {
   logger?: SafeLogger
 }
 
+/** The marker file a finished update writes so the restarted process can confirm the new version. */
+const MARKER_NAME = 'just-updated.json'
+
 /** Drive one update from a confirmed newer version to a verified, installed artifact. */
 export class SelfUpdateController {
   phase: SelfUpdatePhase = 'idle'
@@ -99,13 +112,38 @@ export class SelfUpdateController {
     for (const observer of [...this.observers]) observer(phase)
   }
 
+  private workDir(root: string): string { return join(root, '.xagent-update') }
+
   /**
-   * Apply a verified update. Refused while an install is in flight, already awaiting a restart, or
-   * when `version` is the one already running — a half-finished state must not be re-driven.
+   * Confirm this process is the just-updated version after a restart. The finished update wrote
+   * `just-updated.json` recording the version it installed; on the next boot the fresh controller
+   * reads it, and only when it names the version now running does it surface `active` (the UI's
+   * 已生效 state). A marker naming a different version — a reverted or superseded update — is
+   * dropped, and no confirmation is shown.
+   *
+   * @returns true when the process transitioned to `active`.
+   */
+  async resumeAfterRestart(): Promise<boolean> {
+    const root = (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile)
+    if (root === undefined) return false
+    const marker = join(this.workDir(root), MARKER_NAME)
+    if (!existsSync(marker)) return false
+    let version: unknown
+    try { version = (JSON.parse(await readFile(marker, 'utf8')) as { version?: unknown }).version } catch { version = undefined }
+    await unlink(marker).catch(() => undefined)
+    if (version === PLUGIN_VERSION) { this.version = version; this.transition('active') }
+    return version === PLUGIN_VERSION
+  }
+
+  /**
+   * Apply a verified update. Refused only while an install is in flight or the profile is stuck in
+   * `awaiting_restart` (a half-finished state that must not be re-driven). `failed` is retryable —
+   * a checksum or install failure left the previous version intact, so the user may try again — and
+   * `active` is the confirmed new process, which may apply a further update.
    */
   async install(version: string): Promise<void> {
     if (this.flight !== undefined) throw new Error('UPDATE_IN_FLIGHT')
-    if (this.phase === 'awaiting_restart' || this.phase === 'active') throw new Error('UPDATE_REQUIRES_RESET')
+    if (this.phase === 'awaiting_restart') throw new Error('UPDATE_REQUIRES_RESET')
     if (version === PLUGIN_VERSION) throw new Error('VERSION_ALREADY_CURRENT')
     this.version = version
     this.flight = this.run(version).finally(() => { this.flight = undefined })
@@ -123,7 +161,11 @@ export class SelfUpdateController {
     if (root === undefined) { this.transition('failed'); throw new Error('INSTALL_ROOT_UNRESOLVED') }
     const base = this.deps.baseUrl ?? 'https://github.com/XAgent-Xcoder/Xagent/releases/download'
     const tgzName = `xagent-${version}.tgz`
-    const workDir = join(root, '.xagent-update')
+    // `.xagent-update` is a PERMANENT install artifact, not scratch: `pnpm add file:<tgz>` records
+    // this directory in the committed `package.json`/`pnpm-lock.yaml`, so a later plain
+    // `pnpm install` resolves the manifest through it. Nothing may prune it. The marker that lets
+    // the restarted process confirm the new version also lives here.
+    const workDir = this.workDir(root)
     await mkdir(workDir, { recursive: true })
     const tgz = join(workDir, tgzName)
     const sums = join(workDir, 'SHA256SUMS.txt')
@@ -137,6 +179,8 @@ export class SelfUpdateController {
       this.previousVersion = this.previousVersion ?? PLUGIN_VERSION
       this.transition('installing')
       await this.deps.install(tgz, version, root)
+      // The install is applied but not yet loaded; record it so the restarted process confirms.
+      await writeFile(join(workDir, MARKER_NAME), JSON.stringify({ version }))
       this.transition('awaiting_restart')
     } catch (error) {
       this.deps.logger?.debug('self-update install failed', { code: error instanceof Error ? error.message : 'UNKNOWN' })
@@ -155,10 +199,16 @@ const execFileAsync = promisify(execFile)
 /**
  * Production deps: fetch the release tgz and `SHA256SUMS.txt`, then sync the profile's dependency
  * record, lockfile, and `node_modules` in one `pnpm add -w file:<tgz> --ignore-scripts` pass — the
- * same mechanism the host's own plugin-manager uses, so the stale commit pin in `pnpm-lock.yaml` is
- * replaced with the exact tgz digest. A failed `install` leaves the profile's `package.json` and
- * `pnpm-lock.yaml` still pointing at the previous spec, so rollback is a plain `pnpm install` that
- * re-materializes `node_modules` from the old record — no prior tgz to re-add.
+ * same mechanism the host's own plugin-manager uses, so the stale commit pin in `pnpm-lock.yaml`
+ * is replaced with the exact tgz digest.
+ *
+ * **Rollback.** `pnpm add` rewrites `package.json` (to point at the local tgz) and `pnpm-lock.yaml`
+ * BEFORE materializing `node_modules`. A failure after that rewrite — a disk-full, an integrity
+ * mismatch, an interrupted link — leaves both records already pointing at the new tgz, so a bare
+ * `pnpm install` would rebuild that same broken artifact, not the previous version. `install`
+ * therefore snapshots both records first; `rollback` restores them and only then re-runs
+ * `pnpm install`, so the profile returns to the last working spec. The SHA256-mismatch path never
+ * reaches `install`, so the snapshot is untouched there.
  */
 export function createProductionSelfUpdateDeps(
   options: {
@@ -177,6 +227,8 @@ export function createProductionSelfUpdateDeps(
     // git/tar child processes behave like a terminal install.
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
   })
+  // Snapshot captured by `install`, restored by `rollback`; undefined until the first install runs.
+  let snapshot: { packageJson: Buffer; lockfile: Buffer | undefined } | undefined
 
   return {
     bundleFile: options.bundleFile,
@@ -185,17 +237,25 @@ export function createProductionSelfUpdateDeps(
       const response = await fetchImpl(url)
       if (!response.ok) throw new Error('RELEASE_DOWNLOAD_FAILED')
       if (response.body === undefined) { await writeFile(dest, Buffer.from(await response.arrayBuffer())); return }
-      // Fetch's ReadableStream of Uint8Array is not a Node Readable; pump it into a file.
       const { createWriteStream } = await import('node:fs')
       const { pipeline } = await import('node:stream/promises')
-      const stream = response.body as unknown as NodeJS.ReadableStream
-      await pipeline(stream, createWriteStream(dest))
+      await pipeline(response.body as unknown as NodeJS.ReadableStream, createWriteStream(dest))
     },
     install: async (tgz, _version, root) => {
+      const packageJson = join(root, 'package.json')
+      const lockfile = join(root, 'pnpm-lock.yaml')
+      snapshot = {
+        packageJson: await readFile(packageJson),
+        lockfile: existsSync(lockfile) ? await readFile(lockfile) : undefined,
+      }
       await runPnpm(['add', '-w', `file:${tgz}`, '--ignore-scripts'], root)
     },
     rollback: async (root) => {
-      // A thrown install leaves package.json + lockfile at the prior spec; restore node_modules.
+      if (snapshot === undefined) return
+      const { packageJson, lockfile } = snapshot
+      await writeFile(join(root, 'package.json'), packageJson)
+      if (lockfile !== undefined) await writeFile(join(root, 'pnpm-lock.yaml'), lockfile)
+      // Records restored; re-materialize node_modules from the previous spec.
       await runPnpm(['install', '--ignore-scripts'], root)
     },
   }

@@ -1380,20 +1380,32 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                         linked: connectedCount > 0 || status?.connected === true,
                         expiresAt: status?.host?.recoveryExpiresAt ?? status?.network?.recoveryExpiresAt, t,
                       })),
-                    updateNotice === undefined ? null : React.createElement('button', {
-                      className: `xcodexRemoteAccountUpdate${selfUpdatePhase === 'awaiting_restart' ? ' isAwaiting' : ''}${selfUpdatePhase === 'failed' ? ' isFailed' : ''}`,
-                      type: 'button',
-                      disabled: selfUpdateBusy || localUpdateAvailable === false,
-                      onClick: () => void startSelfUpdate(),
-                      title: updateNotice,
-                    }, (() => {
-                      switch (selfUpdatePhase) {
-                        case 'downloading': case 'verifying': case 'installing': return t('selfUpdateInstalling')
-                        case 'awaiting_restart': return t('selfUpdateAwaitingRestart')
-                        case 'failed': return t('selfUpdateFailed')
-                        default: return t('selfUpdateButton')
-                      }
-                    })()),
+                    updateNotice === undefined ? null : status?.selfUpdate !== undefined
+                      ? React.createElement('button', {
+                        className: `xcodexRemoteAccountUpdate${selfUpdatePhase === 'awaiting_restart' ? ' isAwaiting' : ''}${selfUpdatePhase === 'failed' ? ' isFailed' : ''}`,
+                        type: 'button',
+                        disabled: selfUpdateBusy || localUpdateAvailable === false,
+                        onClick: () => void startSelfUpdate(),
+                        title: updateNotice,
+                      }, (() => {
+                        switch (selfUpdatePhase) {
+                          case 'downloading': case 'verifying': case 'installing': return t('selfUpdateInstalling')
+                          case 'awaiting_restart': return t('selfUpdateAwaitingRestart')
+                          case 'active': return t('selfUpdateActive')
+                          case 'failed': return t('selfUpdateFailed')
+                          default: return t('selfUpdateButton')
+                        }
+                      })())
+                      // A non-GitHub-link install (npm pack, manual copy, dsh-TUI) has no self-update
+                      // controller, so `status.selfUpdate` is absent. Keep the manual GitHub-Release
+                      // link rather than a dead button that swallows METHOD_NOT_ALLOWED.
+                      : React.createElement('a', {
+                        className: 'xcodexRemoteAccountUpdate',
+                        href: 'https://github.com/XAgent-Xcoder/Xagent/releases',
+                        target: '_blank',
+                        rel: 'noreferrer',
+                        title: updateNotice,
+                      }, t('updateAvailableShort', { version: updateInfo?.latestVersion ?? '' })),
                     props.openSettings === undefined ? null : React.createElement('button', {
                       type: 'button', className: 'xcodexRemoteAccountSettings',
                       onClick: props.openSettings,

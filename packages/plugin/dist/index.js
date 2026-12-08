@@ -163431,7 +163431,8 @@ var PluginUpdateChecker = class {
 // packages/plugin/src/self-update.ts
 import { join as join20 } from "node:path";
 import { createHash as createHash11 } from "node:crypto";
-import { mkdir as mkdir5, readFile as readFile4, writeFile as writeFile3 } from "node:fs/promises";
+import { mkdir as mkdir5, readFile as readFile4, writeFile as writeFile3, unlink as unlink3 } from "node:fs/promises";
+import { existsSync as existsSync8 } from "node:fs";
 import { execFile as execFile4 } from "node:child_process";
 import { promisify as promisify5 } from "node:util";
 function profileRoot(bundleFile) {
@@ -163454,6 +163455,7 @@ function verifySha256(bytes, expected) {
   if (expected === void 0 || expected === "") return false;
   return createHash11("sha256").update(bytes).digest("hex") === expected.toLowerCase();
 }
+var MARKER_NAME = "just-updated.json";
 var SelfUpdateController = class {
   phase = "idle";
   version;
@@ -163475,13 +163477,45 @@ var SelfUpdateController = class {
     this.phase = phase;
     for (const observer of [...this.observers]) observer(phase);
   }
+  workDir(root2) {
+    return join20(root2, ".xagent-update");
+  }
   /**
-   * Apply a verified update. Refused while an install is in flight, already awaiting a restart, or
-   * when `version` is the one already running — a half-finished state must not be re-driven.
+   * Confirm this process is the just-updated version after a restart. The finished update wrote
+   * `just-updated.json` recording the version it installed; on the next boot the fresh controller
+   * reads it, and only when it names the version now running does it surface `active` (the UI's
+   * 已生效 state). A marker naming a different version — a reverted or superseded update — is
+   * dropped, and no confirmation is shown.
+   *
+   * @returns true when the process transitioned to `active`.
+   */
+  async resumeAfterRestart() {
+    const root2 = (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile);
+    if (root2 === void 0) return false;
+    const marker = join20(this.workDir(root2), MARKER_NAME);
+    if (!existsSync8(marker)) return false;
+    let version3;
+    try {
+      version3 = JSON.parse(await readFile4(marker, "utf8")).version;
+    } catch {
+      version3 = void 0;
+    }
+    await unlink3(marker).catch(() => void 0);
+    if (version3 === PLUGIN_VERSION) {
+      this.version = version3;
+      this.transition("active");
+    }
+    return version3 === PLUGIN_VERSION;
+  }
+  /**
+   * Apply a verified update. Refused only while an install is in flight or the profile is stuck in
+   * `awaiting_restart` (a half-finished state that must not be re-driven). `failed` is retryable —
+   * a checksum or install failure left the previous version intact, so the user may try again — and
+   * `active` is the confirmed new process, which may apply a further update.
    */
   async install(version3) {
     if (this.flight !== void 0) throw new Error("UPDATE_IN_FLIGHT");
-    if (this.phase === "awaiting_restart" || this.phase === "active") throw new Error("UPDATE_REQUIRES_RESET");
+    if (this.phase === "awaiting_restart") throw new Error("UPDATE_REQUIRES_RESET");
     if (version3 === PLUGIN_VERSION) throw new Error("VERSION_ALREADY_CURRENT");
     this.version = version3;
     this.flight = this.run(version3).finally(() => {
@@ -163502,7 +163536,7 @@ var SelfUpdateController = class {
     }
     const base = this.deps.baseUrl ?? "https://github.com/XAgent-Xcoder/Xagent/releases/download";
     const tgzName = `xagent-${version3}.tgz`;
-    const workDir = join20(root2, ".xagent-update");
+    const workDir = this.workDir(root2);
     await mkdir5(workDir, { recursive: true });
     const tgz = join20(workDir, tgzName);
     const sums = join20(workDir, "SHA256SUMS.txt");
@@ -163516,6 +163550,7 @@ var SelfUpdateController = class {
       this.previousVersion = this.previousVersion ?? PLUGIN_VERSION;
       this.transition("installing");
       await this.deps.install(tgz, version3, root2);
+      await writeFile3(join20(workDir, MARKER_NAME), JSON.stringify({ version: version3 }));
       this.transition("awaiting_restart");
     } catch (error123) {
       this.deps.logger?.debug("self-update install failed", { code: error123 instanceof Error ? error123.message : "UNKNOWN" });
@@ -163539,6 +163574,7 @@ function createProductionSelfUpdateDeps(options = { bundleFile: "" }) {
     // git/tar child processes behave like a terminal install.
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
   });
+  let snapshot2;
   return {
     bundleFile: options.bundleFile,
     profileRootResolver: profileRoot,
@@ -163551,13 +163587,22 @@ function createProductionSelfUpdateDeps(options = { bundleFile: "" }) {
       }
       const { createWriteStream: createWriteStream2 } = await import("node:fs");
       const { pipeline } = await import("node:stream/promises");
-      const stream = response.body;
-      await pipeline(stream, createWriteStream2(dest));
+      await pipeline(response.body, createWriteStream2(dest));
     },
     install: async (tgz, _version, root2) => {
+      const packageJson = join20(root2, "package.json");
+      const lockfile = join20(root2, "pnpm-lock.yaml");
+      snapshot2 = {
+        packageJson: await readFile4(packageJson),
+        lockfile: existsSync8(lockfile) ? await readFile4(lockfile) : void 0
+      };
       await runPnpm(["add", "-w", `file:${tgz}`, "--ignore-scripts"], root2);
     },
     rollback: async (root2) => {
+      if (snapshot2 === void 0) return;
+      const { packageJson, lockfile } = snapshot2;
+      await writeFile3(join20(root2, "package.json"), packageJson);
+      if (lockfile !== void 0) await writeFile3(join20(root2, "pnpm-lock.yaml"), lockfile);
       await runPnpm(["install", "--ignore-scripts"], root2);
     }
   };
@@ -164356,7 +164401,9 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
   if (controlRuntime !== void 0) updateChecker.start();
   const bundleFile = fileURLToPath3(import.meta.url);
   if (controlRuntime !== void 0 && profileRoot(bundleFile) !== void 0) {
-    controlRuntime.setSelfUpdate(new SelfUpdateController(createProductionSelfUpdateDeps({ bundleFile })));
+    const selfUpdate = new SelfUpdateController(createProductionSelfUpdateDeps({ bundleFile }));
+    controlRuntime.setSelfUpdate(selfUpdate);
+    void selfUpdate.resumeAfterRestart().catch(() => void 0);
   }
   managedBackend?.setLiveActivityReporter((report) => runtime?.reportLiveActivity(report));
   managedBackend?.setLivePermissionRegistrar((runRef, deviceId) => runtime?.registerLiveActivityPermission(runRef, deviceId) ?? Promise.resolve());
