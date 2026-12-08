@@ -68,9 +68,22 @@ function base64url(input: Buffer | string): string {
   return Buffer.from(input).toString('base64url')
 }
 
+/** The OAuth2 scope the Service Account JWT must request, else Google rejects the exchange
+ *  with 400 invalid_scope. FCM messages are the only resource the sender touches. */
+export const FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging'
+
+/** An OAuth2 token-exchange HTTP failure, carrying the status so the caller can
+ *  tell a permanent credential error (4xx) from a transient one (429/5xx). */
+export class FcmTokenExchangeError extends Error {
+  constructor(readonly status: number) {
+    super(`FCM token exchange failed: HTTP ${status}`)
+    this.name = 'FcmTokenExchangeError'
+  }
+}
+
 /** Build the RS256 Google Service Account JWT. The header carries alg/typ; the payload carries
- *  iss (clientEmail), aud (tokenUrl), iat, exp and scope (without it Google answers 400
- *  invalid_scope). The signature is PKCS#1 v1.5 RSA / SHA-256. */
+ *  iss (clientEmail), aud (tokenUrl), iat, exp, and the required scope. The signature is
+ *  PKCS#1 v1.5 RSA / SHA-256. */
 export function fcmToken(config: FcmConfig, nowSeconds = Math.floor(Date.now() / 1000)): string {
   const tokenUrl = config.tokenUrl ?? DEFAULT_TOKEN_URL
   const header = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
@@ -79,7 +92,7 @@ export function fcmToken(config: FcmConfig, nowSeconds = Math.floor(Date.now() /
     aud: tokenUrl,
     iat: nowSeconds,
     exp: nowSeconds + 3600,
-    scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    scope: FCM_SCOPE,
   }))
   const signature = base64url(createSign('RSA-SHA256').update(`${header}.${payload}`).sign(config.privateKeyPem))
   return `${header}.${payload}.${signature}`
@@ -100,7 +113,7 @@ export class FcmTokenCache {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${encodeURIComponent(jwt)}`,
     })
-    if (!response.ok) throw new Error(`FCM token exchange failed: HTTP ${response.status}`)
+    if (!response.ok) throw new FcmTokenExchangeError(response.status)
     const body = (await response.json()) as { access_token: string; expires_in: number }
     this.token = body.access_token
     this.expiresAt = Date.now() + body.expires_in * 1000
@@ -162,7 +175,16 @@ export function createFcmSender(
   return async (fcmToken, data) => {
     let bearer: string
     try { bearer = await tokenCache.getToken(config, fetchImpl) }
-    catch { return { outcome: 'retryable', reason: 'token-exchange-error' } }
+    catch (err) {
+      // A 4xx token-exchange (bad key, missing scope, revoked service account)
+      // is a permanent credential error — retrying forever masks it. 429/5xx
+      // are transient; a network failure is retryable too.
+      if (err instanceof FcmTokenExchangeError) {
+        if (err.status === 429 || err.status >= 500) return { outcome: 'retryable', reason: `token-exchange-${err.status}` }
+        return { outcome: 'permanent', reason: `token-exchange-${err.status}` }
+      }
+      return { outcome: 'retryable', reason: 'token-exchange-error' }
+    }
     const body = buildFcmDataMessage(fcmToken, data, `live_${data.runRef}`, data.alert === '1' ? 'high' : 'normal')
     let response: Response
     try {

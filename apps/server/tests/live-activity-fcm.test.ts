@@ -3,8 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID, scryptSync } from 'node:crypto'
+import { generateKeyPairSync } from 'node:crypto'
 import { once } from 'node:events'
 import { createRemoteServer } from '../src/server.js'
+import { fcmToken, FCM_SCOPE, createFcmSender, FcmTokenCache } from '../src/fcm.js'
 import type { IdentityProvider } from '../src/xcodex-auth.js'
 import { ApiError } from '../src/store.js'
 import type { LiveActivityBinding, LiveActivityRecord } from '../src/store.js'
@@ -264,5 +266,59 @@ describe('Android FCM dual-channel delivery (design section 3.3)', () => {
     store.reportLiveActivity('host-1', { runRef: 'r-1', revision: 1, state: 'running', occurredAt: 1700000000123 })
     expect(fcmPushes).toHaveLength(1)
     expect(fcmPushes[0]!.data.state).toBe('running')
+  })
+})
+
+describe('fcmToken: the RS256 JWT must request the FCM scope', () => {
+  it('the payload carries scope = FCM_SCOPE (Google rejects 400 invalid_scope without it)', () => {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const config = {
+      projectId: 'test-project',
+      clientEmail: 'svc@test-project.iam.gserviceaccount.com',
+      privateKeyPem: privateKey.export({ type: 'pkcs1', format: 'pem' }) as string,
+    }
+    const jwt = fcmToken(config, 1_000_000)
+    const payload = JSON.parse(Buffer.from(jwt.split('.')[1]!, 'base64url').toString())
+    expect(payload.scope).toBe(FCM_SCOPE)
+  })
+
+  it('aud is the tokenUrl and iss is the service-account email', () => {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const config = {
+      projectId: 'test-project',
+      clientEmail: 'svc@test-project.iam.gserviceaccount.com',
+      privateKeyPem: privateKey.export({ type: 'pkcs1', format: 'pem' }) as string,
+      tokenUrl: 'https://oauth2.googleapis.com/token',
+    }
+    const jwt = fcmToken(config, 1_000_000)
+    const payload = JSON.parse(Buffer.from(jwt.split('.')[1]!, 'base64url').toString())
+    expect(payload.iss).toBe(config.clientEmail)
+    expect(payload.aud).toBe('https://oauth2.googleapis.com/token')
+  })
+})
+
+describe('createFcmSender: classify token-exchange failures', () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const config = {
+    projectId: 'test-project',
+    clientEmail: 'svc@test-project.iam.gserviceaccount.com',
+    privateKeyPem: privateKey.export({ type: 'pkcs1', format: 'pem' }) as string,
+  }
+  const fakeFetch = (status: number) => async () => new Response('{}', { status })
+
+  it('a 4xx token exchange is permanent, not a forever retry', async () => {
+    // A missing-scope / bad-key 400 must stop the retry loop, not mask it.
+    const sender = createFcmSender(config, new FcmTokenCache(), fakeFetch(400))
+    expect(await sender('fcm-token', { runRef: 'r', state: 'running', alert: '0' })).toEqual({ outcome: 'permanent', reason: 'token-exchange-400' })
+  })
+
+  it('a 429 token exchange is retryable', async () => {
+    const sender = createFcmSender(config, new FcmTokenCache(), fakeFetch(429))
+    expect(await sender('fcm-token', { runRef: 'r', state: 'running', alert: '0' })).toEqual({ outcome: 'retryable', reason: 'token-exchange-429' })
+  })
+
+  it('a 5xx token exchange is retryable', async () => {
+    const sender = createFcmSender(config, new FcmTokenCache(), fakeFetch(500))
+    expect(await sender('fcm-token', { runRef: 'r', state: 'running', alert: '0' })).toEqual({ outcome: 'retryable', reason: 'token-exchange-500' })
   })
 })
