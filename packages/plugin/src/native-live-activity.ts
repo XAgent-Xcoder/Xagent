@@ -12,6 +12,8 @@
  *  - ask_user_question tool/call → add to pendingQuestions, recompute
  *  - tool/result      → remove from pendingQuestions, recompute
  *  - turn/end         → terminal state (done/failed/stopped/ended), report, clear capture
+ *  - any other way a turn's reader goes away (session stops, session removed, follow stream
+ *    closes, tracker stop, a new turn/start) → the still-open turn is reported 'ended'
  *
  *  Recompute priority: pendingApprovals > 0 → 'waiting_approval',
  *  pendingQuestions > 0 → 'waiting_input', else 'running'.
@@ -54,6 +56,7 @@ export class NativeLiveActivityTracker {
   private readonly captures = new Map<string, Capture>()
   private readonly knownNative = new Set<string>()
   private readonly followControllers = new Map<string, AbortController>()
+  private readonly stopTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly controller = new AbortController()
   private rawGateway: LocalTypertGateway | undefined
   private reporter: ((report: LiveActivityStateReport) => void) | undefined
@@ -62,9 +65,11 @@ export class NativeLiveActivityTracker {
    *  one-shot at tracker start; $events has no baseline, so pre-existing sessions must be
    *  enumerated from the local gateway to fill knownNative. */
   private discovered = false
+  private readonly stopGraceMs: number
 
-  constructor(options: { reporter?: (report: LiveActivityStateReport) => void } = {}) {
+  constructor(options: { reporter?: (report: LiveActivityStateReport) => void; stopGraceMs?: number } = {}) {
     this.reporter = options.reporter
+    this.stopGraceMs = options.stopGraceMs ?? 5_000
   }
 
   setRawGateway(gateway: LocalTypertGateway): void {
@@ -84,6 +89,9 @@ export class NativeLiveActivityTracker {
   stop(): void {
     this.controller.abort()
     this.started = false
+    for (const timer of this.stopTimers.values()) clearTimeout(timer)
+    this.stopTimers.clear()
+    for (const [sessionId, capture] of this.captures) this.closeCapture(sessionId, capture)
     for (const c of this.followControllers.values()) c.abort()
     this.followControllers.clear()
     this.captures.clear()
@@ -177,18 +185,54 @@ export class NativeLiveActivityTracker {
     this.report(capture)
   }
 
+  /** Close an open turn as `ended`: bump the revision, report the terminal state and drop the
+   *  capture. Used whenever a turn is known to be over but its turn/end record was not seen, so
+   *  the Server never keeps a run at `running` forever. */
+  private closeCapture(sessionId: string, capture: Capture): void {
+    capture.state = 'ended'
+    capture.revision += 1
+    capture.occurredAt = Date.now()
+    capture.approvals.clear()
+    capture.questions.clear()
+    this.report(capture)
+    if (this.captures.get(sessionId) === capture) this.captures.delete(sessionId)
+  }
+
   private startFollow(sessionId: string, parentSignal: AbortSignal): void {
-    if (this.rawGateway === undefined || this.followControllers.has(sessionId)) return
+    if (this.rawGateway === undefined) return
+    // The session is running again: a pending stop would close the live turn as ended.
+    const timer = this.stopTimers.get(sessionId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.stopTimers.delete(sessionId)
+    }
+    if (this.followControllers.has(sessionId)) return
     const controller = new AbortController()
     this.followControllers.set(sessionId, controller)
     const signal = AbortSignal.any([parentSignal, controller.signal])
     void this.pumpFollow(sessionId, signal)
   }
 
+  /** The session reports not-running. Its turn/end record travels on the follow stream and can
+   *  arrive moments later, so keep the follow open for a short grace period; only a turn that is
+   *  still open afterwards is closed as `ended`. */
   private stopFollow(sessionId: string): void {
-    this.followControllers.get(sessionId)?.abort()
-    this.followControllers.delete(sessionId)
-    this.captures.delete(sessionId)
+    if (this.stopTimers.has(sessionId)) return
+    const controller = this.followControllers.get(sessionId)
+    const capture = this.captures.get(sessionId)
+    if (controller === undefined) {
+      if (capture !== undefined) this.closeCapture(sessionId, capture)
+      return
+    }
+    const timer = setTimeout(() => {
+      this.stopTimers.delete(sessionId)
+      this.followControllers.get(sessionId)?.abort()
+      this.followControllers.delete(sessionId)
+      const open = this.captures.get(sessionId)
+      if (open !== undefined) this.closeCapture(sessionId, open)
+    }, this.stopGraceMs)
+    timer.unref?.()
+    this.stopTimers.set(sessionId, timer)
   }
 
   /** A root native DSH session: no parent, not a subagent origin, and no managed projection.
@@ -294,6 +338,8 @@ export class NativeLiveActivityTracker {
         const eventType = str(event.type)
         const data = row(event.data) ?? {}
         if (eventType === 'turn/start') {
+          // A new turn in the same session means any capture still open here is over.
+          if (capture !== undefined) this.closeCapture(sessionId, capture)
           capture = {
             runRef: randomUUID(),
             sinceMs: Date.now(),
@@ -351,7 +397,11 @@ export class NativeLiveActivityTracker {
       // Swallow abort-induced cancels; log anything else for visibility.
       if (!signal.aborted) console.error('[xagent] pumpFollow', error)
     } finally {
-      this.captures.delete(sessionId)
+      // A follow that closed on its own (not aborted by stopFollow) leaves an open turn without
+      //  its reader: close it rather than leaving the run at `running` forever. A capture that a
+      //  newer follow owns is left alone.
+      const open = this.captures.get(sessionId)
+      if (open !== undefined && open === capture) this.closeCapture(sessionId, open)
     }
   }
 
