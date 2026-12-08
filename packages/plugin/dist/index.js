@@ -125882,7 +125882,7 @@ import { spawn as spawn5 } from "node:child_process";
 import { Buffer as Buffer2 } from "node:buffer";
 
 // packages/plugin/src/version.ts
-var PLUGIN_VERSION = "0.7.1-xagent.9";
+var PLUGIN_VERSION = "0.7.1-xagent.10";
 
 // packages/plugin/src/acp/adapters/cursor-process.ts
 var ACP_REQUEST_TIMEOUT_MS = 6e4;
@@ -128070,6 +128070,10 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
   rawGateway;
   reporter;
   started = false;
+  /** True once the startup session/list discovery has run (or failed). Discovery is a single
+   *  one-shot at tracker start; $events has no baseline, so pre-existing sessions must be
+   *  enumerated from the local gateway to fill knownNative. */
+  discovered = false;
   constructor(options = {}) {
     this.reporter = options.reporter;
   }
@@ -128091,6 +128095,7 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
     this.followControllers.clear();
     this.captures.clear();
     this.knownNative.clear();
+    this.discovered = false;
   }
   /** A session is "native DSH and known" when the global stream has announced it without a
    *  managedAgent field. track() requires this so a forged sessionId cannot get a runRef. */
@@ -128173,9 +128178,39 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
     this.followControllers.delete(sessionId);
     this.captures.delete(sessionId);
   }
+  /** A root native DSH session: no parent, not a subagent origin, and no managed projection.
+   *  Shared by the $events `added` handler and the startup session/list discovery so both use
+   *  the same native-root rule. Managed sessions merged into session/list carry a
+   *  projections.values.managedAgent identity and must be excluded. */
+  static isNativeRoot(summary3) {
+    if (summary3 === void 0) return false;
+    if (str(summary3.sessionId) === void 0) return false;
+    if (summary3.parentSessionId !== void 0) return false;
+    if (summary3.origin === "subagent") return false;
+    if (summary3.managedAgent !== void 0) return false;
+    return row2(row2(summary3.projections)?.values)?.managedAgent === void 0;
+  }
   async pumpGlobal(signal) {
     if (this.rawGateway === void 0) return;
     try {
+      if (!this.discovered) {
+        this.discovered = true;
+        try {
+          const result = await this.rawGateway.dispatch("session/list", { args: { _request: {} } }, signal);
+          const envelope = result.ok ? row2(result.value) : void 0;
+          const items = envelope !== void 0 && Array.isArray(envelope.items) ? envelope.items : void 0;
+          if (items !== void 0) {
+            for (const item of items) {
+              const summary3 = row2(item);
+              if (!_NativeLiveActivityTracker.isNativeRoot(summary3)) continue;
+              if (signal.aborted) break;
+              this.knownNative.add(summary3.sessionId);
+              if (summary3.running === true) this.startFollow(summary3.sessionId, signal);
+            }
+          }
+        } catch {
+        }
+      }
       const stream = await this.rawGateway.open("$events", { args: {} }, signal);
       for await (const frame of stream) {
         if (signal.aborted) break;
@@ -128185,10 +128220,9 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
         const args = Array.isArray(item.args) ? item.args : [];
         if (event === "api-session/added") {
           const summary3 = row2(args[0]);
-          const sessionId = str(summary3?.sessionId);
-          if (sessionId !== void 0 && summary3?.managedAgent === void 0) {
-            this.knownNative.add(sessionId);
-            if (summary3?.running === true) this.startFollow(sessionId, signal);
+          if (_NativeLiveActivityTracker.isNativeRoot(summary3)) {
+            this.knownNative.add(summary3.sessionId);
+            if (summary3.running === true) this.startFollow(summary3.sessionId, signal);
           }
         }
         if (event === "api-session/removed") {
@@ -128221,6 +128255,15 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
       for await (const frame of stream) {
         if (signal.aborted) break;
         const item = row2(frame);
+        if (item?.type === "snapshot") {
+          const restored = this.replaySnapshot(Array.isArray(item.records) ? item.records : []);
+          if (restored !== void 0) {
+            capture2 = restored;
+            this.captures.set(sessionId, capture2);
+            this.report(capture2);
+          }
+          continue;
+        }
         if (item?.type !== "event") continue;
         const event = row2(item.event);
         if (event === void 0) continue;
@@ -128280,6 +128323,52 @@ var NativeLiveActivityTracker = class _NativeLiveActivityTracker {
     } finally {
       this.captures.delete(sessionId);
     }
+  }
+  /** Replay the snapshot records a session/follow first frame carries, reconstructing the turn
+   *  that is still in progress when the snapshot was cut. Walks records in order applying the
+   *  same turn/start, turn/end, approval and question rules as the live loop, but accumulates
+   *  into a scratch capture instead of touching this.captures or reporting. Returns the
+   *  reconstructed capture only when the final turn is still open; a snapshot whose turns have
+   *  all ended yields undefined, so a previously-completed turn is never re-notified. */
+  replaySnapshot(records) {
+    let working;
+    for (const frame of records) {
+      const item = row2(frame);
+      if (item?.type !== "event") continue;
+      const event = row2(item.event);
+      if (event === void 0) continue;
+      const eventType = str(event.type);
+      const data2 = row2(event.data) ?? {};
+      if (eventType === "turn/start") {
+        working = { runRef: randomUUID8(), sinceMs: Date.now(), revision: 1, state: "running", occurredAt: Date.now(), approvals: /* @__PURE__ */ new Set(), questions: /* @__PURE__ */ new Set() };
+      } else if (eventType === "turn/end") {
+        working = void 0;
+      } else if (working === void 0) {
+        continue;
+      } else {
+        const approvalId = str(data2.id);
+        if (eventType === "approval/asked" && approvalId !== void 0) working.approvals.add(approvalId);
+        else if (eventType === "approval/decided" && approvalId !== void 0) working.approvals.delete(approvalId);
+        else if (eventType === "tool/call") {
+          const toolName = str(data2.name) ?? str(data2.toolName);
+          if (toolName === "ask_user_question") {
+            const callId = str(row2(row2(data2.message)?.source)?.callId) ?? str(data2.callId) ?? str(data2.id);
+            if (callId !== void 0) working.questions.add(callId);
+          }
+        } else if (eventType === "tool/result") {
+          const callId = str(row2(row2(data2.message)?.source)?.callId) ?? str(data2.callId) ?? str(data2.id);
+          if (callId !== void 0) working.questions.delete(callId);
+        }
+      }
+      if (working !== void 0) {
+        const state2 = working.approvals.size > 0 ? "waiting_approval" : working.questions.size > 0 ? "waiting_input" : "running";
+        if (state2 !== working.state) {
+          working.state = state2;
+          working.revision += 1;
+        }
+      }
+    }
+    return working;
   }
 };
 
