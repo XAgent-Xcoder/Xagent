@@ -24,6 +24,7 @@ import { registerControlRoute, type HostWebServerLike } from './control-route.js
 import { ControlStatusStream } from './control-stream.js'
 import type { PluginUpdateSnapshot } from './update-check.js'
 import type { SelfUpdateController, SelfUpdatePhase } from './self-update.js'
+import { PLUGIN_VERSION } from './version.js'
 import { codexBinaryCandidates } from './codex/domain.js'
 import { cursorBinaryCandidates } from './acp/gateway.js'
 import { defaultCheckExecutable, installOrConfigureBackend, isBuiltinAcpBackend } from './acp/backend-installer.js'
@@ -105,7 +106,7 @@ export class PluginControlRuntime {
       host: HostAuthorizationControl
     }>,
     /** Update-check snapshots merged into every `status` result; absent when the plugin is disabled. */
-    private readonly updates?: { snapshot(): PluginUpdateSnapshot | undefined },
+    private readonly updates?: { snapshot(): PluginUpdateSnapshot | undefined; check?(): Promise<void> },
     private readonly useDefaultStorage = false,
   ) {}
 
@@ -155,6 +156,14 @@ export class PluginControlRuntime {
         signal.throwIfAborted()
         if (endpoint === 'managedAgent.catalog') return ok({ items: (await this.managedAgents.catalog(signal)).map(({ sessionId, agentId }) => ({ sessionId, agentId })) })
         return ok(await this.managedAgents.invoke({ namespace: 'managedAgent', method: endpoint.split('.')[1]!, args: record(payload), signal }))
+      }
+      if (endpoint === 'update.check') {
+        // Manual check-for-newer: trigger one GitHub Releases lookup and return the fresh
+        // snapshot. Independent of the self-update controller — an install without a GitHub-link
+        // root can still check, it just can't apply (the UI keeps the manual release link).
+        if (this.updates?.check === undefined) throw new ClientModeError('METHOD_NOT_ALLOWED', 'Update checking is unavailable.')
+        await this.updates.check()
+        return ok({ update: this.updates.snapshot() ?? { currentVersion: PLUGIN_VERSION, latestVersion: PLUGIN_VERSION, checkedAt: Date.now() } })
       }
       if (endpoint.startsWith('update.')) {
         if (this.selfUpdate === undefined) throw new ClientModeError('METHOD_NOT_ALLOWED', 'Self-update is unavailable for this installation.')

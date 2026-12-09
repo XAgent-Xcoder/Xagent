@@ -1,6 +1,7 @@
 import { createBrowserLogin } from './browser-login.js'
 import { createHostPairingPanel } from './pairing.js'
 import { createServerNotice } from './server-notice.js'
+import { createDeviceManagement } from './device-management.js'
 import { renderBodyPortal } from './portal.js'
 import QRCode from 'qrcode'
 import type { Translate } from '../client-locale.js'
@@ -33,6 +34,7 @@ import type {
 export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalRenderer) {
   const BrowserLogin = createBrowserLogin(React)
   const ServerNotice = createServerNotice(React)
+  const DeviceManagement = createDeviceManagement(React)
   const HostPairingPanel = createHostPairingPanel(React)
   const RemoteProgressView = createRemoteProgressView(React)
 
@@ -167,22 +169,9 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     // The self-update phase the footer button renders: idle / downloading / verifying / installing /
     // awaiting_restart / failed. It is read straight from the status payload's `selfUpdate` field
     // (merged by the control runtime), so no extra subscribe is needed — the SSE status stream
-    // already pushes every phase transition. A local busy flag tracks the in-flight `update.start`
-    // call so a double-click can't fire a second install while the first is settling.
+    // already pushes every phase transition. A local busy flag tracks the in-flight
+    // `update.check` / `update.start` calls so a double-click can't fire twice.
     const [selfUpdateBusy, setSelfUpdateBusy] = React.useState(false)
-    const startSelfUpdate = React.useCallback(async () => {
-      const latest = status?.update?.latestVersion
-      if (latest === undefined || selfUpdateBusy) return
-      setSelfUpdateBusy(true)
-      try {
-        await props.control('update.start', { version: latest })
-      } catch {
-        // The control endpoint already surfaced a failed phase via `selfUpdate.phase`; the status
-        // stream re-pushes it and the footer flips to the failed state. No separate error to render.
-      } finally {
-        setSelfUpdateBusy(false)
-      }
-    }, [props.control, status?.update?.latestVersion, selfUpdateBusy])
     // Remain undecided until local credentials or an explicit auth rejection
     // establish that login is required. Network failures are not sign-outs.
     const [needsAuthorization, setNeedsAuthorization] = React.useState<boolean | undefined>(undefined)
@@ -1094,6 +1083,23 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     // The in-plugin self-update phase; 'idle' before the first `update.start` or for installs
     // without a wired controller (the button stays a plain "Update" that triggers the flow).
     const selfUpdatePhase = status?.selfUpdate?.phase ?? 'idle'
+    const selfUpdateActive = selfUpdatePhase !== 'idle' && selfUpdatePhase !== 'failed'
+    const handleUpdateButtonClick = React.useCallback(async () => {
+      if (selfUpdateBusy || selfUpdateActive) return
+      if (localUpdateAvailable) {
+        const latest = status?.update?.latestVersion ?? ''
+        if (!window.confirm(t('updateConfirmPrompt', { latest, current: status?.update?.currentVersion ?? '' }))) return
+        setSelfUpdateBusy(true)
+        try { await props.control('update.start', { version: latest }) } catch { /* phase surfaced via status stream */ }
+        finally { setSelfUpdateBusy(false) }
+        return
+      }
+      // No update available yet: trigger a manual check. If a newer release is found, the button
+      // flips to the update prompt automatically; if not, the status stream re-pushes idle.
+      setSelfUpdateBusy(true)
+      try { await props.control('update.check') } catch { /* no update info, or network failure */ }
+      finally { setSelfUpdateBusy(false) }
+    }, [props.control, selfUpdateBusy, selfUpdateActive, localUpdateAvailable, status?.update?.latestVersion, status?.update?.currentVersion, t])
     const deviceUpdateAvailable = (device: RemoteDevice): boolean =>
       updateInfo !== undefined
       && device.clientVersion !== undefined
@@ -1380,32 +1386,40 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                         linked: connectedCount > 0 || status?.connected === true,
                         expiresAt: status?.host?.recoveryExpiresAt ?? status?.network?.recoveryExpiresAt, t,
                       })),
-                    updateNotice === undefined ? null : status?.selfUpdate !== undefined
-                      ? React.createElement('button', {
-                        className: `xcodexRemoteAccountUpdate${selfUpdatePhase === 'awaiting_restart' ? ' isAwaiting' : ''}${selfUpdatePhase === 'failed' ? ' isFailed' : ''}`,
-                        type: 'button',
-                        disabled: selfUpdateBusy || localUpdateAvailable === false,
-                        onClick: () => void startSelfUpdate(),
-                        title: updateNotice,
-                      }, (() => {
-                        switch (selfUpdatePhase) {
-                          case 'downloading': case 'verifying': case 'installing': return t('selfUpdateInstalling')
-                          case 'awaiting_restart': return t('selfUpdateAwaitingRestart')
-                          case 'active': return t('selfUpdateActive')
-                          case 'failed': return t('selfUpdateFailed')
-                          default: return t('selfUpdateButton')
-                        }
-                      })())
+                    (() => {
+                      // In-flight self-update phases: the button mirrors progress and is not clickable.
+                      if (selfUpdatePhase === 'downloading' || selfUpdatePhase === 'verifying' || selfUpdatePhase === 'installing') {
+                        return React.createElement('button', { className: 'xcodexRemoteAccountUpdate isBusy', type: 'button', disabled: true, title: t('selfUpdateChecking') }, t('selfUpdateInstalling'))
+                      }
+                      if (selfUpdatePhase === 'awaiting_restart') {
+                        return React.createElement('button', { className: 'xcodexRemoteAccountUpdate isAwaiting', type: 'button', disabled: true, title: t('selfUpdateAwaitingRestart') }, t('selfUpdateAwaitingRestart'))
+                      }
+                      if (selfUpdatePhase === 'active') {
+                        return React.createElement('button', { className: 'xcodexRemoteAccountUpdate isDone', type: 'button', disabled: true, title: t('selfUpdateActive') }, t('selfUpdateActive'))
+                      }
                       // A non-GitHub-link install (npm pack, manual copy, dsh-TUI) has no self-update
                       // controller, so `status.selfUpdate` is absent. Keep the manual GitHub-Release
-                      // link rather than a dead button that swallows METHOD_NOT_ALLOWED.
-                      : React.createElement('a', {
-                        className: 'xcodexRemoteAccountUpdate',
-                        href: 'https://github.com/XAgent-Xcoder/Xagent/releases',
-                        target: '_blank',
-                        rel: 'noreferrer',
-                        title: updateNotice,
-                      }, t('updateAvailableShort', { version: updateInfo?.latestVersion ?? '' })),
+                      // link rather than a dead button that would swallow METHOD_NOT_ALLOWED.
+                      if (status?.selfUpdate === undefined) {
+                        return localUpdateAvailable ? React.createElement('a', {
+                          className: 'xcodexRemoteAccountUpdate',
+                          href: 'https://github.com/XAgent-Xcoder/Xagent/releases',
+                          target: '_blank',
+                          rel: 'noreferrer',
+                          title: updateNotice,
+                        }, t('updateAvailableShort', { version: updateInfo?.latestVersion ?? '' })) : null
+                      }
+                      // Controller present: three steady states.
+                      if (selfUpdatePhase === 'failed') {
+                        return React.createElement('button', { className: 'xcodexRemoteAccountUpdate isFailed', type: 'button', disabled: selfUpdateBusy, onClick: () => void handleUpdateButtonClick(), title: t('selfUpdateFailed') }, t('selfUpdateFailed'))
+                      }
+                      if (localUpdateAvailable) {
+                        return React.createElement('button', { className: 'xcodexRemoteAccountUpdate', type: 'button', disabled: selfUpdateBusy, onClick: () => void handleUpdateButtonClick(), title: t('updateCheckTitle', { label: t('selfUpdateButton') }) }, t('selfUpdateButton'))
+                      }
+                      // Up to date, or never checked. Either way the click re-checks manually.
+                      const checked = updateInfo !== undefined
+                      return React.createElement('button', { className: 'xcodexRemoteAccountUpdate', type: 'button', disabled: selfUpdateBusy, onClick: () => void handleUpdateButtonClick(), title: t('updateCheckTitle', { label: checked ? t('selfUpdateUpToDate') : t('selfUpdateNotChecked') }) }, checked ? t('selfUpdateUpToDate') : t('selfUpdateNotChecked'))
+                    })(),
                     props.openSettings === undefined ? null : React.createElement('button', {
                       type: 'button', className: 'xcodexRemoteAccountSettings',
                       onClick: props.openSettings,
@@ -1414,7 +1428,8 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                     React.createElement('button', {
                       type: 'button', className: 'xcodexRemoteAccountExit', disabled: busy,
                       onClick: () => void logoutRemote(),
-                    }, t('exitRemoteAccount')))) : null)
+                    }, t('exitRemoteAccount'))),
+                  React.createElement(DeviceManagement, { control: props.control, t, busy, localDeviceId: status?.host?.deviceId })) : null)
                 : React.createElement('section', { className: 'xcodexRemoteBrowser', 'aria-label': t('chooseDirectory') },
                   React.createElement('div', { className: 'xcodexRemoteSectionHeading xcodexRemoteWorkspaceHeading' },
                     React.createElement('strong', null, t(addingWorkspace
