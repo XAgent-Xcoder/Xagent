@@ -23,6 +23,7 @@ import {
   type OAuthProviderInfo,
   type OAuthQrPollResult,
   type OAuthQrSession,
+  type ServerHostDevice,
 } from './server-api.js'
 import { HostServerConnection } from './server-connection.js'
 import { ServerCredentialStore } from './server-credentials.js'
@@ -421,6 +422,20 @@ export class HostPluginRuntime {
       throw new ServerApiError('SERVER_NOT_CONFIGURED', 'Configure serverUrl before reconnecting.', false)
     }
     this.serverConnection.reconnect()
+  }
+
+  /** Account-level device management. The caller's device bearer authorizes the whole roster. */
+  async listAccountDevices(signal?: AbortSignal): Promise<ServerHostDevice[]> {
+    if (!this.serverApi) throw new ServerApiError('SERVER_NOT_CONFIGURED', 'Configure the Server before managing devices.', false)
+    return this.serverApi.listAccountDevices(signal)
+  }
+  async renameAccountDevice(deviceId: string, name: string, signal?: AbortSignal): Promise<ServerHostDevice> {
+    if (!this.serverApi) throw new ServerApiError('SERVER_NOT_CONFIGURED', 'Configure the Server before managing devices.', false)
+    return this.serverApi.renameAccountDevice(deviceId, name, signal)
+  }
+  async removeAccountDevice(deviceId: string, signal?: AbortSignal): Promise<void> {
+    if (!this.serverApi) throw new ServerApiError('SERVER_NOT_CONFIGURED', 'Configure the Server before managing devices.', false)
+    await this.serverApi.removeAccountDevice(deviceId, signal)
   }
 
   async browserLogin(action: 'start' | 'poll' | 'cancel', requestId?: string) {

@@ -144,6 +144,10 @@ export interface HostAuthorizationControl {
   hasStoredAuthorization?(): Promise<boolean>
   reconnectHost(): void
   clearHostAuthorization(): Promise<void>
+  /** Account-level device management; the Host's own device bearer authorizes the roster. */
+  listAccountDevices?(signal?: AbortSignal): Promise<ServerHostDevice[]>
+  renameAccountDevice?(deviceId: string, name: string, signal?: AbortSignal): Promise<ServerHostDevice>
+  removeAccountDevice?(deviceId: string, signal?: AbortSignal): Promise<void>
   localHarnessVersion?(): string | undefined
   authorizeHostAsOwned(accessToken: string, account?: string): Promise<unknown>
   authorizeHostWithAccount(email: string, password: string): Promise<unknown>

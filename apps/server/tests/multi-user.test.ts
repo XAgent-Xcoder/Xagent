@@ -88,6 +88,46 @@ it('revokes the disabled user and live connections without affecting another use
  expect((await api('/account/devices',ub.token)).data.items).toHaveLength(1)
 })
 
+it('manages account devices with a device bearer: list, rename, remove sibling, self-lockout, cross-account 404', async () => {
+  // A Host device (the caller) and two siblings on the same account, plus one device on a
+  // different account that must never be visible or removable.
+  const ua = await login('a@example.com'), ub = await login('b@example.com')
+  const hostA = await device(ua.token, 'host')       // the device bearer that drives management
+  const siblingA = await device(ua.token, 'client')  // removable by hostA
+  const orphanA = await device(ua.token, 'client')   // another same-account sibling
+  const otherB = await device(ub.token, 'client')    // cross-account, invisible to hostA
+  // Device bearer lists the account's devices — not just the login-session cookie.
+  const listing = (await api('/account/devices', hostA.accessToken)).data
+  expect(listing.items.map((d: any) => d.deviceId).sort()).toEqual([hostA.deviceId, siblingA.deviceId, orphanA.deviceId].sort())
+  expect(listing.items.some((d: any) => d.deviceId === otherB.deviceId)).toBe(false)
+  // The descriptor carries the fields the UI renders: name, platform, role, online, lastSeenAt.
+  const siblingRow = listing.items.find((d: any) => d.deviceId === siblingA.deviceId)
+  expect({ name: siblingRow.name, platform: siblingRow.platform, role: siblingRow.role, online: siblingRow.online, lastSeenAt: siblingRow.lastSeenAt }).toEqual({ name: 'fixture-device', platform: 'linux', role: 'client', online: false, lastSeenAt: 0 })
+  // Rename a same-account sibling with the device bearer.
+  expect((await api('/devices/' + siblingA.deviceId + '/name', hostA.accessToken, { name: 'Phone' })).status).toBe(200)
+  expect((await api('/account/devices', hostA.accessToken)).data.items.find((d: any) => d.deviceId === siblingA.deviceId).name).toBe('Phone')
+  // Cross-account rename is a 404 (no existence leak).
+  expect((await api('/devices/' + otherB.deviceId + '/name', hostA.accessToken, { name: 'hijack' })).status).toBe(404)
+  // Self-removal through the generic route is a 409 — self goes through /devices/self only.
+  const selfGeneric = await fetch(base + '/api/v1/devices/' + hostA.deviceId, { method: 'DELETE', headers: { Authorization: 'Bearer ' + hostA.accessToken } })
+  expect(selfGeneric.status).toBe(409)
+  // Remove a sibling with the device bearer; the sibling's direct/Relay connection drops and its
+  // refresh token stops working, while the other same-account sibling is untouched.
+  const siblingConn = await socket(siblingA)
+  expect((await api('/devices/' + siblingA.deviceId, hostA.accessToken, undefined, 'DELETE')).data).toEqual({ status: 'revoked', deviceId: siblingA.deviceId })
+  // The revoked device can no longer refresh its credentials…
+  expect((await api('/auth/refresh', undefined, { deviceId: siblingA.deviceId, refreshToken: siblingA.refreshToken })).status).toBe(401)
+  // …and the store's revoke teardown closed its live connection (the acceptance's "直连断开").
+  let closed = false
+  for (let i = 0; i < 100; i++) { if (siblingConn.ws.readyState !== 1) { closed = true; break } await new Promise(r => setTimeout(r, 20)) }
+  expect(closed).toBe(true)
+  // The orphan sibling on the same account is still listed and still works.
+  expect((await api('/account/devices', hostA.accessToken)).data.items.map((d: any) => d.deviceId).sort()).toEqual([hostA.deviceId, orphanA.deviceId].sort())
+  // Cross-account removal is a 404.
+  expect((await api('/devices/' + otherB.deviceId, hostA.accessToken, undefined, 'DELETE')).status).toBe(404)
+  siblingConn.ws.terminate()
+})
+
 it('accepts the existing PC plugin and client API login/register/discovery without protocol changes',async()=>{
  const host=new HostServerApi(base,new ServerCredentialStore(join(dir,'plugin-host')))
  const client=new ClientServerApi(base,new ServerCredentialStore(join(dir,'plugin-client')))

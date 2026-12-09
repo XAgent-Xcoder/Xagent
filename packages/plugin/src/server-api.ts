@@ -184,6 +184,26 @@ export class HostServerApi {
     }
   }
 
+  /** Every device bound to this account, from the account endpoint — hosts and phones alike. */
+  async listAccountDevices(signal?: AbortSignal): Promise<ServerHostDevice[]> {
+    const result = await this.request<{ items?: unknown }>('/api/v1/account/devices', { signal })
+    if (!Array.isArray(result.items)) throw new ServerApiError('INVALID_MESSAGE', 'The Server returned an invalid device list.', false)
+    return result.items.map(parseAuthorizedPeer)
+  }
+
+  /** Rename a same-account device; the caller's device bearer authorizes it. */
+  async renameAccountDevice(deviceId: string, name: string, signal?: AbortSignal): Promise<ServerHostDevice> {
+    const result = await this.request<unknown>(`/api/v1/devices/${encodeURIComponent(deviceId)}/name`, {
+      method: 'POST', body: JSON.stringify({ name }), signal,
+    })
+    return parseAuthorizedPeer(result)
+  }
+
+  /** Remove a same-account device from the account (its connections, refresh, and push). */
+  async removeAccountDevice(deviceId: string, signal?: AbortSignal): Promise<void> {
+    await this.request<unknown>(`/api/v1/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE', signal })
+  }
+
   async authorizeWithAccount(
     identity: HostIdentity,
     email: string,

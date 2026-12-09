@@ -243,6 +243,18 @@ export class PluginControlRuntime {
         if (action !== 'start' && typeof value.requestId !== 'string') throw new ClientModeError('INVALID_MESSAGE', 'Login request ID required.')
         return ok(await target.browserLogin(action, value.requestId as string | undefined))
       }
+      if (endpoint === 'host.account.device.list' || endpoint === 'host.account.device.rename' || endpoint === 'host.account.device.remove') {
+        if (this.host === undefined) throw new ClientModeError('METHOD_NOT_ALLOWED', 'Device management is Host-only.')
+        if (endpoint === 'host.account.device.list') return ok(await this.host.listAccountDevices?.(signal) ?? [])
+        const value = record(payload)
+        if (typeof value.deviceId !== 'string' || value.deviceId === '') throw new ClientModeError('INVALID_MESSAGE', 'A device ID is required.')
+        if (endpoint === 'host.account.device.rename') {
+          if (typeof value.name !== 'string' || value.name.trim() === '') throw new ClientModeError('INVALID_MESSAGE', 'A device name is required.')
+          return ok(await this.host.renameAccountDevice?.(value.deviceId, value.name.trim(), signal))
+        }
+        await this.host.removeAccountDevice?.(value.deviceId, signal)
+        return ok({ status: 'removed', deviceId: value.deviceId })
+      }
       if (this.client !== undefined) return this.client.handleControl(endpoint, payload, signal)
 
       if (endpoint === 'devices') return ok([])

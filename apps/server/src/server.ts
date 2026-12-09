@@ -274,6 +274,28 @@ export function createRemoteServer(config: Config) {
     if (sessions.get(key) !== session) throw new ApiError('ACCOUNT_AUTH_REQUIRED', 401)
     return session.userId
   }
+  /**
+   * Account auth that also recognizes a *device* bearer. The web login page reaches the account
+   * routes with a session cookie; the plugin (Desktop/Host) authenticates with its own device
+   * access token and must be able to manage the same account's devices — list, rename, and remove
+   * the others. When the Bearer is a valid device credential, resolve it to the account it belongs
+   * to and surface its own deviceId so a caller can be told apart from a plain login session. A
+   * token that is neither a live session nor a valid device still 401s.
+   */
+  async function accountAuthDevice(req: IncomingMessage): Promise<{ userId: string; deviceId: string | undefined }> {
+    const key = hash(token(req))
+    const session = sessions.get(key)
+    if (session && session.expires > Date.now()) {
+      await identities?.ensure(session.userId)
+      if (sessions.get(key) === session) return { userId: session.userId, deviceId: undefined }
+      sessions.delete(key)
+    }
+    // Fall back to a device bearer; authenticate() throws DEVICE_REVOKED / AUTH_REQUIRED, which
+    // the route handler maps to 401 exactly as the session path does.
+    const device = store.authenticate(token(req))
+    await identities?.ensure(device.ownerId)
+    return { userId: device.ownerId, deviceId: device.descriptor.deviceId }
+  }
   async function deviceAuth(req: IncomingMessage) {
     if (!req.headers.authorization?.startsWith('Bearer ')) throw new ApiError('AUTH_REQUIRED', 401)
     const bearer = req.headers.authorization.slice(7), device = store.authenticate(bearer)
@@ -451,7 +473,7 @@ export function createRemoteServer(config: Config) {
       sessions.delete(hash(token(req))); res.setHeader('Set-Cookie', cookie('', 0)); json(res, 200, { status: 'ok' }); return
     }
     if (method === 'GET' && path === '/api/v1/account/devices') {
-      const userId = await accountAuth(req); json(res, 200, { items: store.list(userId).map(descriptor), serverUrl: url.origin, transport: 'webrtc' }); return
+      const { userId } = await accountAuthDevice(req); json(res, 200, { items: store.list(userId).map(descriptor), serverUrl: url.origin, transport: 'webrtc' }); return
     }
     if (method === 'POST' && (path === '/api/v1/devices/register' || path === '/api/v1/devices/register-owned-role')) {
       const source = path.endsWith('register-owned-role') ? await deviceAuth(req) : undefined
@@ -488,11 +510,25 @@ export function createRemoteServer(config: Config) {
     }
     const renameMatch = /^\/api\/v1\/devices\/([^/]+)\/name$/.exec(path)
     if (method === 'POST' && renameMatch) {
-      const ownerId = await accountAuth(req)
-      store.owned(renameMatch[1]!, ownerId)
+      const { userId } = await accountAuthDevice(req)
+      store.owned(renameMatch[1]!, userId)
       const { name } = z.object({ name: z.string().trim().min(1).max(80) }).parse(await body(req))
       store.rename(renameMatch[1]!, name)
       json(res, 200, descriptor(store.get(renameMatch[1]!))); return
+    }
+    // "从账号移除": a device revokes a sibling on the same account. Self-removal stays on
+    // DELETE /devices/self (checked above, literal path), so this generic route also refuses a
+    // caller's own deviceId as a 409 rather than a silent success — a mis-click can't log the user
+    // out of the machine they're on. Ownership is re-checked by store.owned(), so a cross-account
+    // target is a 404, not a 403 that leaks the device's existence.
+    const removeMatch = /^\/api\/v1\/devices\/([^/]+)$/.exec(path)
+    if (method === 'DELETE' && removeMatch) {
+      const { userId, deviceId } = await accountAuthDevice(req)
+      const target = removeMatch[1]!
+      if (target === deviceId) throw new ApiError('INVALID_MESSAGE', 409)
+      store.owned(target, userId)
+      store.revoke(target)
+      json(res, 200, { status: 'revoked', deviceId: target }); return
     }
     const match = /^\/api\/v1\/devices\/([^/]+)(\/presence)?$/.exec(path)
     if (method === 'GET' && match) {

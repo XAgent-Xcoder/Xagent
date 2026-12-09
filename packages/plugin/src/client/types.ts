@@ -122,6 +122,16 @@ export interface RemoteDevice {
   harnessVersion?: string
 }
 
+/** A device on the current account, as listed for the 本机 → 设备管理 panel. */
+export interface AccountDevice {
+  deviceId: string
+  name: string
+  platform: string
+  online: boolean
+  lastSeenAt?: number
+  role?: 'host' | 'client'
+}
+
 export interface OAuthQrSession {
   qrId: string
   scanUrl: string
