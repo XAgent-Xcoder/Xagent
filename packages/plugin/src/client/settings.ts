@@ -86,6 +86,7 @@ export function createRemotePluginOptions(React: ClientReact) {
     // after the first fetch. Rename/remove run through the host's own device bearer.
     const [accountDevices, setAccountDevices] = React.useState<AccountDevice[] | undefined>(undefined)
     const [renaming, setRenaming] = React.useState<string | undefined>(undefined)
+    const [deviceError, setDeviceError] = React.useState<string | undefined>(undefined)
 
     // Inline Sign-In state (folds/unfolds inside the settings card without modal dialog)
     const [signInOpen, setSignInOpen] = React.useState(false)
@@ -147,10 +148,18 @@ export function createRemotePluginOptions(React: ClientReact) {
       setHostName(status?.deviceName ?? '')
       setHostDeviceId(status?.host?.deviceId ?? '')
       // The device roster is a Host-local management view; fetch it only when the Host is
-      // authorized, and swallow failures so the rest of the panel stays usable.
-      setAccountDevices(status?.host?.authorized === true
-        ? await props.control<AccountDevice[]>('host.account.device.list').catch(() => [])
-        : [])
+      // authorized. Distinguish a fetch failure from a genuinely empty account: an empty list
+      // means "no other devices", a failure means the Server was unreachable and must not be
+      // misreported as an empty account.
+      if (status?.host?.authorized === true) {
+        setAccountDevices(await props.control<AccountDevice[]>('host.account.device.list').catch(() => {
+          setDeviceError(t('deviceListError'))
+          return []
+        }))
+      } else {
+        setAccountDevices([])
+        setDeviceError(undefined)
+      }
     }
 
     const renameDevice = React.useCallback(async (device: AccountDevice) => {
@@ -677,7 +686,9 @@ export function createRemotePluginOptions(React: ClientReact) {
           return React.createElement('li', { key: device.deviceId, className: 'xcodexRemoteDeviceRow' }, identity, actions)
         }),
         accountDevices === undefined ? React.createElement('li', { className: 'xcodexRemoteDeviceEmpty' }, t('deviceListLoading')) : null,
-        accountDevices?.length === 0 ? React.createElement('li', { className: 'xcodexRemoteDeviceEmpty' }, t('noDevices')) : null))
+        deviceError !== undefined ? React.createElement('li', { className: 'xcodexRemoteDeviceEmpty', role: 'alert' }, deviceError) : null,
+        accountDevices !== undefined && deviceError === undefined && accountDevices.length === 0
+          ? React.createElement('li', { className: 'xcodexRemoteDeviceEmpty' }, t('noDevices')) : null))
 
     if (settingsView?.config.managedAgents?.enabled === true) return React.createElement('div', {
       className: 'xcodexRemotePluginCard xcodexRemotePluginModern xagentAccountPanel', 'data-xcodex-remote-settings': '',
@@ -693,8 +704,8 @@ export function createRemotePluginOptions(React: ClientReact) {
             React.createElement('div', null, React.createElement('dt', null, t('hostName')), React.createElement('dd', null, hostName || '—')),
             React.createElement('div', null, React.createElement('dt', null, t('connection')), React.createElement('dd', null, connectionStatusLabel(hostStatus, t))),
             React.createElement('div', null, React.createElement('dt', null, t('serverUrl')), React.createElement('dd', null, serverUrl))),
-          deviceManagementSection,
           React.createElement('button', { type: 'button', disabled: busy, onClick: () => { void logout() } }, t(busy ? 'signingOut' : 'signOut'))),
+      association !== undefined ? deviceManagementSection : null,
       error === undefined ? null : React.createElement('p', { role: 'alert' }, error))
 
     const orderedQrProviders = [...oauthProviders].sort((a, b) =>
@@ -797,13 +808,12 @@ export function createRemotePluginOptions(React: ClientReact) {
           ? React.createElement('p', { className: 'xcodexRemoteSettingsState' }, error ?? t('loadingSettings'))
           : association !== undefined
             ? React.createElement('div', { className: 'xcodexRemoteSettings' },
-              React.createElement('div', { className: 'xcodexRemoteSettingsTop' },
-                React.createElement('div', { className: 'xcodexRemoteAssociation' },
-                  React.createElement('span', null, t(association.account === undefined ? 'authorization' : 'account')),
-                  React.createElement('strong', null, association.account === undefined ? t('authorizationComplete') : displayRemoteAccount(association.account)),
-                  React.createElement('p', null, association.account === undefined
-                    ? serverUrl
-                    : t('authorizedOn', { role: 'Remote', serverUrl })))),
+              React.createElement('div', { className: 'xcodexRemoteAssociation' },
+                React.createElement('span', null, t(association.account === undefined ? 'authorization' : 'account')),
+                React.createElement('strong', null, association.account === undefined ? t('authorizationComplete') : displayRemoteAccount(association.account)),
+                React.createElement('p', null, association.account === undefined
+                  ? serverUrl
+                  : t('authorizedOn', { role: 'Remote', serverUrl }))),
               deviceManagementSection,
               React.createElement('div', { className: 'xcodexRemoteHostIdentity' },
                 React.createElement('div', null,

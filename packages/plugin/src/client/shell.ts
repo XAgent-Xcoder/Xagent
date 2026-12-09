@@ -167,10 +167,10 @@ export function installStyle(clientModuleId: string): () => void {
     .xagentAccountFacts div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l2); }
     .xagentAccountFacts dt { color: var(--dsw-alias-label-secondary); }
     .xagentAccountFacts dd { min-width: 0; margin: 0; }
-    .xcodexRemoteDeviceManagement { margin: 16px 0 8px; }
-    .xcodexRemoteDeviceManagement h3 { margin: 0 0 10px; color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 600; letter-spacing: .02em; }
-    .xcodexRemoteDeviceList { list-style: none; margin: 0; padding: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; overflow: hidden; }
-    .xcodexRemoteDeviceRow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--dsw-alias-border-l2); }
+    .xcodexRemoteDeviceManagement { margin: 20px 0 8px; padding: 16px 16px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); }
+    .xcodexRemoteDeviceManagement h3 { margin: 0 0 14px; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 600; }
+    .xcodexRemoteDeviceList { list-style: none; margin: 0; padding: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; overflow: hidden; background: var(--dsw-alias-bg-layer-1); }
+    .xcodexRemoteDeviceRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--dsw-alias-border-l2); }
     .xcodexRemoteDeviceRow:first-child { border-top: 0; }
     .xcodexRemoteDeviceIdentity { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; column-gap: 10px; row-gap: 2px; min-width: 0; }
     .xcodexRemoteDeviceDot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }

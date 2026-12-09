@@ -2498,6 +2498,7 @@ If a code was sent, recover the original submission without changing it.`,
     removeDevice: "Remove",
     deviceManagement: "Device management",
     deviceListLoading: "Loading devices\u2026",
+    deviceListError: "Could not load the device list. Check the Server connection and retry.",
     noDevices: "No other devices on this account.",
     renameDevicePrompt: "New name for {name}?",
     removeDeviceConfirm: "Remove {name} from the account? It loses access to all hosts and further pushes. Workspaces and chat history are kept.",
@@ -2871,6 +2872,7 @@ If a code was sent, recover the original submission without changing it.`,
     removeDevice: "\u79FB\u9664",
     deviceManagement: "\u8BBE\u5907\u7BA1\u7406",
     deviceListLoading: "\u52A0\u8F7D\u8BBE\u5907\u5217\u8868\u2026",
+    deviceListError: "\u52A0\u8F7D\u8BBE\u5907\u5217\u8868\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u670D\u52A1\u5668\u8FDE\u63A5\u540E\u91CD\u8BD5\u3002",
     noDevices: "\u8BE5\u8D26\u53F7\u4E0B\u6CA1\u6709\u5176\u4ED6\u8BBE\u5907\u3002",
     renameDevicePrompt: "\u5C06 {name} \u91CD\u547D\u540D\u4E3A\uFF1F",
     removeDeviceConfirm: "\u5C06 {name} \u4ECE\u8D26\u53F7\u79FB\u9664\uFF1F\u5B83\u5C06\u5931\u53BB\u5BF9\u672C\u8D26\u53F7\u6240\u6709\u4E3B\u673A\u7684\u8BBF\u95EE\u548C\u540E\u7EED\u63A8\u9001\u3002\u5DE5\u4F5C\u533A\u4E0E\u804A\u5929\u5386\u53F2\u4FDD\u7559\u3002",
@@ -3741,7 +3743,7 @@ If a code was sent, recover the original submission without changing it.`,
         subscribeStatus,
         getStatusSnapshot,
         getStatusSnapshot
-      ), [open, setOpen] = React.useState(props.view === "page"), [serverUrl, setServerUrl] = React.useState(""), [savingServer, setSavingServer] = React.useState(!1), [editingServer, setEditingServer] = React.useState(!1), serverDraftEdited = React.useRef(!1), [remoteToolsBusy, setRemoteToolsBusy] = React.useState(!1), [remoteToolsEnabled, setRemoteToolsEnabled] = React.useState(!0), [associations, setAssociations] = React.useState({}), [loaded, setLoaded] = React.useState(!1), [writable, setWritable] = React.useState(!1), [busy, setBusy] = React.useState(!1), [terminalEnabled, setTerminalEnabled] = React.useState(!1), [debugBusy, setDebugBusy] = React.useState(!1), [debugLogging, setDebugLogging] = React.useState(!1), [resetBusy, setResetBusy] = React.useState(!1), [retryStartupBusy, setRetryStartupBusy] = React.useState(!1), [terminalBusy, setTerminalBusy] = React.useState(!1), [acpBackends, setAcpBackends] = React.useState([]), [acpAvailability, setAcpAvailability] = React.useState({}), [acpChecking, setAcpChecking] = React.useState({}), [acpInstalling, setAcpInstalling] = React.useState({}), [acpCheckResults, setAcpCheckResults] = React.useState({}), [reconnectBusy, setReconnectBusy] = React.useState(!1), [hostStatus, setHostStatus] = React.useState(void 0), [hostName, setHostName] = React.useState(""), [hostDeviceId, setHostDeviceId] = React.useState(""), [notice, setNotice] = React.useState(void 0), [error, setError] = React.useState(void 0), [settingsView, setSettingsView] = React.useState(void 0), [accountDevices, setAccountDevices] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), [signInOpen, setSignInOpen] = React.useState(!1), [loginEmail, setLoginEmail] = React.useState(""), [loginPassword, setLoginPassword] = React.useState(""), [loginMethod, setLoginMethod] = React.useState("password"), [oauthProviders, setOAuthProviders] = React.useState([]), [providersLoading, setProvidersLoading] = React.useState(!1), [providersFailed, setProvidersFailed] = React.useState(!1), [pairingServerUrl, setPairingServerUrl] = React.useState(void 0), [qrSession, setQrSession] = React.useState(void 0), [qrImage, setQrImage] = React.useState(void 0), [qrExpired, setQrExpired] = React.useState(!1), [qrFailed, setQrFailed] = React.useState(!1), [qrBusy, setQrBusy] = React.useState(!1), [qrCompleted, setQrCompleted] = React.useState(!1), [providerReload, setProviderReload] = React.useState(0), [completionReload, setCompletionReload] = React.useState(0), qrFlowRun = React.useRef(0), providerRequestRun = React.useRef(0), loginMethodManuallySelected = React.useRef(!1), associationReadRun = React.useRef(0), association = associations.client ?? associations.host;
+      ), [open, setOpen] = React.useState(props.view === "page"), [serverUrl, setServerUrl] = React.useState(""), [savingServer, setSavingServer] = React.useState(!1), [editingServer, setEditingServer] = React.useState(!1), serverDraftEdited = React.useRef(!1), [remoteToolsBusy, setRemoteToolsBusy] = React.useState(!1), [remoteToolsEnabled, setRemoteToolsEnabled] = React.useState(!0), [associations, setAssociations] = React.useState({}), [loaded, setLoaded] = React.useState(!1), [writable, setWritable] = React.useState(!1), [busy, setBusy] = React.useState(!1), [terminalEnabled, setTerminalEnabled] = React.useState(!1), [debugBusy, setDebugBusy] = React.useState(!1), [debugLogging, setDebugLogging] = React.useState(!1), [resetBusy, setResetBusy] = React.useState(!1), [retryStartupBusy, setRetryStartupBusy] = React.useState(!1), [terminalBusy, setTerminalBusy] = React.useState(!1), [acpBackends, setAcpBackends] = React.useState([]), [acpAvailability, setAcpAvailability] = React.useState({}), [acpChecking, setAcpChecking] = React.useState({}), [acpInstalling, setAcpInstalling] = React.useState({}), [acpCheckResults, setAcpCheckResults] = React.useState({}), [reconnectBusy, setReconnectBusy] = React.useState(!1), [hostStatus, setHostStatus] = React.useState(void 0), [hostName, setHostName] = React.useState(""), [hostDeviceId, setHostDeviceId] = React.useState(""), [notice, setNotice] = React.useState(void 0), [error, setError] = React.useState(void 0), [settingsView, setSettingsView] = React.useState(void 0), [accountDevices, setAccountDevices] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), [deviceError, setDeviceError] = React.useState(void 0), [signInOpen, setSignInOpen] = React.useState(!1), [loginEmail, setLoginEmail] = React.useState(""), [loginPassword, setLoginPassword] = React.useState(""), [loginMethod, setLoginMethod] = React.useState("password"), [oauthProviders, setOAuthProviders] = React.useState([]), [providersLoading, setProvidersLoading] = React.useState(!1), [providersFailed, setProvidersFailed] = React.useState(!1), [pairingServerUrl, setPairingServerUrl] = React.useState(void 0), [qrSession, setQrSession] = React.useState(void 0), [qrImage, setQrImage] = React.useState(void 0), [qrExpired, setQrExpired] = React.useState(!1), [qrFailed, setQrFailed] = React.useState(!1), [qrBusy, setQrBusy] = React.useState(!1), [qrCompleted, setQrCompleted] = React.useState(!1), [providerReload, setProviderReload] = React.useState(0), [completionReload, setCompletionReload] = React.useState(0), qrFlowRun = React.useRef(0), providerRequestRun = React.useRef(0), loginMethodManuallySelected = React.useRef(!1), associationReadRun = React.useRef(0), association = associations.client ?? associations.host;
       React.useEffect(() => {
         association !== void 0 && setSignInOpen(!1);
       }, [association]);
@@ -3759,7 +3761,7 @@ If a code was sent, recover the original submission without changing it.`,
           props.control("status").catch(() => {
           })
         ]);
-        applyView(view, run === associationReadRun.current), setHostStatus(status?.host), setHostName(status?.deviceName ?? ""), setHostDeviceId(status?.host?.deviceId ?? ""), setAccountDevices(status?.host?.authorized === !0 ? await props.control("host.account.device.list").catch(() => []) : []);
+        applyView(view, run === associationReadRun.current), setHostStatus(status?.host), setHostName(status?.deviceName ?? ""), setHostDeviceId(status?.host?.deviceId ?? ""), status?.host?.authorized === !0 ? setAccountDevices(await props.control("host.account.device.list").catch(() => (setDeviceError(t("deviceListError")), []))) : (setAccountDevices([]), setDeviceError(void 0));
       }, renameDevice = React.useCallback(async (device) => {
         let name = window.prompt(t("renameDevicePrompt", { name: device.name }), device.name);
         if (!(name === null || name.trim() === "" || name === device.name)) {
@@ -4160,6 +4162,34 @@ If a code was sent, recover the original submission without changing it.`,
         )
       );
       if (props.view === "summary") return React.createElement("span", null, t("pluginDescription"));
+      let deviceManagementSection = React.createElement(
+        "section",
+        { className: "xcodexRemoteDeviceManagement", "aria-label": t("deviceManagement") },
+        React.createElement("h3", null, t("deviceManagement")),
+        React.createElement(
+          "ul",
+          { className: "xcodexRemoteDeviceList" },
+          (accountDevices ?? []).map((device) => {
+            let isLocal = device.deviceId === hostStatus?.deviceId, identity = React.createElement(
+              "div",
+              { className: "xcodexRemoteDeviceIdentity" },
+              React.createElement("span", { className: `xcodexRemoteDeviceDot${device.online ? " isOnline" : ""}` }, ""),
+              React.createElement("strong", null, device.name),
+              isLocal ? React.createElement("em", null, t("thisDevice")) : null,
+              React.createElement("small", null, `${formatPlatform(device.platform)} \xB7 ${device.online ? t("online") : t("offline")}${device.lastSeenAt !== void 0 && !device.online ? " \xB7 " + t("lastActive", { time: formatLocalTime(device.lastSeenAt) }) : ""}`)
+            ), actions = isLocal ? null : React.createElement(
+              "div",
+              { className: "xcodexRemoteDeviceActions" },
+              React.createElement("button", { type: "button", disabled: busy || renaming === device.deviceId, onClick: () => void renameDevice(device) }, t("rename")),
+              React.createElement("button", { type: "button", disabled: busy, className: "isDanger", onClick: () => void removeDevice(device) }, t("removeDevice"))
+            );
+            return React.createElement("li", { key: device.deviceId, className: "xcodexRemoteDeviceRow" }, identity, actions);
+          }),
+          accountDevices === void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, t("deviceListLoading")) : null,
+          deviceError !== void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty", role: "alert" }, deviceError) : null,
+          accountDevices !== void 0 && deviceError === void 0 && accountDevices.length === 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, t("noDevices")) : null
+        )
+      );
       if (settingsView?.config.managedAgents?.enabled === !0) return React.createElement(
         "div",
         {
@@ -4180,37 +4210,11 @@ If a code was sent, recover the original submission without changing it.`,
             React.createElement("div", null, React.createElement("dt", null, t("connection")), React.createElement("dd", null, connectionStatusLabel(hostStatus, t))),
             React.createElement("div", null, React.createElement("dt", null, t("serverUrl")), React.createElement("dd", null, serverUrl))
           ),
-          React.createElement(
-            "section",
-            { className: "xcodexRemoteDeviceManagement", "aria-label": t("deviceManagement") },
-            React.createElement("h3", null, t("deviceManagement")),
-            React.createElement(
-              "ul",
-              { className: "xcodexRemoteDeviceList" },
-              (accountDevices ?? []).map((device) => {
-                let isLocal = device.deviceId === hostStatus?.deviceId, identity = React.createElement(
-                  "div",
-                  { className: "xcodexRemoteDeviceIdentity" },
-                  React.createElement("span", { className: `xcodexRemoteDeviceDot${device.online ? " isOnline" : ""}` }, ""),
-                  React.createElement("strong", null, device.name),
-                  isLocal ? React.createElement("em", null, t("thisDevice")) : null,
-                  React.createElement("small", null, `${formatPlatform(device.platform)} \xB7 ${device.online ? t("online") : t("offline")}${device.lastSeenAt !== void 0 && !device.online ? " \xB7 " + t("lastActive", { time: formatLocalTime(device.lastSeenAt) }) : ""}`)
-                ), actions = isLocal ? null : React.createElement(
-                  "div",
-                  { className: "xcodexRemoteDeviceActions" },
-                  React.createElement("button", { type: "button", disabled: busy || renaming === device.deviceId, onClick: () => void renameDevice(device) }, t("rename")),
-                  React.createElement("button", { type: "button", disabled: busy, className: "isDanger", onClick: () => void removeDevice(device) }, t("removeDevice"))
-                );
-                return React.createElement("li", { key: device.deviceId, className: "xcodexRemoteDeviceRow" }, identity, actions);
-              }),
-              accountDevices === void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, t("deviceListLoading")) : null,
-              accountDevices?.length === 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, t("noDevices")) : null
-            )
-          ),
           React.createElement("button", { type: "button", disabled: busy, onClick: () => {
             logout();
           } }, t(busy ? "signingOut" : "signOut"))
         ),
+        association !== void 0 ? deviceManagementSection : null,
         error === void 0 ? null : React.createElement("p", { role: "alert" }, error)
       );
       let orderedQrProviders = [...oauthProviders].sort((a, b) => +(b.id === props.preferredQrProvider) - +(a.id === props.preferredQrProvider)), selectedProvider = oauthProviders.find((item) => `oauth:${item.id}` === loginMethod), scanLabel = t("scanWithProvider", { provider: selectedProvider?.displayName ?? "" }), passwordVisible = !savingServer && !serverDirty && loginMethod === "password" && (loginMethodManuallySelected.current || !providersLoading && oauthProviders.length === 0), qrLoginTab = (provider) => React.createElement("button", {
@@ -4347,15 +4351,12 @@ If a code was sent, recover the original submission without changing it.`,
             { className: "xcodexRemoteSettings" },
             React.createElement(
               "div",
-              { className: "xcodexRemoteSettingsTop" },
-              React.createElement(
-                "div",
-                { className: "xcodexRemoteAssociation" },
-                React.createElement("span", null, t(association.account === void 0 ? "authorization" : "account")),
-                React.createElement("strong", null, association.account === void 0 ? t("authorizationComplete") : displayRemoteAccount(association.account)),
-                React.createElement("p", null, association.account === void 0 ? serverUrl : t("authorizedOn", { role: "Remote", serverUrl }))
-              )
+              { className: "xcodexRemoteAssociation" },
+              React.createElement("span", null, t(association.account === void 0 ? "authorization" : "account")),
+              React.createElement("strong", null, association.account === void 0 ? t("authorizationComplete") : displayRemoteAccount(association.account)),
+              React.createElement("p", null, association.account === void 0 ? serverUrl : t("authorizedOn", { role: "Remote", serverUrl }))
             ),
+            deviceManagementSection,
             React.createElement(
               "div",
               { className: "xcodexRemoteHostIdentity" },
@@ -4675,6 +4676,23 @@ If a code was sent, recover the original submission without changing it.`,
     .xagentAccountFacts div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l2); }
     .xagentAccountFacts dt { color: var(--dsw-alias-label-secondary); }
     .xagentAccountFacts dd { min-width: 0; margin: 0; }
+    .xcodexRemoteDeviceManagement { margin: 20px 0 8px; padding: 16px 16px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); }
+    .xcodexRemoteDeviceManagement h3 { margin: 0 0 14px; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 600; }
+    .xcodexRemoteDeviceList { list-style: none; margin: 0; padding: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; overflow: hidden; background: var(--dsw-alias-bg-layer-1); }
+    .xcodexRemoteDeviceRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--dsw-alias-border-l2); }
+    .xcodexRemoteDeviceRow:first-child { border-top: 0; }
+    .xcodexRemoteDeviceIdentity { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; column-gap: 10px; row-gap: 2px; min-width: 0; }
+    .xcodexRemoteDeviceDot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
+    .xcodexRemoteDeviceDot.isOnline { background: var(--dsw-alias-label-primary); }
+    .xcodexRemoteDeviceIdentity strong { grid-column: 2; min-width: 0; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+    .xcodexRemoteDeviceIdentity em { grid-column: 2; margin: 0; color: var(--dsw-alias-label-secondary); font-size: 11px; font-style: normal; }
+    .xcodexRemoteDeviceIdentity small { grid-column: 2; min-width: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; overflow-wrap: anywhere; }
+    .xcodexRemoteDeviceActions { display: flex; gap: 8px; flex-shrink: 0; }
+    .xcodexRemoteDeviceActions button { border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 5px 12px; font-size: 12px; font-weight: 500; cursor: pointer; }
+    .xcodexRemoteDeviceActions button:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-tertiary); }
+    .xcodexRemoteDeviceActions button.isDanger { color: var(--dsw-alias-danger, #d33); }
+    .xcodexRemoteDeviceActions button.isDanger:hover { border-color: var(--dsw-alias-danger, #d33); }
+    .xcodexRemoteDeviceEmpty { padding: 12px 14px; color: var(--dsw-alias-label-tertiary); font-size: 12px; text-align: center; }
     .xcodexRemoteBrowserLogin > .xcodexRemoteClientLogin { width: 100%; }
     .xcodexRemoteBrowserLogin .xcodexRemoteClientLogin > button { color: var(--dsw-alias-label-primary-inverted,ButtonFace); background: var(--dsw-alias-label-primary,ButtonText); font-weight: 600; }
     .xcodexRemotePage .xcodexRemoteHostList { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
