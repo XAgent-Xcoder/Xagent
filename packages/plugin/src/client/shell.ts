@@ -174,7 +174,7 @@ export function installStyle(clientModuleId: string): () => void {
     .xcodexRemoteDeviceRow:first-child { border-top: 0; }
     .xcodexRemoteDeviceIdentity { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; column-gap: 10px; row-gap: 2px; min-width: 0; }
     .xcodexRemoteDeviceDot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
-    .xcodexRemoteDeviceDot.isOnline { background: var(--dsw-alias-label-primary); }
+    .xcodexRemoteDeviceDot.isOnline { background: var(--dsw-alias-state-success-primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-success-primary) 22%, transparent); }
     .xcodexRemoteDeviceIdentity strong { grid-column: 2; min-width: 0; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
     .xcodexRemoteDeviceIdentity em { grid-column: 2; margin: 0; color: var(--dsw-alias-label-secondary); font-size: 11px; font-style: normal; }
     .xcodexRemoteDeviceIdentity small { grid-column: 2; min-width: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; overflow-wrap: anywhere; }
