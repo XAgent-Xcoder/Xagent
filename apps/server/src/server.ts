@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash, randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
@@ -32,6 +32,10 @@ export interface Config {
   account: string
   password: string
   dataFile: string
+  /** Optional path to a JSON file served at GET /ios/latest.json for iOS App Store
+   *  update checks (hot-read on request so releases take effect without restarting).
+   *  Defaults to `<dirname(dataFile)>/ios-latest.json`. */
+  iosLatestFile?: string
   publicUrl: string
   trustedProxyIps?: readonly string[]
   helloTimeoutMs?: number
@@ -355,13 +359,33 @@ export function createRemoteServer(config: Config) {
     const requestUrl = new URL(req.url ?? '/', url)
     const path = requestUrl.pathname
     const method = req.method
+    const iosLatestPath = config.iosLatestFile ?? join(dirname(config.dataFile), 'ios-latest.json')
     const staticAsset = path.startsWith('/assets/') || ['/icon.png', '/xcodex-mark.svg', '/brand-whale.webp', '/landing-atmosphere.webp'].includes(path)
-    const spaRoute = method === 'GET' && !staticAsset && !path.startsWith('/api/') && !path.startsWith('/ws/') && !['/health', '/healthz', '/ready'].includes(path)
+    const spaRoute = method === 'GET' && !staticAsset && !path.startsWith('/api/') && !path.startsWith('/ws/') && !['/health', '/healthz', '/ready', '/ios/latest.json'].includes(path)
     // A cross-site OAuth redirect chain stays cross-site through the final document.
     // Public HTML/assets contain no account data; protected APIs retain both checks.
-    const publicGet = method === 'GET' && (spaRoute || staticAsset || path === callbackPath)
+    const publicGet = method === 'GET' && (spaRoute || staticAsset || path === callbackPath || path === '/ios/latest.json')
     if (!publicGet && req.headers.origin && req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
     if (!publicGet && req.headers['sec-fetch-site'] === 'cross-site') throw new ApiError('AUTH_INVALID', 403)
+    if (method === 'GET' && path === '/ios/latest.json') {
+      if (!existsSync(iosLatestPath)) {
+        json(res, 404, { error: { code: 'NOT_FOUND', message: 'iOS release metadata not configured' } })
+        return
+      }
+      try {
+        const raw = JSON.parse(readFileSync(iosLatestPath, 'utf8'))
+        const parsed = iosLatestSchema.safeParse(raw)
+        if (!parsed.success) {
+          json(res, 500, { error: { code: 'INVALID_CONFIG', message: 'Invalid iOS release metadata' } })
+          return
+        }
+        res.setHeader('Cache-Control', 'public, max-age=300')
+        json(res, 200, parsed.data)
+      } catch {
+        json(res, 500, { error: { code: 'INVALID_CONFIG', message: 'Unreadable iOS release metadata' } })
+      }
+      return
+    }
     if (method === 'GET' && path === callbackPath) {
       rate(`oauth-callback:${clientAddress(req, trustedProxyIps)}`, 30)
       // Only the initiating browser can redeem a single-use, server-held PKCE flow.
@@ -615,6 +639,13 @@ export function createRemoteServer(config: Config) {
   }
   return { server, store, gateway, logger, close: async () => { identities?.close(); gateway.close(); if (liveActivityRetryTimer !== undefined) clearInterval(liveActivityRetryTimer); server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) } }
 }
+const iosLatestSchema = z.object({
+  version: z.string().min(1),
+  build: z.number().int().positive(),
+  notes: z.string().default(''),
+  appStoreUrl: z.string().url().refine(u => u.startsWith('https://'), 'appStoreUrl must use https'),
+})
+
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value))
 }
