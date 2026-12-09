@@ -2,6 +2,8 @@ import type { ClientReact, PluginSettingsView, RemoteDevice, RemoteStatus } from
 import type { Translate } from '../client-locale.js'
 import type { StatusFeed } from '../status-stream.js'
 import { createBrowserLogin } from './browser-login.js'
+import { createDeviceManagement } from './device-management.js'
+import { compareVersions } from '../version-compare.js'
 
 type Call = <T>(endpoint: string, payload?: unknown) => Promise<T>
 interface Session { sessionId: string; title: string; agent: string }
@@ -17,6 +19,7 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
   const h = React.createElement
   const l = (zh: string, en: string) => chinese ? zh : en
   const Login = createBrowserLogin(React)
+  const DeviceManagement = createDeviceManagement(React)
   const errorBox = (error: string) => error ? h('p', { role: 'alert', className: 'xaError' }, error) : null
   const button = (label: string, click: () => void, disabled = false, className = '') =>
     h('button', { type: 'button', onClick: click, disabled, className }, label)
@@ -189,6 +192,41 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
     const name = status?.deviceName || info.data?.deviceName || l('本机', 'This computer')
     const clients = status?.host?.connectedClients ?? []
     const loading = !info.data || !status
+    // Self-update: the phase is merged into `status` by the control runtime; a controller is
+    // only present for the GitHub-link install, so the button reads `status.selfUpdate` to know
+    // whether it can actually apply an update or must keep the manual release link. The button is
+    // always rendered: never-checked shows "Check for updates", up-to-date shows "Up to date",
+    // and a newer release shows "Update" (click prompts, then installs). Click re-checks manually.
+    const selfUpdatePhase = status?.selfUpdate?.phase ?? 'idle'
+    const updateInfo = status?.update
+    const localUpdateAvailable = updateInfo !== undefined && compareVersions(updateInfo.currentVersion, updateInfo.latestVersion) < 0
+    const [updateBusy, setUpdateBusy] = React.useState(false)
+    const selfUpdateActive = selfUpdatePhase !== 'idle' && selfUpdatePhase !== 'failed'
+    const onUpdateClick = async () => {
+      if (updateBusy || selfUpdateActive) return
+      if (localUpdateAvailable) {
+        const latest = updateInfo?.latestVersion ?? ''
+        if (!window.confirm(l(`更新到 ${latest}？（当前 ${updateInfo?.currentVersion ?? ''}）`, `Update to ${latest}? (current ${updateInfo?.currentVersion ?? ''})`))) return
+        setUpdateBusy(true)
+        try { await call('update.start', { version: latest }); setStatus(await call<RemoteStatus>('status')) }
+        catch { /* phase surfaced via the status stream */ }
+        finally { setUpdateBusy(false) }
+        return
+      }
+      setUpdateBusy(true)
+      try { await call('update.check'); setStatus(await call<RemoteStatus>('status')) }
+      catch { /* no update info, or network failure */ }
+      finally { setUpdateBusy(false) }
+    }
+    const updateButton = (() => {
+      if (selfUpdatePhase === 'downloading' || selfUpdatePhase === 'verifying' || selfUpdatePhase === 'installing') return button(l('安装中…', 'Installing…'), () => undefined, true, 'xaLink')
+      if (selfUpdatePhase === 'awaiting_restart') return button(l('重启后生效', 'Restart to apply'), () => undefined, true, 'xaLink')
+      if (selfUpdatePhase === 'active') return button(l('已更新', 'Updated'), () => undefined, true, 'xaLink')
+      if (status?.selfUpdate === undefined) return localUpdateAvailable ? h('a', { className: 'xaLink', href: 'https://github.com/XAgent-Xcoder/Xagent/releases', target: '_blank', rel: 'noreferrer' }, l('有新版本', 'Update available')) : null
+      if (selfUpdatePhase === 'failed') return button(l('更新失败', 'Update failed'), () => void onUpdateClick(), updateBusy)
+      if (localUpdateAvailable) return button(l('更新', 'Update'), () => void onUpdateClick(), updateBusy)
+      return button(updateInfo !== undefined ? l('已是最新版', 'Up to date') : l('检查更新', 'Check for updates'), () => void onUpdateClick(), updateBusy)
+    })()
     return h('main', { className: 'xaPanel' }, h('div', { className: 'xaContent' },
       loading ? h('div', null, info.error ? errorBox(info.error) : l('正在读取设备信息…', 'Loading device…'), info.error && retry(info.reload)) :
       status.startupError || status.controlUnavailable ? h('section', {className: 'xaCard'}, errorBox(status.startupError?.message || t('remoteControlUnavailable')), retry(() => void invoke('settings.startup.retry'))) :
@@ -201,6 +239,8 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
           clients.length ? clients.map(d => h('div', { className: 'xaClient', key: d.deviceId }, icon(/android|ios|iphone|ipad/i.test(d.platform ?? '')), h('span', null, d.name), state(true, d.mode ?? t('connected')))) :
           h('p', null, l('在手机上登录同一账号，选择「' + name + '」即可连接。', 'Sign in on your phone and select ' + name + ' to connect.')),
           !status.host?.pairingHostOnly && button(l('连接其他电脑 →', 'Connect to another computer →'), () => { void enterDevices() }, busy, 'xaLink')),
+        h(DeviceManagement, { control: call, t, busy, localDeviceId: status.host?.deviceId ?? status.deviceId }),
+        updateButton !== null && h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('插件更新', 'Plugin update')), updateButton)),
         h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('账号', 'Account')), account?.account ?? status.host?.account ?? t('connected')), button(l('退出登录', 'Sign out'), () => void invoke('settings.logout'), busy)),
         status.mode === 'remote' && button(l('退出旧版远程模式', 'Leave remote desktop mode'), () => { void call('mode.set', { mode: 'local' }).then(() => window.location.reload(), e => setError(reason(e))) }),
         errorBox(error))))

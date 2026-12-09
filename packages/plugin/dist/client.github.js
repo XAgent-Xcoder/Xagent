@@ -1794,10 +1794,242 @@ Minimum version required to store current data is: ` + bestVersion + `.
     };
   }
 
+  // packages/plugin/src/client/presentation.ts
+  var defaultPreferredTransports = ["lan", "p2p", "turn", "relay"];
+  function normalizedPreferredTransports(value) {
+    return value === void 0 || value.length === 0 ? [...defaultPreferredTransports] : [...value];
+  }
+  function formatLocalTime(value) {
+    let date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "\u2014" : date.toLocaleString();
+  }
+  function formatByteSize(value) {
+    if (value < 1024) return `${value.toLocaleString()} B`;
+    let units = ["KiB", "MiB", "GiB"], amount = value, unit = "B";
+    for (let nextUnit of units)
+      if (amount /= 1024, unit = nextUnit, amount < 1024) break;
+    return `${amount.toLocaleString(void 0, { maximumFractionDigits: 1 })} ${unit}`;
+  }
+  function formatBitrate(value) {
+    let units = ["bit/s", "Kbit/s", "Mbit/s", "Gbit/s"], amount = value, unitIndex = 0;
+    for (; amount >= 1e3 && unitIndex < units.length - 1; )
+      amount /= 1e3, unitIndex += 1;
+    return `${amount.toLocaleString(void 0, { maximumFractionDigits: 1 })} ${units[unitIndex]}`;
+  }
+  function shortDeviceId(value) {
+    return value.length <= 14 ? value : `${value.slice(0, 8)}\u2026${value.slice(-4)}`;
+  }
+  function transportLabel(value, t) {
+    return t(value === "lan" ? "remoteNetworkLan" : value === "p2p" ? "remoteNetworkP2p" : value === "turn" ? "remoteNetworkTurn" : "remoteNetworkRelay");
+  }
+  function transportDiagnosticLabel(value) {
+    return value === "lan" ? "LAN" : value === "p2p" ? "P2P" : value === "turn" ? "TURN" : "Relay";
+  }
+  function transportProgressCopy(value) {
+    return value === "lan" ? { label: "remoteProgressProbeLan", detail: "remoteProgressProbeLanDetail" } : value === "p2p" ? { label: "remoteProgressProbeP2p", detail: "remoteProgressProbeP2pDetail" } : value === "turn" ? { label: "remoteProgressProbeTurn", detail: "remoteProgressProbeTurnDetail" } : { label: "remoteProgressProbeRelay", detail: "remoteProgressProbeRelayDetail" };
+  }
+  function statusTransportPreference(status) {
+    if (status?.transport === "LAN") return "lan";
+    if (status?.transport === "P2P") return "p2p";
+    if (status?.transport === "TURN") return "turn";
+    if (status?.transport === "Relay") return "relay";
+  }
+  function connectedProgress(status) {
+    let activeTransport = statusTransportPreference(status);
+    if (activeTransport !== void 0)
+      return {
+        label: "remoteProgressReady",
+        detail: "remoteProgressReadyDetail",
+        percent: 100,
+        transports: normalizedPreferredTransports(status?.preferredTransports),
+        activeTransports: [activeTransport],
+        routeVerb: "using"
+      };
+  }
+  function loadingProgressPercent(elapsedMs) {
+    return elapsedMs >= 6800 ? 96 : elapsedMs >= 3800 ? 93 : elapsedMs >= 1600 ? 89 : 84;
+  }
+  function observedConnectionProgress(status, targetDeviceId, preferredTransports, connectedStep, connectedAt) {
+    let transports = normalizedPreferredTransports(status.preferredTransports ?? preferredTransports), connection = status.connectionProgress;
+    if (connection?.targetDeviceId === targetDeviceId) {
+      if (connection.phase === "checking-host")
+        return { label: "remoteProgressCheckingHost", detail: "remoteProgressCheckingHostDetail", percent: 12 };
+      if (connection.phase === "authorizing-peer")
+        return { label: "remoteProgressAuthorizingPeer", detail: "remoteProgressAuthorizingPeerDetail", percent: 30 };
+      let activeTransports = connection.activeTransports?.filter((transport) => transports.includes(transport)) ?? [];
+      if (connection.phase === "probing") {
+        let activeIndex = Math.max(0, ...activeTransports.map((transport) => transports.indexOf(transport)));
+        return {
+          ...activeTransports.length === 1 ? transportProgressCopy(activeTransports[0]) : { label: "remoteProgressOpeningChannel", detail: "remoteProgressOpeningChannelDetail" },
+          percent: Math.min(76, 42 + activeIndex * 10),
+          transports,
+          activeTransports,
+          routeVerb: "trying"
+        };
+      }
+      return {
+        ...connectedStep,
+        percent: loadingProgressPercent(connectedAt === void 0 ? 0 : Date.now() - connectedAt),
+        transports,
+        activeTransports,
+        routeVerb: "using"
+      };
+    }
+    if (status.connectedTargetDeviceId !== targetDeviceId) return;
+    let activeTransport = statusTransportPreference(status);
+    return {
+      ...connectedStep,
+      percent: loadingProgressPercent(connectedAt === void 0 ? 0 : Date.now() - connectedAt),
+      transports,
+      ...activeTransport === void 0 ? {} : { activeTransports: [activeTransport], routeVerb: "using" }
+    };
+  }
+  function connectionErrorMessage(code, t) {
+    return t(code === "ACCOUNT_AUTH_REQUIRED" || code === "AUTH_REQUIRED" ? "hostSignInHint" : code === "AUTH_INVALID" || code === "TOKEN_EXPIRED" ? "connectionAuthorizationExpired" : code === "CONNECTION_REPLACED" ? "connectionReplaced" : code === "SERVER_CREDENTIALS_BUSY" ? "connectionCredentialsBusy" : code === "DEVICE_REVOKED" ? "connectionDeviceRevoked" : code === "DEVICE_OWNERSHIP_REQUIRED" ? "connectionOwnershipRequired" : code === "RATE_LIMITED" ? "connectionRateLimited" : code === "UNSUPPORTED_VERSION" ? "connectionVersionMismatch" : code === "INVALID_MESSAGE" ? "connectionInvalidResponse" : code === "CONNECTION_FAILED" ? "serverUnavailableError" : code === "SERVER_NOT_CONFIGURED" ? "connectionReachability" : "connectionUnexpected");
+  }
+  function connectionStatusLabel(status, t) {
+    return status === void 0 ? t("checkingConnection") : status.online ? t("online") : status.error !== void 0 ? connectionErrorMessage(status.error, t) : status.reconnecting ? t(status.lastActiveAt === void 0 ? "connecting" : "serverUnavailableShort") : t("offline");
+  }
+  function connectionStatusClass(status) {
+    return status?.online ? " isOnline" : status?.reconnecting ? " isReconnecting" : status === void 0 ? "" : " isOffline";
+  }
+  function startupErrorMessage(error, t) {
+    return error.code === "IDENTITY_INVALID" ? t("identityCorrupted") : error.code === "SERVER_CREDENTIALS_INVALID" ? t("credentialsCorrupted") : error.code === "IDENTITY_LOCKED" ? t("identityLocked") : error.code === "STORAGE_CONFLICT" ? storageConflictMessage(error.message, t) : error.code === "SERVER_CREDENTIALS_BUSY" ? t("connectionCredentialsBusy") : error.message || t("remoteStartupFailed");
+  }
+  function storageConflictMessage(message, t) {
+    let match = /^Remote storage ownership could not be verified; nothing was moved\. Inspect the legacy directory manually\. Unexpected entry "([A-Za-z0-9._-]{1,160})" was found\.$/.exec(message);
+    return match === null ? t("storageConflict") : t("storageConflictEntry", { name: match[1] });
+  }
+  function messageOf(reason2, t) {
+    if (typeof reason2 == "object" && reason2 !== null && "code" in reason2 && typeof reason2.code == "string") {
+      if (reason2.code === "CONNECTION_FAILED") return t("serverUnavailableError");
+      if (reason2.code === "IDENTITY_INVALID") return t("identityCorrupted");
+      if (reason2.code === "SERVER_CREDENTIALS_INVALID") return t("credentialsCorrupted");
+      if (reason2.code === "IDENTITY_LOCKED") return t("identityLocked");
+      if (reason2.code === "STORAGE_CONFLICT") {
+        let message = "message" in reason2 && typeof reason2.message == "string" ? reason2.message : "";
+        return storageConflictMessage(message, t);
+      }
+      if (reason2.code === "SERVER_CREDENTIALS_BUSY") return t("connectionCredentialsBusy");
+    }
+    return reason2 instanceof Error ? reason2.message : String(reason2);
+  }
+  function formatPlatform(value) {
+    let normalized = value.toLowerCase();
+    return normalized === "darwin" || normalized === "macos" ? "macOS" : normalized === "win32" || normalized === "windows" ? "Windows" : normalized === "linux" ? "Linux" : normalized === "android" ? "Android" : value;
+  }
+  function connectedClientModeLabel(mode, t) {
+    return t(mode === "LAN" ? "remoteNetworkLan" : mode === "P2P" ? "remoteNetworkP2p" : mode === "TURN" ? "remoteNetworkTurn" : mode === "Relay" ? "remoteNetworkRelay" : "connected");
+  }
+  function displayRemoteAccount(account) {
+    return account.replace(/^device:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i, "dsh-device:$1");
+  }
+
+  // packages/plugin/src/client/device-management.ts
+  function createDeviceManagement(React) {
+    return function(props) {
+      let [devices, setDevices] = React.useState(void 0), [error, setError] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), load = React.useCallback(async () => {
+        try {
+          setDevices(await props.control("host.account.device.list")), setError(void 0);
+        } catch (reason2) {
+          setDevices(void 0), setError(reason2 instanceof Error ? reason2.message : void 0);
+        }
+      }, [props.control]);
+      React.useEffect(() => {
+        load();
+      }, [load]);
+      let renameDevice = React.useCallback(async (device) => {
+        let name = window.prompt(props.t("renameDevicePrompt", { name: device.name }), device.name);
+        if (!(name === null || name.trim() === "" || name === device.name)) {
+          setRenaming(device.deviceId);
+          try {
+            await props.control("host.account.device.rename", { deviceId: device.deviceId, name: name.trim() }), await load(), await props.onDevicesChanged?.();
+          } finally {
+            setRenaming(void 0);
+          }
+        }
+      }, [props.control, props.t, load, props.onDevicesChanged]), removeDevice = React.useCallback(async (device) => {
+        if (window.confirm(props.t("removeDeviceConfirm", { name: device.name }))) {
+          setRenaming(device.deviceId);
+          try {
+            await props.control("host.account.device.remove", { deviceId: device.deviceId }), await load(), await props.onDevicesChanged?.();
+          } finally {
+            setRenaming(void 0);
+          }
+        }
+      }, [props.control, props.t, load, props.onDevicesChanged]);
+      return React.createElement(
+        "section",
+        { className: "xcodexRemoteDeviceManagement", "aria-label": props.t("deviceManagement") },
+        React.createElement("h3", null, props.t("deviceManagement")),
+        React.createElement(
+          "ul",
+          { className: "xcodexRemoteDeviceList" },
+          (devices ?? []).map((device) => {
+            let isLocal = device.deviceId === props.localDeviceId, identity = React.createElement(
+              "div",
+              { className: "xcodexRemoteDeviceIdentity" },
+              React.createElement("span", { className: `xcodexRemoteDeviceDot${device.online ? " isOnline" : ""}` }, ""),
+              React.createElement("strong", null, device.name),
+              isLocal ? React.createElement("em", null, props.t("thisDevice")) : null,
+              React.createElement(
+                "small",
+                null,
+                `${formatPlatform(device.platform)} \xB7 ${device.online ? props.t("online") : props.t("offline")}` + (device.lastSeenAt !== void 0 && !device.online ? ` \xB7 ${props.t("lastActive", { time: formatLocalTime(device.lastSeenAt) })}` : "")
+              )
+            ), actions = isLocal ? null : React.createElement(
+              "div",
+              { className: "xcodexRemoteDeviceActions" },
+              React.createElement("button", { type: "button", disabled: props.busy || renaming === device.deviceId, onClick: () => void renameDevice(device) }, props.t("rename")),
+              React.createElement("button", { type: "button", disabled: props.busy || renaming === device.deviceId, className: "isDanger", onClick: () => void removeDevice(device) }, props.t("removeDevice"))
+            );
+            return React.createElement("li", { key: device.deviceId, className: "xcodexRemoteDeviceRow" }, identity, actions);
+          }),
+          devices === void 0 && error === void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, props.t("deviceListLoading")) : null,
+          error !== void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty", role: "alert" }, error) : null,
+          devices !== void 0 && error === void 0 && devices.length === 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, props.t("noDevices")) : null
+        )
+      );
+    };
+  }
+
+  // packages/plugin/src/version-compare.ts
+  var VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
+  function parseVersion(value) {
+    let match = VERSION_PATTERN.exec(value.trim().replace(/^v/, ""));
+    if (match !== null)
+      return {
+        core: [Number(match[1]), Number(match[2]), Number(match[3])],
+        prerelease: match[4] === void 0 ? [] : match[4].split(".")
+      };
+  }
+  function comparePrerelease(left, right) {
+    if (left.length === 0 && right.length === 0) return 0;
+    if (left.length === 0) return 1;
+    if (right.length === 0) return -1;
+    for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+      let part = left[index], other = right[index];
+      if (part === void 0) return -1;
+      if (other === void 0) return 1;
+      if (part === other) continue;
+      let partNumeric = /^\d+$/.test(part), otherNumeric = /^\d+$/.test(other);
+      return partNumeric && otherNumeric ? Math.sign(Number(part) - Number(other)) : partNumeric ? -1 : otherNumeric ? 1 : part < other ? -1 : 1;
+    }
+    return 0;
+  }
+  function compareVersions(left, right) {
+    let parsedLeft = parseVersion(left), parsedRight = parseVersion(right);
+    if (parsedLeft === void 0 || parsedRight === void 0) return 0;
+    for (let index = 0; index < 3; index += 1)
+      if (parsedLeft.core[index] !== parsedRight.core[index])
+        return Math.sign(parsedLeft.core[index] - parsedRight.core[index]);
+    return comparePrerelease(parsedLeft.prerelease, parsedRight.prerelease);
+  }
+
   // packages/plugin/src/client/panel.ts
   var reason = (e) => e instanceof Error ? e.message : String(e), badge = (id) => ["claude", "claude-code"].includes(id) ? "CC" : id === "dsh" ? "DSH" : id === "codex" ? "Codex" : id;
   function createXagentPanel(React, call, feed, t, chinese) {
-    let h = React.createElement, l = (zh2, en2) => chinese ? zh2 : en2, Login = createBrowserLogin(React), errorBox = (error) => error ? h("p", { role: "alert", className: "xaError" }, error) : null, button = (label, click, disabled = !1, className = "") => h("button", { type: "button", onClick: click, disabled, className }, label), back = (label, click) => button("\u2039  " + label, click, !1, "xaBack"), icon = (phone = !1) => h(
+    let h = React.createElement, l = (zh2, en2) => chinese ? zh2 : en2, Login = createBrowserLogin(React), DeviceManagement = createDeviceManagement(React), errorBox = (error) => error ? h("p", { role: "alert", className: "xaError" }, error) : null, button = (label, click, disabled = !1, className = "") => h("button", { type: "button", onClick: click, disabled, className }, label), back = (label, click) => button("\u2039  " + label, click, !1, "xaBack"), icon = (phone = !1) => h(
       "svg",
       { viewBox: "0 0 24 24", width: 25, height: 25, fill: "none", stroke: "currentColor", strokeWidth: 1.6, "aria-hidden": !0 },
       h("rect", phone ? { x: 6, y: 2, width: 12, height: 20, rx: 2 } : { x: 2, y: 3, width: 20, height: 14, rx: 2 }),
@@ -2024,7 +2256,32 @@ Minimum version required to store current data is: ` + bestVersion + `.
         } finally {
           setBusy(!1);
         }
-      }, account = info.data?.associations?.client ?? info.data?.associations?.host ?? info.data?.association, name = status?.deviceName || info.data?.deviceName || l("\u672C\u673A", "This computer"), clients = status?.host?.connectedClients ?? [], loading = !info.data || !status;
+      }, account = info.data?.associations?.client ?? info.data?.associations?.host ?? info.data?.association, name = status?.deviceName || info.data?.deviceName || l("\u672C\u673A", "This computer"), clients = status?.host?.connectedClients ?? [], loading = !info.data || !status, selfUpdatePhase = status?.selfUpdate?.phase ?? "idle", updateInfo = status?.update, localUpdateAvailable = updateInfo !== void 0 && compareVersions(updateInfo.currentVersion, updateInfo.latestVersion) < 0, [updateBusy, setUpdateBusy] = React.useState(!1), selfUpdateActive = selfUpdatePhase !== "idle" && selfUpdatePhase !== "failed", onUpdateClick = async () => {
+        if (!(updateBusy || selfUpdateActive)) {
+          if (localUpdateAvailable) {
+            let latest = updateInfo?.latestVersion ?? "";
+            if (!window.confirm(l(`\u66F4\u65B0\u5230 ${latest}\uFF1F\uFF08\u5F53\u524D ${updateInfo?.currentVersion ?? ""}\uFF09`, `Update to ${latest}? (current ${updateInfo?.currentVersion ?? ""})`))) return;
+            setUpdateBusy(!0);
+            try {
+              await call("update.start", { version: latest }), setStatus(await call("status"));
+            } catch {
+            } finally {
+              setUpdateBusy(!1);
+            }
+            return;
+          }
+          setUpdateBusy(!0);
+          try {
+            await call("update.check"), setStatus(await call("status"));
+          } catch {
+          } finally {
+            setUpdateBusy(!1);
+          }
+        }
+      }, updateButton = selfUpdatePhase === "downloading" || selfUpdatePhase === "verifying" || selfUpdatePhase === "installing" ? button(l("\u5B89\u88C5\u4E2D\u2026", "Installing\u2026"), () => {
+      }, !0, "xaLink") : selfUpdatePhase === "awaiting_restart" ? button(l("\u91CD\u542F\u540E\u751F\u6548", "Restart to apply"), () => {
+      }, !0, "xaLink") : selfUpdatePhase === "active" ? button(l("\u5DF2\u66F4\u65B0", "Updated"), () => {
+      }, !0, "xaLink") : status?.selfUpdate === void 0 ? localUpdateAvailable ? h("a", { className: "xaLink", href: "https://github.com/XAgent-Xcoder/Xagent/releases", target: "_blank", rel: "noreferrer" }, l("\u6709\u65B0\u7248\u672C", "Update available")) : null : selfUpdatePhase === "failed" ? button(l("\u66F4\u65B0\u5931\u8D25", "Update failed"), () => void onUpdateClick(), updateBusy) : localUpdateAvailable ? button(l("\u66F4\u65B0", "Update"), () => void onUpdateClick(), updateBusy) : button(updateInfo !== void 0 ? l("\u5DF2\u662F\u6700\u65B0\u7248", "Up to date") : l("\u68C0\u67E5\u66F4\u65B0", "Check for updates"), () => void onUpdateClick(), updateBusy);
       return h("main", { className: "xaPanel" }, h(
         "div",
         { className: "xaContent" },
@@ -2048,6 +2305,8 @@ Minimum version required to store current data is: ` + bestVersion + `.
               enterDevices();
             }, busy, "xaLink")
           ),
+          h(DeviceManagement, { control: call, t, busy, localDeviceId: status.host?.deviceId ?? status.deviceId }),
+          updateButton !== null && h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u63D2\u4EF6\u66F4\u65B0", "Plugin update")), updateButton)),
           h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u8D26\u53F7", "Account")), account?.account ?? status.host?.account ?? t("connected")), button(l("\u9000\u51FA\u767B\u5F55", "Sign out"), () => void invoke("settings.logout"), busy)),
           status.mode === "remote" && button(l("\u9000\u51FA\u65E7\u7248\u8FDC\u7A0B\u6A21\u5F0F", "Leave remote desktop mode"), () => {
             call("mode.set", { mode: "local" }).then(() => window.location.reload(), (e) => setError(reason(e)));
@@ -3147,137 +3406,6 @@ If a code was sent, recover the original submission without changing it.`,
     };
   }
 
-  // packages/plugin/src/client/presentation.ts
-  var defaultPreferredTransports = ["lan", "p2p", "turn", "relay"];
-  function normalizedPreferredTransports(value) {
-    return value === void 0 || value.length === 0 ? [...defaultPreferredTransports] : [...value];
-  }
-  function formatLocalTime(value) {
-    let date = new Date(value);
-    return Number.isNaN(date.getTime()) ? "\u2014" : date.toLocaleString();
-  }
-  function formatByteSize(value) {
-    if (value < 1024) return `${value.toLocaleString()} B`;
-    let units = ["KiB", "MiB", "GiB"], amount = value, unit = "B";
-    for (let nextUnit of units)
-      if (amount /= 1024, unit = nextUnit, amount < 1024) break;
-    return `${amount.toLocaleString(void 0, { maximumFractionDigits: 1 })} ${unit}`;
-  }
-  function formatBitrate(value) {
-    let units = ["bit/s", "Kbit/s", "Mbit/s", "Gbit/s"], amount = value, unitIndex = 0;
-    for (; amount >= 1e3 && unitIndex < units.length - 1; )
-      amount /= 1e3, unitIndex += 1;
-    return `${amount.toLocaleString(void 0, { maximumFractionDigits: 1 })} ${units[unitIndex]}`;
-  }
-  function shortDeviceId(value) {
-    return value.length <= 14 ? value : `${value.slice(0, 8)}\u2026${value.slice(-4)}`;
-  }
-  function transportLabel(value, t) {
-    return t(value === "lan" ? "remoteNetworkLan" : value === "p2p" ? "remoteNetworkP2p" : value === "turn" ? "remoteNetworkTurn" : "remoteNetworkRelay");
-  }
-  function transportDiagnosticLabel(value) {
-    return value === "lan" ? "LAN" : value === "p2p" ? "P2P" : value === "turn" ? "TURN" : "Relay";
-  }
-  function transportProgressCopy(value) {
-    return value === "lan" ? { label: "remoteProgressProbeLan", detail: "remoteProgressProbeLanDetail" } : value === "p2p" ? { label: "remoteProgressProbeP2p", detail: "remoteProgressProbeP2pDetail" } : value === "turn" ? { label: "remoteProgressProbeTurn", detail: "remoteProgressProbeTurnDetail" } : { label: "remoteProgressProbeRelay", detail: "remoteProgressProbeRelayDetail" };
-  }
-  function statusTransportPreference(status) {
-    if (status?.transport === "LAN") return "lan";
-    if (status?.transport === "P2P") return "p2p";
-    if (status?.transport === "TURN") return "turn";
-    if (status?.transport === "Relay") return "relay";
-  }
-  function connectedProgress(status) {
-    let activeTransport = statusTransportPreference(status);
-    if (activeTransport !== void 0)
-      return {
-        label: "remoteProgressReady",
-        detail: "remoteProgressReadyDetail",
-        percent: 100,
-        transports: normalizedPreferredTransports(status?.preferredTransports),
-        activeTransports: [activeTransport],
-        routeVerb: "using"
-      };
-  }
-  function loadingProgressPercent(elapsedMs) {
-    return elapsedMs >= 6800 ? 96 : elapsedMs >= 3800 ? 93 : elapsedMs >= 1600 ? 89 : 84;
-  }
-  function observedConnectionProgress(status, targetDeviceId, preferredTransports, connectedStep, connectedAt) {
-    let transports = normalizedPreferredTransports(status.preferredTransports ?? preferredTransports), connection = status.connectionProgress;
-    if (connection?.targetDeviceId === targetDeviceId) {
-      if (connection.phase === "checking-host")
-        return { label: "remoteProgressCheckingHost", detail: "remoteProgressCheckingHostDetail", percent: 12 };
-      if (connection.phase === "authorizing-peer")
-        return { label: "remoteProgressAuthorizingPeer", detail: "remoteProgressAuthorizingPeerDetail", percent: 30 };
-      let activeTransports = connection.activeTransports?.filter((transport) => transports.includes(transport)) ?? [];
-      if (connection.phase === "probing") {
-        let activeIndex = Math.max(0, ...activeTransports.map((transport) => transports.indexOf(transport)));
-        return {
-          ...activeTransports.length === 1 ? transportProgressCopy(activeTransports[0]) : { label: "remoteProgressOpeningChannel", detail: "remoteProgressOpeningChannelDetail" },
-          percent: Math.min(76, 42 + activeIndex * 10),
-          transports,
-          activeTransports,
-          routeVerb: "trying"
-        };
-      }
-      return {
-        ...connectedStep,
-        percent: loadingProgressPercent(connectedAt === void 0 ? 0 : Date.now() - connectedAt),
-        transports,
-        activeTransports,
-        routeVerb: "using"
-      };
-    }
-    if (status.connectedTargetDeviceId !== targetDeviceId) return;
-    let activeTransport = statusTransportPreference(status);
-    return {
-      ...connectedStep,
-      percent: loadingProgressPercent(connectedAt === void 0 ? 0 : Date.now() - connectedAt),
-      transports,
-      ...activeTransport === void 0 ? {} : { activeTransports: [activeTransport], routeVerb: "using" }
-    };
-  }
-  function connectionErrorMessage(code, t) {
-    return t(code === "ACCOUNT_AUTH_REQUIRED" || code === "AUTH_REQUIRED" ? "hostSignInHint" : code === "AUTH_INVALID" || code === "TOKEN_EXPIRED" ? "connectionAuthorizationExpired" : code === "CONNECTION_REPLACED" ? "connectionReplaced" : code === "SERVER_CREDENTIALS_BUSY" ? "connectionCredentialsBusy" : code === "DEVICE_REVOKED" ? "connectionDeviceRevoked" : code === "DEVICE_OWNERSHIP_REQUIRED" ? "connectionOwnershipRequired" : code === "RATE_LIMITED" ? "connectionRateLimited" : code === "UNSUPPORTED_VERSION" ? "connectionVersionMismatch" : code === "INVALID_MESSAGE" ? "connectionInvalidResponse" : code === "CONNECTION_FAILED" ? "serverUnavailableError" : code === "SERVER_NOT_CONFIGURED" ? "connectionReachability" : "connectionUnexpected");
-  }
-  function connectionStatusLabel(status, t) {
-    return status === void 0 ? t("checkingConnection") : status.online ? t("online") : status.error !== void 0 ? connectionErrorMessage(status.error, t) : status.reconnecting ? t(status.lastActiveAt === void 0 ? "connecting" : "serverUnavailableShort") : t("offline");
-  }
-  function connectionStatusClass(status) {
-    return status?.online ? " isOnline" : status?.reconnecting ? " isReconnecting" : status === void 0 ? "" : " isOffline";
-  }
-  function startupErrorMessage(error, t) {
-    return error.code === "IDENTITY_INVALID" ? t("identityCorrupted") : error.code === "SERVER_CREDENTIALS_INVALID" ? t("credentialsCorrupted") : error.code === "IDENTITY_LOCKED" ? t("identityLocked") : error.code === "STORAGE_CONFLICT" ? storageConflictMessage(error.message, t) : error.code === "SERVER_CREDENTIALS_BUSY" ? t("connectionCredentialsBusy") : error.message || t("remoteStartupFailed");
-  }
-  function storageConflictMessage(message, t) {
-    let match = /^Remote storage ownership could not be verified; nothing was moved\. Inspect the legacy directory manually\. Unexpected entry "([A-Za-z0-9._-]{1,160})" was found\.$/.exec(message);
-    return match === null ? t("storageConflict") : t("storageConflictEntry", { name: match[1] });
-  }
-  function messageOf(reason2, t) {
-    if (typeof reason2 == "object" && reason2 !== null && "code" in reason2 && typeof reason2.code == "string") {
-      if (reason2.code === "CONNECTION_FAILED") return t("serverUnavailableError");
-      if (reason2.code === "IDENTITY_INVALID") return t("identityCorrupted");
-      if (reason2.code === "SERVER_CREDENTIALS_INVALID") return t("credentialsCorrupted");
-      if (reason2.code === "IDENTITY_LOCKED") return t("identityLocked");
-      if (reason2.code === "STORAGE_CONFLICT") {
-        let message = "message" in reason2 && typeof reason2.message == "string" ? reason2.message : "";
-        return storageConflictMessage(message, t);
-      }
-      if (reason2.code === "SERVER_CREDENTIALS_BUSY") return t("connectionCredentialsBusy");
-    }
-    return reason2 instanceof Error ? reason2.message : String(reason2);
-  }
-  function formatPlatform(value) {
-    let normalized = value.toLowerCase();
-    return normalized === "darwin" || normalized === "macos" ? "macOS" : normalized === "win32" || normalized === "windows" ? "Windows" : normalized === "linux" ? "Linux" : normalized === "android" ? "Android" : value;
-  }
-  function connectedClientModeLabel(mode, t) {
-    return t(mode === "LAN" ? "remoteNetworkLan" : mode === "P2P" ? "remoteNetworkP2p" : mode === "TURN" ? "remoteNetworkTurn" : mode === "Relay" ? "remoteNetworkRelay" : "connected");
-  }
-  function displayRemoteAccount(account) {
-    return account.replace(/^device:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i, "dsh-device:$1");
-  }
-
   // packages/plugin/src/client/header.ts
   function createRemoteSessionHeaderAction(React, portal) {
     let ServerNotice = createServerNotice(React);
@@ -3737,74 +3865,6 @@ If a code was sent, recover the original submission without changing it.`,
             disabled: busy || props.disabled || !props.serverUrl,
             onClick: () => void run(active ? "cancel" : "start")
           }, t(busy ? "pairingBusy" : active ? "pairingCancel" : "pairingStart"))
-        )
-      );
-    };
-  }
-
-  // packages/plugin/src/client/device-management.ts
-  function createDeviceManagement(React) {
-    return function(props) {
-      let [devices, setDevices] = React.useState(void 0), [error, setError] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), load = React.useCallback(async () => {
-        try {
-          setDevices(await props.control("host.account.device.list")), setError(void 0);
-        } catch (reason2) {
-          setDevices(void 0), setError(reason2 instanceof Error ? reason2.message : void 0);
-        }
-      }, [props.control]);
-      React.useEffect(() => {
-        load();
-      }, [load]);
-      let renameDevice = React.useCallback(async (device) => {
-        let name = window.prompt(props.t("renameDevicePrompt", { name: device.name }), device.name);
-        if (!(name === null || name.trim() === "" || name === device.name)) {
-          setRenaming(device.deviceId);
-          try {
-            await props.control("host.account.device.rename", { deviceId: device.deviceId, name: name.trim() }), await load(), await props.onDevicesChanged?.();
-          } finally {
-            setRenaming(void 0);
-          }
-        }
-      }, [props.control, props.t, load, props.onDevicesChanged]), removeDevice = React.useCallback(async (device) => {
-        if (window.confirm(props.t("removeDeviceConfirm", { name: device.name }))) {
-          setRenaming(device.deviceId);
-          try {
-            await props.control("host.account.device.remove", { deviceId: device.deviceId }), await load(), await props.onDevicesChanged?.();
-          } finally {
-            setRenaming(void 0);
-          }
-        }
-      }, [props.control, props.t, load, props.onDevicesChanged]);
-      return React.createElement(
-        "section",
-        { className: "xcodexRemoteDeviceManagement", "aria-label": props.t("deviceManagement") },
-        React.createElement("h3", null, props.t("deviceManagement")),
-        React.createElement(
-          "ul",
-          { className: "xcodexRemoteDeviceList" },
-          (devices ?? []).map((device) => {
-            let isLocal = device.deviceId === props.localDeviceId, identity = React.createElement(
-              "div",
-              { className: "xcodexRemoteDeviceIdentity" },
-              React.createElement("span", { className: `xcodexRemoteDeviceDot${device.online ? " isOnline" : ""}` }, ""),
-              React.createElement("strong", null, device.name),
-              isLocal ? React.createElement("em", null, props.t("thisDevice")) : null,
-              React.createElement(
-                "small",
-                null,
-                `${formatPlatform(device.platform)} \xB7 ${device.online ? props.t("online") : props.t("offline")}` + (device.lastSeenAt !== void 0 && !device.online ? ` \xB7 ${props.t("lastActive", { time: formatLocalTime(device.lastSeenAt) })}` : "")
-              )
-            ), actions = isLocal ? null : React.createElement(
-              "div",
-              { className: "xcodexRemoteDeviceActions" },
-              React.createElement("button", { type: "button", disabled: props.busy || renaming === device.deviceId, onClick: () => void renameDevice(device) }, props.t("rename")),
-              React.createElement("button", { type: "button", disabled: props.busy || renaming === device.deviceId, className: "isDanger", onClick: () => void removeDevice(device) }, props.t("removeDevice"))
-            );
-            return React.createElement("li", { key: device.deviceId, className: "xcodexRemoteDeviceRow" }, identity, actions);
-          }),
-          devices === void 0 && error === void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, props.t("deviceListLoading")) : null,
-          error !== void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty", role: "alert" }, error) : null,
-          devices !== void 0 && error === void 0 && devices.length === 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, props.t("noDevices")) : null
         )
       );
     };
@@ -4755,41 +4815,6 @@ If a code was sent, recover the original submission without changing it.`,
 
   // packages/plugin/src/client/workspaces.ts
   var import_qrcode3 = __toESM(require_browser(), 1);
-
-  // packages/plugin/src/version-compare.ts
-  var VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
-  function parseVersion(value) {
-    let match = VERSION_PATTERN.exec(value.trim().replace(/^v/, ""));
-    if (match !== null)
-      return {
-        core: [Number(match[1]), Number(match[2]), Number(match[3])],
-        prerelease: match[4] === void 0 ? [] : match[4].split(".")
-      };
-  }
-  function comparePrerelease(left, right) {
-    if (left.length === 0 && right.length === 0) return 0;
-    if (left.length === 0) return 1;
-    if (right.length === 0) return -1;
-    for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-      let part = left[index], other = right[index];
-      if (part === void 0) return -1;
-      if (other === void 0) return 1;
-      if (part === other) continue;
-      let partNumeric = /^\d+$/.test(part), otherNumeric = /^\d+$/.test(other);
-      return partNumeric && otherNumeric ? Math.sign(Number(part) - Number(other)) : partNumeric ? -1 : otherNumeric ? 1 : part < other ? -1 : 1;
-    }
-    return 0;
-  }
-  function compareVersions(left, right) {
-    let parsedLeft = parseVersion(left), parsedRight = parseVersion(right);
-    if (parsedLeft === void 0 || parsedRight === void 0) return 0;
-    for (let index = 0; index < 3; index += 1)
-      if (parsedLeft.core[index] !== parsedRight.core[index])
-        return Math.sign(parsedLeft.core[index] - parsedRight.core[index]);
-    return comparePrerelease(parsedLeft.prerelease, parsedRight.prerelease);
-  }
-
-  // packages/plugin/src/client/workspaces.ts
   function createRemoteWorkspaceAction(React, portal) {
     let BrowserLogin = createBrowserLogin(React), ServerNotice = createServerNotice(React), DeviceManagement = createDeviceManagement(React), HostPairingPanel = createHostPairingPanel(React), RemoteProgressView = createRemoteProgressView(React);
     function RemoteAccountEntry(props) {

@@ -91,6 +91,14 @@ export class CodexEventCarrier {
         ? 'cancel'
         : 'decline'
     await this.context.client.respond(pending.requestHandle, decision, signal)
+    // Symmetric with emitApproval: the request was broadcast to every remote
+    // client, so the answer must be too. Without this the other clients keep
+    // their approval box — the answering client clears its own via the
+    // $events/result ack, but a remote computer or phone never learns the
+    // request is settled (the L10/L11 Host-side reporting gap).
+    for (const queue of this.context.eventStreams.values()) {
+      queue.push({ type: 'cancel', eventId })
+    }
     return undefined
   }
 

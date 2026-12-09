@@ -459,6 +459,16 @@ export class ManagedAgentBackend {
       this.assertPrincipal(approval.session, signal)
       await connection.approve(approval.requestId, choice)
       this.approvals.delete(String(request.eventId))
+      // Symmetric with publishApproval: the request was broadcast to the
+      // owner-matching queues, so the answer must reach exactly those —
+      // without it the other clients keep their approval box (L10/L11
+      // Host-side gap). A foreign owner's queue closes instead (same policy).
+      for (const [queue, owner] of this.eventQueues) {
+        const current = this.principal()
+        if (!owner || !current || owner.ownerId !== current.ownerId || owner.hostId !== current.hostId) { queue.close(); continue }
+        if (owner.ownerId !== approval.session.ownerId || owner.hostId !== approval.session.hostId) continue
+        queue.push({ type: 'cancel', eventId: String(request.eventId) })
+      }
       this.liveRecompute(approval.session)
       return undefined
     }
