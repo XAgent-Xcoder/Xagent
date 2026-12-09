@@ -19,6 +19,8 @@ export function createDeviceManagement(React: ClientReact) {
     const [devices, setDevices] = React.useState<AccountDevice[] | undefined>(undefined)
     const [error, setError] = React.useState<string | undefined>(undefined)
     const [renaming, setRenaming] = React.useState<string | undefined>(undefined)
+    const [pendingAction, setPendingAction] = React.useState<{ kind: 'rename' | 'remove'; deviceId: string; name?: string } | undefined>(undefined)
+    const [actionError, setActionError] = React.useState<string | undefined>(undefined)
     const load = React.useCallback(async (): Promise<void> => {
       try {
         setDevices(await props.control<AccountDevice[]>('host.account.device.list'))
@@ -32,25 +34,44 @@ export function createDeviceManagement(React: ClientReact) {
       }
     }, [props.control])
     React.useEffect(() => { void load() }, [load])
-    const renameDevice = React.useCallback(async (device: AccountDevice): Promise<void> => {
-      const name = window.prompt(props.t('renameDevicePrompt', { name: device.name }), device.name)
+    // Devices sharing a display name are told apart by the last four characters of the device ID.
+    // A name used by only one device keeps its plain label, so the suffix never appears without a reason.
+    const nameCounts = new Map<string, number>()
+    for (const device of devices ?? []) nameCounts.set(device.name, (nameCounts.get(device.name) ?? 0) + 1)
+    const displayName = (device: AccountDevice): string =>
+      (nameCounts.get(device.name) ?? 0) > 1 ? `${device.name}（…${device.deviceId.slice(-4)}）` : device.name
+    const runAction = async (action: { kind: 'rename' | 'remove'; deviceId: string; name?: string }): Promise<void> => {
+      setRenaming(action.deviceId)
+      setActionError(undefined)
+      try {
+        if (action.kind === 'rename') {
+          await props.control('host.account.device.rename', { deviceId: action.deviceId, name: action.name })
+        } else {
+          await props.control('host.account.device.remove', { deviceId: action.deviceId })
+        }
+        setPendingAction(undefined)
+        await load()
+        await props.onDevicesChanged?.()
+      } catch (reason) {
+        // Keep the pending action so the retry button re-sends the exact same request; the roster
+        // is left untouched, so a failed rename or removal is never presented as already done.
+        setPendingAction(action)
+        setActionError(props.t('deviceActionFailed', { error: reason instanceof Error ? reason.message : String(reason) }))
+      } finally { setRenaming(undefined) }
+    }
+    const renameDevice = (device: AccountDevice): void => {
+      const name = window.prompt(props.t('renameDevicePrompt', { name: displayName(device) }), device.name)
       if (name === null || name.trim() === '' || name === device.name) return
-      setRenaming(device.deviceId)
-      try {
-        await props.control('host.account.device.rename', { deviceId: device.deviceId, name: name.trim() })
-        await load()
-        await props.onDevicesChanged?.()
-      } finally { setRenaming(undefined) }
-    }, [props.control, props.t, load, props.onDevicesChanged])
-    const removeDevice = React.useCallback(async (device: AccountDevice): Promise<void> => {
-      if (!window.confirm(props.t('removeDeviceConfirm', { name: device.name }))) return
-      setRenaming(device.deviceId)
-      try {
-        await props.control('host.account.device.remove', { deviceId: device.deviceId })
-        await load()
-        await props.onDevicesChanged?.()
-      } finally { setRenaming(undefined) }
-    }, [props.control, props.t, load, props.onDevicesChanged])
+      const action = { kind: 'rename' as const, deviceId: device.deviceId, name: name.trim() }
+      setPendingAction(action)
+      void runAction(action)
+    }
+    const removeDevice = (device: AccountDevice): void => {
+      if (!window.confirm(props.t('removeDeviceConfirm', { name: displayName(device) }))) return
+      const action = { kind: 'remove' as const, deviceId: device.deviceId }
+      setPendingAction(action)
+      void runAction(action)
+    }
     return React.createElement('section', { className: 'xcodexRemoteDeviceManagement', 'aria-label': props.t('deviceManagement') },
       React.createElement('h3', null, props.t('deviceManagement')),
       React.createElement('ul', { className: 'xcodexRemoteDeviceList' },
@@ -58,16 +79,27 @@ export function createDeviceManagement(React: ClientReact) {
           const isLocal = device.deviceId === props.localDeviceId
           const identity = React.createElement('div', { className: 'xcodexRemoteDeviceIdentity' },
             React.createElement('span', { className: `xcodexRemoteDeviceDot${device.online ? ' isOnline' : ''}` }, ''),
-            React.createElement('strong', null, device.name),
+            React.createElement('strong', null, displayName(device)),
             isLocal ? React.createElement('em', null, props.t('thisDevice')) : null,
             React.createElement('small', null,
               `${formatPlatform(device.platform)} · ${device.online ? props.t('online') : props.t('offline')}` +
               (device.lastSeenAt !== undefined && !device.online ? ` · ${props.t('lastActive', { time: formatLocalTime(device.lastSeenAt) })}` : '')))
+          const pending = pendingAction?.deviceId === device.deviceId ? pendingAction : undefined
+          const inFlight = pending !== undefined && renaming === device.deviceId
+          const failed = pending !== undefined && renaming !== device.deviceId
           const actions = isLocal ? null : React.createElement('div', { className: 'xcodexRemoteDeviceActions' },
-            React.createElement('button', { type: 'button', disabled: props.busy || renaming === device.deviceId, onClick: () => void renameDevice(device) }, props.t('rename')),
-            React.createElement('button', { type: 'button', disabled: props.busy || renaming === device.deviceId, className: 'isDanger', onClick: () => void removeDevice(device) }, props.t('removeDevice')))
-          return React.createElement('li', { key: device.deviceId, className: 'xcodexRemoteDeviceRow' }, identity, actions)
-        }),
+            inFlight
+              ? [React.createElement('button', { key: 'rename', type: 'button', disabled: true }, props.t('rename')),
+                React.createElement('button', { key: 'remove', type: 'button', disabled: true, className: 'isDanger' }, props.t('removeDevice'))]
+              : failed
+                ? React.createElement('button', { type: 'button', disabled: props.busy, onClick: () => void runAction(pending) }, props.t('deviceActionRetry'))
+                : [React.createElement('button', { key: 'rename', type: 'button', disabled: props.busy || renaming === device.deviceId, onClick: () => renameDevice(device) }, props.t('rename')),
+                  React.createElement('button', { key: 'remove', type: 'button', disabled: props.busy || renaming === device.deviceId, className: 'isDanger', onClick: () => removeDevice(device) }, props.t('removeDevice'))])
+          const rowError = failed && actionError !== undefined
+            ? React.createElement('li', { key: `error-${device.deviceId}`, className: 'xcodexRemoteError', role: 'alert', style: { padding: '8px 14px', margin: 0 } }, actionError)
+            : null
+          return [React.createElement('li', { key: device.deviceId, className: 'xcodexRemoteDeviceRow' }, identity, actions), rowError]
+        }).flat(),
         devices === undefined && error === undefined
           ? React.createElement('li', { className: 'xcodexRemoteDeviceEmpty' }, props.t('deviceListLoading')) : null,
         error !== undefined ? React.createElement('li', { className: 'xcodexRemoteDeviceEmpty', role: 'alert' }, error) : null,

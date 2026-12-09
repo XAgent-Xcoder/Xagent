@@ -312,11 +312,7 @@ async function activate(
     }
     const ownership = process.platform === 'linux' ? new ManagedProcessOwnership(join(`${defaultIdentityDirectory}-agent-sessions`, scopeKey, 'process-ownership'), { exclusiveHostLockHeld: true }) : undefined
     const launches = new ManagedLaunchRegistry({ profiles: config.managedAgents.profiles }, undefined, ownership ? input => ownership.forSession(input) : undefined)
-    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches), () => {
-      const status = runtime?.hostStatus()
-      if (!status?.authorized || !status.account || !status.deviceId || status.accountRequired) return undefined
-      return { ownerId: createHash('sha256').update(`${config.serverUrl}:${status.account}`).digest('hex'), hostId: status.deviceId }
-    }, async signal => (await workspaceSnapshot(signal)).items!, { launches, idleTimeoutMs: config.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async signal => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] })
+    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches), () => currentManagedScope(), async signal => (await workspaceSnapshot(signal)).items!, { launches, idleTimeoutMs: config.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async signal => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] })
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend)
   } else {
     // Pure native DSH: managedAgents is off, so the tracker still watches $events and reports
@@ -390,15 +386,16 @@ async function activate(
       )
     }
 
-    return { runtime, clientRuntime }
+    return { runtime, clientRuntime, hostIdentities }
   }
   let runtime: HostPluginRuntime | undefined
   let clientRuntime: ClientModeRuntime | undefined
+  let hostIdentities: IdentityStore | undefined
   let hostServiceProvided = false
   let clientServiceProvided = false
   let clientActive = false
   if (initialStorageError === undefined) {
-    ;({ runtime, clientRuntime } = createRuntimes(config))
+    ;({ runtime, clientRuntime, hostIdentities } = createRuntimes(config))
   }
   let closed = false
   let startup: Promise<void> | undefined
@@ -452,6 +449,7 @@ async function activate(
       }
       runtime = fresh.runtime
       clientRuntime = fresh.clientRuntime
+      hostIdentities = fresh.hostIdentities
       clientActive = clientRuntime !== undefined
       controlRuntime?.clearStartupFailure()
       hostServiceProvided = syncOptionalService('xcodexRemote', runtime, hostServiceProvided)
@@ -512,10 +510,49 @@ async function activate(
     const value = typeof peer === 'object' && peer !== null && !Array.isArray(peer) ? (peer as Record<string, unknown>).peerDeviceId : undefined
     return typeof value === 'string' && value !== '' ? value : undefined
   })
+  // Derive the current managed-scope (account owner + host device id) from the
+  // authenticated Host status, or undefined until that status exists. Both the
+  // backend principal and the rotation recovery share this so they never drift.
+  const currentManagedScope = () => {
+    const status = runtime?.hostStatus()
+    if (!status?.authorized || !status.account || !status.deviceId || status.accountRequired) return undefined
+    return { ownerId: createHash('sha256').update(`${config.serverUrl}:${status.account}`).digest('hex'), hostId: status.deviceId }
+  }
+  // Rebind every rotated predecessor's managed sessions back onto the current host,
+  // owner-limited so a switch to another account does not rebind rows owned by a
+  // different account. Walks the whole host-rotations chain (not just the immediate
+  // edge), so a predecessor that was never recovered because the account had
+  // switched away is still picked up. Idempotent: rehostMany is a no-op when nothing
+  // is bound to the given owners/hosts, so recovery is safe to retry. A poisoned store
+  // throws MANAGED_STORE_UNAVAILABLE; that is surfaced (logged) and retried at next
+  // startup rather than silently dropping the bind.
+  const recoverRotatedManagedSessions = async () => {
+    const store = managedStore
+    const identities = hostIdentities
+    if (store === undefined || identities === undefined) return
+    const scope = currentManagedScope()
+    if (scope === undefined) return
+    // collectAncestorHostIds requires the identity to be loaded in this process.
+    await identities.loadOrCreate(config.deviceName)
+    const ancestors = await identities.collectAncestorHostIds()
+    if (ancestors.length === 0) return
+    store.rehostMany(ancestors, scope.hostId, scope.ownerId)
+  }
   // When this machine rotates its own device identity (logout, reinstall, DEVICE_REVOKED
   // re-login), earlier managed sessions must not be orphaned under the old deviceId: rebind
-  // them at the exact rotation moment, where both UUIDv7 identities are known.
-  if (runtime !== undefined) runtime.onIdentityRotation = (previousDeviceId, nextDeviceId) => { managedStore?.rehost(previousDeviceId, nextDeviceId) }
+  // them at the exact rotation moment, where both UUIDv7 identities are known. The immediate
+  // single-edge rebind is the synchronous trigger; the async chain walk then also recovers
+  // any predecessor that was skipped (e.g. across an account switch).
+  if (runtime !== undefined) runtime.onIdentityRotation = (previousDeviceId, nextDeviceId) => {
+    const store = managedStore
+    const scope = currentManagedScope()
+    if (store !== undefined) {
+      try { store.rehost(previousDeviceId, nextDeviceId, scope?.ownerId) } catch { /* best-effort rebind */ }
+    }
+    void recoverRotatedManagedSessions().catch(error => {
+      logger.warn('managed session rotation recovery deferred', { code: 'MANAGED_RECOVERY_RETRYABLE', detail: safeStartupError(error) })
+    })
+  }
   if (initialStorageError !== undefined) {
     controlRuntime?.setStartupFailure(initialStorageError, { storageAvailable: false })
   }
@@ -547,6 +584,13 @@ async function activate(
           }
         })()
         await startup
+        // The identity and stored account are now hydrated. Recover any rotated
+        // predecessors whose managed sessions the store has not yet re-bound
+        // (e.g. a predecessor skipped because the account had switched away, or
+        // the store was closed at rotation time). Runs before the first listing.
+        await recoverRotatedManagedSessions().catch(error => {
+          logger.warn('managed session rotation recovery deferred', { code: 'MANAGED_RECOVERY_RETRYABLE', detail: safeStartupError(error) })
+        })
         // Only the browser/Desktop connection surfaces the update notice, so a
         // Host composition without it skips the registry calls. The checker is
         // started beside the control-runtime above under the same connection gate.

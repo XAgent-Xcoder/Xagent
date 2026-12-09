@@ -158,14 +158,41 @@ export class ManagedSessionStore {
    *  UUIDv7 generated once by this machine, so `fromHostId` can belong to no other host:
    *  migrating it is exact and needs no account scope. Fired when this machine rotates
    *  its own identity, so other hosts' rows (and other machines' views) are untouched.
-   *  No-op when nothing is bound to `fromHostId`. */
-  rehost(fromHostId: string, hostId: string): boolean {
+   *  No-op when nothing is bound to `fromHostId`.
+   *  When `ownerId` is given, only that owner's rows are rebound; otherwise (undefined)
+   *  every owner's rows under `fromHostId` are rebound — the original, wider behavior. */
+  rehost(fromHostId: string, hostId: string, ownerId?: string): boolean {
     this.assertOpen(); identifier.parse(fromHostId); identifier.parse(hostId);
-    const changed = this.state.rows.some(r => r.session.hostId === fromHostId && r.session.hostId !== hostId);
+    if (ownerId !== undefined) identifier.parse(ownerId);
+    const changed = this.state.rows.some(r => r.session.hostId === fromHostId && r.session.hostId !== hostId
+      && (ownerId === undefined || r.session.ownerId === ownerId));
     if (!changed) return false;
     const next = structuredClone(this.state);
     for (const row of next.rows) {
-      if (row.session.hostId === fromHostId) row.session.hostId = hostId;
+      if (row.session.hostId === fromHostId && (ownerId === undefined || row.session.ownerId === ownerId)) {
+        row.session.hostId = hostId;
+      }
+    }
+    this.persist(next);
+    return true;
+  }
+  /** Rebind every row created under any `fromHostId` to `hostId` in a single commit, so a whole
+   *  rotation chain (A→B→C) is applied atomically and idempotently. Owner is limited when
+   *  given; otherwise every owner's rows under those hosts are rebound. No-op (no persist) when
+   *  nothing is bound to any `fromHostId`, which is what makes repeat recovery a no-change. */
+  rehostMany(fromHostIds: readonly string[], hostId: string, ownerId?: string): boolean {
+    this.assertOpen(); fromHostIds.forEach(id => identifier.parse(id)); identifier.parse(hostId);
+    if (ownerId !== undefined) identifier.parse(ownerId);
+    const from = new Set(fromHostIds.filter(id => id !== hostId));
+    if (from.size === 0) return false;
+    const changed = this.state.rows.some(r => from.has(r.session.hostId)
+      && (ownerId === undefined || r.session.ownerId === ownerId));
+    if (!changed) return false;
+    const next = structuredClone(this.state);
+    for (const row of next.rows) {
+      if (from.has(row.session.hostId) && (ownerId === undefined || row.session.ownerId === ownerId)) {
+        row.session.hostId = hostId;
+      }
     }
     this.persist(next);
     return true;

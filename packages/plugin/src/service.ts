@@ -438,6 +438,19 @@ export class HostPluginRuntime {
     await this.serverApi.removeAccountDevice(deviceId, signal)
   }
 
+  /** The Host's "notify my phone" preference: switch, event toggles, and the chosen phones. */
+  async hostNotificationPreferences(signal?: AbortSignal): Promise<{ enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: Array<{ deviceId: string; platform: 'ios' | 'android' }> }> {
+    if (!this.serverApi) throw new ServerApiError('SERVER_NOT_CONFIGURED', 'Configure the Server before managing notifications.', false)
+    return this.serverApi.hostNotificationPreferences(signal)
+  }
+  async setHostNotificationPreferences(
+    input: { enabled: boolean; deviceIds: string[]; events?: { approval: boolean; question: boolean; done: boolean; failed: boolean } },
+    signal?: AbortSignal,
+  ): Promise<{ enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: Array<{ deviceId: string; platform: 'ios' | 'android' }> }> {
+    if (!this.serverApi) throw new ServerApiError('SERVER_NOT_CONFIGURED', 'Configure the Server before managing notifications.', false)
+    return this.serverApi.setHostNotificationPreferences(input, signal)
+  }
+
   async browserLogin(action: 'start' | 'poll' | 'cancel', requestId?: string) {
     if (!this.serverApi) throw new ServerApiError('SERVER_NOT_CONFIGURED', 'Configure the Server before signing in.', false)
     if (action === 'start') return this.serverApi.startBrowserLogin(this.currentIdentity())

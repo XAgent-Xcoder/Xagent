@@ -33,6 +33,27 @@ const trustedPeersSchema = z.object({
   peers: z.array(trustedPeerSchema),
 }).strict()
 
+// The host identity directory records verified old→new device handoffs so a
+// rotation interrupted mid-install (or consumed by a process that never opened
+// the session store) can still be traced back to every predecessor identity.
+// Only this directory's cryptographically verified full Host IDs (UUIDv7) are
+// recorded — never partial IDs or unverified values.
+export interface HostRotationEdge {
+  from: string
+  to: string
+}
+export interface HostRotations {
+  version: 1
+  edges: HostRotationEdge[]
+}
+const hostRotationsSchema = z.object({
+  version: z.literal(1),
+  edges: z.array(z.object({
+    from: z.string().uuid(),
+    to: z.string().uuid(),
+  }).strict()),
+}).strict()
+
 export interface HostIdentity {
   schemaVersion: 1
   deviceId: string
@@ -67,7 +88,7 @@ export type RemoteDeviceRole = 'host' | 'client'
 export type IdentityErrorCode = 'IDENTITY_INVALID' | 'IDENTITY_LOCKED' | 'STORAGE_CONFLICT'
 
 const STORAGE_CONFLICT_MESSAGE = 'Remote storage ownership could not be verified; nothing was moved. Inspect the legacy directory manually.'
-const STORAGE_CONFLICT_ENTRY_PATTERN = /^(?:device\.json|device\.key|trusted-peers\.json|server-credentials\.json|host-pairing\.json|pairing-host-only\.json)(?:\.bak(?:-[0-9]+)?|\.old|\.orig|~|\.swp)$/
+const STORAGE_CONFLICT_ENTRY_PATTERN = /^(?:device\.json|device\.key|trusted-peers\.json|server-credentials\.json|host-pairing\.json|pairing-host-only\.json|host-rotations\.json)(?:\.bak(?:-[0-9]+)?|\.old|\.orig|~|\.swp)$/
 
 export class IdentityInvalidError extends Error {
   constructor(
@@ -222,17 +243,116 @@ export class IdentityStore {
    * can never interleave with another process's read-create-verify. The lock
    * file lives outside `removeIdentityRecords`, so resetting cannot delete a
    * lock another process holds — and cannot leave itself unprotected either.
+   *
+   * A host reset records the old→new handoff edge first (see
+   * `installPreGeneratedIdentityLocked`) so an interrupted reset keeps the
+   * predecessor traceable for session rehosting. A client-only reset writes no
+   * host mapping.
    */
   async reset(deviceName: string): Promise<HostIdentity> {
     if (this.defaultOptions !== undefined) this.storageDirectory = await prepareDefaultIdentityDirectory(this.defaultOptions)
     await ensureDirectory(this.directory)
     return withIdentityLock(this.directory, async () => {
       await this.peerSaveChain.catch(() => undefined)
+      // Prefer the on-disk identity: another process (CLI, Desktop) may have
+      // already rotated it while this instance's cache is stale. A cached copy
+      // would anchor the predecessor edge to an identity that no longer exists,
+      // orphaning the true chain. loadExisting verifies the pair and reads it
+      // without creating files or mutating metadata. A broken pair cannot be
+      // verified, so no edge is recorded — the stale cache is not a verified
+      // identity and the TODO forbids claiming history from an isolated mapping.
+      // Reset falls through to the create path, which is exactly the repair a
+      // logout-on-corrupt-identity wants.
+      let previousDeviceId: string | undefined
+      try {
+        previousDeviceId = (await this.loadExisting())?.deviceId ?? this.identity?.deviceId
+      } catch (error) {
+        if (!(error instanceof IdentityInvalidError)) throw error
+        previousDeviceId = undefined
+      }
       this.identity = undefined
       this.peers.clear()
+      if (this.role === 'host' && previousDeviceId !== undefined) {
+        return this.installPreGeneratedIdentityLocked(deviceName, previousDeviceId)
+      }
       await removeIdentityRecords(this.directory)
       return this.loadOrCreateLocked(deviceName)
     })
+  }
+
+  /**
+   * Pre-generate the replacement key pair and device id, persist the old→new
+   * handoff edge, then install the new identity. The edge is written before the
+   * key pair so an interrupted rotation (edge ok, install failed) still leaves the
+   * predecessor traceable while the old identity stays complete — the chain walk
+   * below ignores it. If the install is interrupted after the old records are
+   * removed but before the new pair is written, the incomplete pair fails the
+   * explicit repair guard and the orphaned edge cannot claim history.
+   */
+  private async installPreGeneratedIdentityLocked(deviceName: string, previousDeviceId: string | undefined): Promise<HostIdentity> {
+    const keys = generateKeyPair()
+    const record = { schemaVersion: 1 as const, deviceId: uuidV7(), name: deviceName, publicKey: keys.publicKey }
+    if (previousDeviceId !== undefined) {
+      await this.persistRotationEdge(previousDeviceId, record.deviceId)
+    }
+    await removeIdentityRecords(this.directory)
+    const devicePath = join(this.directory, 'device.json')
+    const keyPath = join(this.directory, 'device.key')
+    // Write the key first so a crash between the two never leaves a device.json
+    // whose published public key has no private half (the incomplete-pair guard).
+    await atomicTextWrite(keyPath, `${keys.privateKey}
+`, 0o600)
+    await atomicJsonWrite(devicePath, record, 0o600)
+    const identity = await this.readIdentity(devicePath, keyPath, deviceName)
+    await removeStaleTemporaries(this.directory)
+    return identity
+  }
+
+  /**
+   * Walk the rotation chain backwards from the current verified identity,
+   * returning every predecessor Host device id. Anchors only on edges whose `to`
+   * is the currently verified identity, then follows the linked `from` values.
+   * A forward edge whose `to` was never installed (an interrupted rotation) is
+   * ignored, so an orphaned mapping can never claim history. Safe to call
+   * repeatedly (idempotent); the file is read fresh each time.
+   */
+  async collectAncestorHostIds(): Promise<string[]> {
+    const current = this.current()
+    const byTo = new Map<string, string>()
+    for (const edge of await this.readRotationEdges()) byTo.set(edge.to, edge.from)
+    const seen = new Set<string>()
+    const ancestors: string[] = []
+    let cursor = current.deviceId
+    for (;;) {
+      const from = byTo.get(cursor)
+      if (from === undefined || from === current.deviceId || seen.has(from)) break
+      seen.add(from)
+      ancestors.push(from)
+      cursor = from
+    }
+    return ancestors
+  }
+
+  private async readRotationEdges(): Promise<HostRotationEdge[]> {
+    const path = join(this.directory, 'host-rotations.json')
+    if (!(await exists(path))) return []
+    try {
+      return hostRotationsSchema.parse(JSON.parse(await readFile(path, 'utf8'))).edges
+    } catch (error) {
+      if (error instanceof IdentityInvalidError) throw error
+      throw new IdentityInvalidError('host rotation record is invalid; repair it explicitly before reconnecting')
+    }
+  }
+
+  private async persistRotationEdge(from: string, to: string): Promise<void> {
+    // Both ids belong to this directory: `from` is the identity just verified and
+    // `to` is the id we are about to install. Record them as complete UUIDs only.
+    z.string().uuid().parse(from)
+    z.string().uuid().parse(to)
+    const path = join(this.directory, 'host-rotations.json')
+    const edges = await this.readRotationEdges()
+    if (!edges.some(edge => edge.from === from && edge.to === to)) edges.push({ from, to })
+    await atomicJsonWrite(path, { version: 1 as const, edges }, 0o600)
   }
 
   listTrustedPeers(): TrustedPeer[] {
@@ -475,6 +595,7 @@ export async function assertOwnedRemoteStorage(root: string): Promise<void> {
     'server-credentials.json.refresh-lock',
     'host-pairing.json',
     'pairing-host-only.json',
+    'host-rotations.json',
   ])
   let identities = 0
   let verifiedScopedIdentities = 0
@@ -557,6 +678,10 @@ export async function assertOwnedRemoteStorage(root: string): Promise<void> {
         if (peer.fingerprint !== fingerprint(peer.publicKey) || ids.has(peer.deviceId)) throw rejected('IDENTITY_INVALID')
         ids.add(peer.deviceId)
       }
+    }
+    if (names.has('host-rotations.json')) {
+      await assertPrivateMode(join(directory, 'host-rotations.json'))
+      hostRotationsSchema.parse(JSON.parse(await readFile(join(directory, 'host-rotations.json'), 'utf8')))
     }
     if (names.has('server-credentials.json')) {
       // Use the existing strict schema and permission checks without refreshing or writing.
@@ -1093,7 +1218,7 @@ function isPeerTempArtifact(name: string): boolean {
   return /^trusted-peers\.json\.[1-9]\d*\.[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/.test(name)
 }
 
-const OWNED_TEMP_ARTIFACT_PATTERN = /^(?:device\.json|device\.key|trusted-peers\.json|server-credentials\.json|host-pairing\.json|pairing-host-only\.json)\.([1-9]\d*)\.[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/
+const OWNED_TEMP_ARTIFACT_PATTERN = /^(?:device\.json|device\.key|trusted-peers\.json|server-credentials\.json|host-pairing\.json|pairing-host-only\.json|host-rotations\.json)\.([1-9]\d*)\.[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/
 
 // Only the exact atomic writer format for our owned storage files is accepted.
 function isOwnedTempArtifact(name: string): boolean {

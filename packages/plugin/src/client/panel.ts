@@ -169,6 +169,77 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
         host && (host.online ? tree :
           h('section', { className: 'xaCard' }, h('h2', null, host.name), state(false), h('p', null, l('请确认远程电脑已开机并登录 Xagent。', 'Check that the computer is on and signed in to Xagent.')), retry(devices.reload)))))
   }
+  /** The Host's "notify my phone" setting. The phone roster comes from the same account-device
+   *  endpoint as the management card, filtered to phones (role client); the switch and event
+   *  toggles come from the notification-preference endpoints. A save failure keeps the edited
+   *  values in the form so nothing the user picked is lost. */
+  function PhoneNotificationSettings({ control, t, localDeviceId }: { control: Call; t: Translate; localDeviceId?: string }) {
+    interface Preference { enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: { deviceId: string; platform: string }[] }
+    const [preference, setPreference] = React.useState<Preference | undefined>(undefined)
+    const [phones, setPhones] = React.useState<{ deviceId: string; name: string; platform: string; online: boolean }[]>([])
+    const [loadError, setLoadError] = React.useState('')
+    const [draft, setDraft] = React.useState<Preference | undefined>(undefined)
+    const [saveError, setSaveError] = React.useState('')
+    const [saving, setSaving] = React.useState(false)
+    const load = React.useCallback(() => {
+      setLoadError(''); setSaveError('')
+      Promise.all([
+        control<{ enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: { deviceId: string; platform: string }[] }>('host.notification.preferences.get'),
+        control<{ deviceId: string; name: string; platform: string; online: boolean; role?: string }[]>('host.account.device.list'),
+      ]).then(([pref, devices]) => {
+        setPreference(pref)
+        setDraft(pref)
+        setPhones(devices.filter(d => d.role === 'client' && d.deviceId !== localDeviceId))
+      }).catch(e => setLoadError(reason(e)))
+    }, [control, localDeviceId])
+    React.useEffect(() => { load() }, [load])
+    const set = (patch: Partial<Preference> | ((prev: Preference) => Partial<Preference>)) => setDraft(prev => prev && { ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) })
+    const togglePhone = (deviceId: string) => set((prev: Preference) => {
+      const current = prev.devices.map(d => d.deviceId)
+      return { devices: current.includes(deviceId) ? prev.devices.filter(d => d.deviceId !== deviceId) : [...prev.devices, { deviceId, platform: (phones.find(p => p.deviceId === deviceId)?.platform === 'android' ? 'android' : 'ios') as 'ios' | 'android' }] }
+    })
+    const save = async () => {
+      if (!draft || saving) return
+      setSaving(true); setSaveError('')
+      try {
+        const updated = await control<Preference>('host.notification.preferences.set', {
+          enabled: draft.enabled,
+          deviceIds: draft.devices.map(d => d.deviceId),
+          events: draft.events,
+        })
+        setPreference(updated); setDraft(updated); load()
+      } catch (e) { setSaveError(t('phoneNotificationsSaveFailed', { error: reason(e) })) }
+      finally { setSaving(false) }
+    }
+    if (loadError && !preference) return h('section', { className: 'xaCard' }, h('h3', null, t('phoneNotifications')), errorBox(loadError), retry(load))
+    if (!draft) return null
+    const events: { key: 'approval' | 'question' | 'done' | 'failed'; label: string }[] = [
+      { key: 'approval', label: t('phoneNotificationsEventApproval') },
+      { key: 'question', label: t('phoneNotificationsEventQuestion') },
+      { key: 'done', label: t('phoneNotificationsEventDone') },
+      { key: 'failed', label: t('phoneNotificationsEventFailed') },
+    ]
+    return h('section', { className: 'xaCard' },
+      h('h3', null, t('phoneNotifications')),
+      h('label', { className: 'xaSwitch' }, t('phoneNotificationsTitle'),
+        h('input', { type: 'checkbox', role: 'switch', checked: draft.enabled, disabled: saving,
+          onChange: (e: Event) => set({ enabled: (e.target as HTMLInputElement).checked }) })),
+      h('p', null, t('phoneNotificationsHint')),
+      draft.enabled ? h(React.Fragment, null,
+        phones.length ? h(React.Fragment, null,
+          h('p', null, t('phoneNotificationsChoose')),
+          h('ul', { className: 'xaPhoneList' }, phones.map(phone => h('li', { key: phone.deviceId },
+            h('label', null,
+              h('input', { type: 'checkbox', checked: draft.devices.some(d => d.deviceId === phone.deviceId), disabled: saving, onChange: () => togglePhone(phone.deviceId) }),
+              h('span', null, `${phone.name}（…${phone.deviceId.slice(-4)}）`))))))
+          : h('p', null, t('phoneNotificationsNone')),
+        h('div', null, events.map(e => h('label', { key: e.key, className: 'xaCheck' },
+          h('input', { type: 'checkbox', checked: draft.events[e.key], disabled: saving,
+            onChange: () => set((prev: Preference) => ({ events: { ...prev.events, [e.key]: !prev.events[e.key] } })) }), e.label))),
+        errorBox(saveError),
+        button(t('phoneNotificationsSave'), () => void save(), saving || JSON.stringify(draft) === JSON.stringify(preference)))
+      : null)
+  }
   return function Panel() {
     const [status, setStatus] = React.useState<RemoteStatus | undefined>(undefined)
     React.useEffect(() => feed.subscribe(setStatus), [])
@@ -240,6 +311,7 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
           h('p', null, l('在手机上登录同一账号，选择「' + name + '」即可连接。', 'Sign in on your phone and select ' + name + ' to connect.')),
           !status.host?.pairingHostOnly && button(l('连接其他电脑 →', 'Connect to another computer →'), () => { void enterDevices() }, busy, 'xaLink')),
         h(DeviceManagement, { control: call, t, busy, localDeviceId: status.host?.deviceId ?? status.deviceId }),
+        h(PhoneNotificationSettings, { control: call, t, localDeviceId: status.host?.deviceId ?? status.deviceId }),
         updateButton !== null && h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('插件更新', 'Plugin update')), updateButton)),
         h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('账号', 'Account')), account?.account ?? status.host?.account ?? t('connected')), button(l('退出登录', 'Sign out'), () => void invoke('settings.logout'), busy)),
         status.mode === 'remote' && button(l('退出旧版远程模式', 'Leave remote desktop mode'), () => { void call('mode.set', { mode: 'local' }).then(() => window.location.reload(), e => setError(reason(e))) }),

@@ -147,7 +147,7 @@ describe('IdentityStore', () => {
     const liveMigrationTemp = join(source, inFlightCredTemp)
     const validCredPayload = JSON.stringify({
       schemaVersion: 1,
-      serverUrl: 'https://dsh.r2049.cn',
+      serverUrl: 'https://agent.xcodex.vip',
       deviceId: hostIdentity.deviceId,
       authorizationMethod: 'account',
       account: 'host@example.com',
@@ -266,7 +266,7 @@ describe('IdentityStore', () => {
   })
 
   it('migrates valid host storage alongside an empty client directory, rotated client credential or uncredentialed broken flat root', async () => {
-    const serverUrl = 'https://dsh.r2049.cn'
+    const serverUrl = 'https://agent.xcodex.vip'
     for (const scenario of [
       'empty-client',
       'rotated-client-credential',
@@ -780,7 +780,7 @@ describe('IdentityStore', () => {
       if (scenario === 'legacy-client-only') {
         const home = await temporaryDirectory()
         const legacyRoot = join(home, 'xcodex-remote-legacy')
-        const serverUrl = 'https://dsh.r2049.cn'
+        const serverUrl = 'https://agent.xcodex.vip'
         const legacyClientDir = serverStorageDirectory(legacyRoot, serverUrl, 'client')
         await mkdir(legacyClientDir, { recursive: true })
         await writeFile(join(legacyClientDir, 'device.json'), JSON.stringify({
@@ -802,7 +802,7 @@ describe('IdentityStore', () => {
       if (scenario === 'legacy-upgrade') {
         const home = await temporaryDirectory()
         const legacyRoot = join(home, 'xcodex-remote-legacy')
-        const serverUrl = 'https://dsh.r2049.cn'
+        const serverUrl = 'https://agent.xcodex.vip'
         const legacyHostDir = serverStorageDirectory(legacyRoot, serverUrl, 'host')
         const legacyClientDir = serverStorageDirectory(legacyRoot, serverUrl, 'client')
         const hostIdentity = await new IdentityStore({ directory: legacyHostDir, role: 'host' }).loadOrCreate('Host')
@@ -873,7 +873,7 @@ describe('IdentityStore', () => {
       await writeFile(join(directory, 'device.key'), `${second.privateKey}\n`, { mode: 0o600 })
       if (scenario === 'credentials') {
         await new ServerCredentialStore(directory).save({
-          serverUrl: 'https://dsh.r2049.cn',
+          serverUrl: 'https://agent.xcodex.vip',
           deviceId: first.deviceId,
           authorizationMethod: 'owned_device',
           accessToken: 'token-access-12345',

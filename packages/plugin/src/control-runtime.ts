@@ -264,6 +264,25 @@ export class PluginControlRuntime {
         await this.host.removeAccountDevice?.(value.deviceId, signal)
         return ok({ status: 'removed', deviceId: value.deviceId })
       }
+      if (endpoint === 'host.notification.preferences.get' || endpoint === 'host.notification.preferences.set') {
+        if (this.host === undefined) throw new ClientModeError('METHOD_NOT_ALLOWED', 'Notification preferences are Host-only.')
+        if (endpoint === 'host.notification.preferences.get') return ok(await this.host.hostNotificationPreferences?.(signal))
+        const value = record(payload)
+        if (typeof value.enabled !== 'boolean') throw new ClientModeError('INVALID_MESSAGE', 'A notification switch is required.')
+        const deviceIds = Array.isArray(value.deviceIds)
+          ? value.deviceIds.filter(item => typeof item === 'string' && item !== '')
+          : undefined
+        if (deviceIds === undefined) throw new ClientModeError('INVALID_MESSAGE', 'A device list is required.')
+        const events = typeof value.events === 'object' && value.events !== null ? value.events as Record<string, unknown> : undefined
+        if (events !== undefined && (typeof events.approval !== 'boolean'
+          || typeof events.question !== 'boolean' || typeof events.done !== 'boolean' || typeof events.failed !== 'boolean')) {
+          throw new ClientModeError('INVALID_MESSAGE', 'Invalid notification events.')
+        }
+        const parsedEvents = events === undefined ? undefined
+          : { approval: Boolean(events.approval), question: Boolean(events.question), done: Boolean(events.done), failed: Boolean(events.failed) }
+        return ok(await this.host.setHostNotificationPreferences?.(
+          { enabled: value.enabled, deviceIds, ...(parsedEvents === undefined ? {} : { events: parsedEvents }) }, signal))
+      }
       if (this.client !== undefined) return this.client.handleControl(endpoint, payload, signal)
 
       if (endpoint === 'devices') return ok([])

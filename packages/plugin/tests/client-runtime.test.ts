@@ -412,7 +412,7 @@ describe('ClientModeRuntime Host account control', () => {
     directories.push(directory)
     const startOAuthQrLogin = vi.fn(async (provider: string) => ({
       qrId: `${provider}-qr-session-1234567890`,
-      scanUrl: `https://dsh.r2049.cn/api/v1/auth/q/${provider}-qr-session-1234567890`,
+      scanUrl: `https://agent.xcodex.vip/api/v1/auth/q/${provider}-qr-session-1234567890`,
       expiresIn: 600,
     }))
     const runtime = new ClientModeRuntime(
@@ -1510,7 +1510,7 @@ describe('ClientModeRuntime Host account control', () => {
     const replacement = generateKeyPair(new Uint8Array(32).fill(22))
     let identityKey = first.publicKey
     const server = {
-      baseUrl: 'https://dsh.r2049.cn',
+      baseUrl: 'https://agent.xcodex.vip',
       bindIdentity: vi.fn(),
       devicePages: async function* () { yield [{
         deviceId: 'host-device-1',
@@ -1580,7 +1580,7 @@ function config(): ResolvedConfig {
     loopback: { ports: [] },
     enabled: true,
     role: 'both',
-    serverUrl: 'https://dsh.r2049.cn',
+    serverUrl: 'https://agent.xcodex.vip',
     deviceName: 'Local Harness',
     forceRelay: false,
     rotatePinnedPeerKey: false,

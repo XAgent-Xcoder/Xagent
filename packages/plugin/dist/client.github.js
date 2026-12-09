@@ -1928,7 +1928,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
   // packages/plugin/src/client/device-management.ts
   function createDeviceManagement(React) {
     return function(props) {
-      let [devices, setDevices] = React.useState(void 0), [error, setError] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), load = React.useCallback(async () => {
+      let [devices, setDevices] = React.useState(void 0), [error, setError] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), [pendingAction, setPendingAction] = React.useState(void 0), [actionError, setActionError] = React.useState(void 0), load = React.useCallback(async () => {
         try {
           setDevices(await props.control("host.account.device.list")), setError(void 0);
         } catch (reason2) {
@@ -1938,26 +1938,27 @@ Minimum version required to store current data is: ` + bestVersion + `.
       React.useEffect(() => {
         load();
       }, [load]);
-      let renameDevice = React.useCallback(async (device) => {
-        let name = window.prompt(props.t("renameDevicePrompt", { name: device.name }), device.name);
-        if (!(name === null || name.trim() === "" || name === device.name)) {
-          setRenaming(device.deviceId);
-          try {
-            await props.control("host.account.device.rename", { deviceId: device.deviceId, name: name.trim() }), await load(), await props.onDevicesChanged?.();
-          } finally {
-            setRenaming(void 0);
-          }
+      let nameCounts = /* @__PURE__ */ new Map();
+      for (let device of devices ?? []) nameCounts.set(device.name, (nameCounts.get(device.name) ?? 0) + 1);
+      let displayName = (device) => (nameCounts.get(device.name) ?? 0) > 1 ? `${device.name}\uFF08\u2026${device.deviceId.slice(-4)}\uFF09` : device.name, runAction = async (action) => {
+        setRenaming(action.deviceId), setActionError(void 0);
+        try {
+          action.kind === "rename" ? await props.control("host.account.device.rename", { deviceId: action.deviceId, name: action.name }) : await props.control("host.account.device.remove", { deviceId: action.deviceId }), setPendingAction(void 0), await load(), await props.onDevicesChanged?.();
+        } catch (reason2) {
+          setPendingAction(action), setActionError(props.t("deviceActionFailed", { error: reason2 instanceof Error ? reason2.message : String(reason2) }));
+        } finally {
+          setRenaming(void 0);
         }
-      }, [props.control, props.t, load, props.onDevicesChanged]), removeDevice = React.useCallback(async (device) => {
-        if (window.confirm(props.t("removeDeviceConfirm", { name: device.name }))) {
-          setRenaming(device.deviceId);
-          try {
-            await props.control("host.account.device.remove", { deviceId: device.deviceId }), await load(), await props.onDevicesChanged?.();
-          } finally {
-            setRenaming(void 0);
-          }
-        }
-      }, [props.control, props.t, load, props.onDevicesChanged]);
+      }, renameDevice = (device) => {
+        let name = window.prompt(props.t("renameDevicePrompt", { name: displayName(device) }), device.name);
+        if (name === null || name.trim() === "" || name === device.name) return;
+        let action = { kind: "rename", deviceId: device.deviceId, name: name.trim() };
+        setPendingAction(action), runAction(action);
+      }, removeDevice = (device) => {
+        if (!window.confirm(props.t("removeDeviceConfirm", { name: displayName(device) }))) return;
+        let action = { kind: "remove", deviceId: device.deviceId };
+        setPendingAction(action), runAction(action);
+      };
       return React.createElement(
         "section",
         { className: "xcodexRemoteDeviceManagement", "aria-label": props.t("deviceManagement") },
@@ -1970,21 +1971,26 @@ Minimum version required to store current data is: ` + bestVersion + `.
               "div",
               { className: "xcodexRemoteDeviceIdentity" },
               React.createElement("span", { className: `xcodexRemoteDeviceDot${device.online ? " isOnline" : ""}` }, ""),
-              React.createElement("strong", null, device.name),
+              React.createElement("strong", null, displayName(device)),
               isLocal ? React.createElement("em", null, props.t("thisDevice")) : null,
               React.createElement(
                 "small",
                 null,
                 `${formatPlatform(device.platform)} \xB7 ${device.online ? props.t("online") : props.t("offline")}` + (device.lastSeenAt !== void 0 && !device.online ? ` \xB7 ${props.t("lastActive", { time: formatLocalTime(device.lastSeenAt) })}` : "")
               )
-            ), actions = isLocal ? null : React.createElement(
+            ), pending = pendingAction?.deviceId === device.deviceId ? pendingAction : void 0, inFlight = pending !== void 0 && renaming === device.deviceId, failed = pending !== void 0 && renaming !== device.deviceId, actions = isLocal ? null : React.createElement(
               "div",
               { className: "xcodexRemoteDeviceActions" },
-              React.createElement("button", { type: "button", disabled: props.busy || renaming === device.deviceId, onClick: () => void renameDevice(device) }, props.t("rename")),
-              React.createElement("button", { type: "button", disabled: props.busy || renaming === device.deviceId, className: "isDanger", onClick: () => void removeDevice(device) }, props.t("removeDevice"))
-            );
-            return React.createElement("li", { key: device.deviceId, className: "xcodexRemoteDeviceRow" }, identity, actions);
-          }),
+              inFlight ? [
+                React.createElement("button", { key: "rename", type: "button", disabled: !0 }, props.t("rename")),
+                React.createElement("button", { key: "remove", type: "button", disabled: !0, className: "isDanger" }, props.t("removeDevice"))
+              ] : failed ? React.createElement("button", { type: "button", disabled: props.busy, onClick: () => void runAction(pending) }, props.t("deviceActionRetry")) : [
+                React.createElement("button", { key: "rename", type: "button", disabled: props.busy || renaming === device.deviceId, onClick: () => renameDevice(device) }, props.t("rename")),
+                React.createElement("button", { key: "remove", type: "button", disabled: props.busy || renaming === device.deviceId, className: "isDanger", onClick: () => removeDevice(device) }, props.t("removeDevice"))
+              ]
+            ), rowError = failed && actionError !== void 0 ? React.createElement("li", { key: `error-${device.deviceId}`, className: "xcodexRemoteError", role: "alert", style: { padding: "8px 14px", margin: 0 } }, actionError) : null;
+            return [React.createElement("li", { key: device.deviceId, className: "xcodexRemoteDeviceRow" }, identity, actions), rowError];
+          }).flat(),
           devices === void 0 && error === void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, props.t("deviceListLoading")) : null,
           error !== void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty", role: "alert" }, error) : null,
           devices !== void 0 && error === void 0 && devices.length === 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, props.t("noDevices")) : null
@@ -2235,6 +2241,94 @@ Minimum version required to store current data is: ` + bestVersion + `.
         )
       );
     }
+    function PhoneNotificationSettings({ control, t: t2, localDeviceId }) {
+      let [preference, setPreference] = React.useState(void 0), [phones, setPhones] = React.useState([]), [loadError, setLoadError] = React.useState(""), [draft, setDraft] = React.useState(void 0), [saveError, setSaveError] = React.useState(""), [saving, setSaving] = React.useState(!1), load = React.useCallback(() => {
+        setLoadError(""), setSaveError(""), Promise.all([
+          control("host.notification.preferences.get"),
+          control("host.account.device.list")
+        ]).then(([pref, devices]) => {
+          setPreference(pref), setDraft(pref), setPhones(devices.filter((d) => d.role === "client" && d.deviceId !== localDeviceId));
+        }).catch((e) => setLoadError(reason(e)));
+      }, [control, localDeviceId]);
+      React.useEffect(() => {
+        load();
+      }, [load]);
+      let set = (patch) => setDraft((prev) => prev && { ...prev, ...typeof patch == "function" ? patch(prev) : patch }), togglePhone = (deviceId) => set((prev) => ({ devices: prev.devices.map((d) => d.deviceId).includes(deviceId) ? prev.devices.filter((d) => d.deviceId !== deviceId) : [...prev.devices, { deviceId, platform: phones.find((p) => p.deviceId === deviceId)?.platform === "android" ? "android" : "ios" }] })), save = async () => {
+        if (!(!draft || saving)) {
+          setSaving(!0), setSaveError("");
+          try {
+            let updated = await control("host.notification.preferences.set", {
+              enabled: draft.enabled,
+              deviceIds: draft.devices.map((d) => d.deviceId),
+              events: draft.events
+            });
+            setPreference(updated), setDraft(updated), load();
+          } catch (e) {
+            setSaveError(t2("phoneNotificationsSaveFailed", { error: reason(e) }));
+          } finally {
+            setSaving(!1);
+          }
+        }
+      };
+      if (loadError && !preference) return h("section", { className: "xaCard" }, h("h3", null, t2("phoneNotifications")), errorBox(loadError), retry(load));
+      if (!draft) return null;
+      let events = [
+        { key: "approval", label: t2("phoneNotificationsEventApproval") },
+        { key: "question", label: t2("phoneNotificationsEventQuestion") },
+        { key: "done", label: t2("phoneNotificationsEventDone") },
+        { key: "failed", label: t2("phoneNotificationsEventFailed") }
+      ];
+      return h(
+        "section",
+        { className: "xaCard" },
+        h("h3", null, t2("phoneNotifications")),
+        h(
+          "label",
+          { className: "xaSwitch" },
+          t2("phoneNotificationsTitle"),
+          h("input", {
+            type: "checkbox",
+            role: "switch",
+            checked: draft.enabled,
+            disabled: saving,
+            onChange: (e) => set({ enabled: e.target.checked })
+          })
+        ),
+        h("p", null, t2("phoneNotificationsHint")),
+        draft.enabled ? h(
+          React.Fragment,
+          null,
+          phones.length ? h(
+            React.Fragment,
+            null,
+            h("p", null, t2("phoneNotificationsChoose")),
+            h("ul", { className: "xaPhoneList" }, phones.map((phone) => h(
+              "li",
+              { key: phone.deviceId },
+              h(
+                "label",
+                null,
+                h("input", { type: "checkbox", checked: draft.devices.some((d) => d.deviceId === phone.deviceId), disabled: saving, onChange: () => togglePhone(phone.deviceId) }),
+                h("span", null, `${phone.name}\uFF08\u2026${phone.deviceId.slice(-4)}\uFF09`)
+              )
+            )))
+          ) : h("p", null, t2("phoneNotificationsNone")),
+          h("div", null, events.map((e) => h(
+            "label",
+            { key: e.key, className: "xaCheck" },
+            h("input", {
+              type: "checkbox",
+              checked: draft.events[e.key],
+              disabled: saving,
+              onChange: () => set((prev) => ({ events: { ...prev.events, [e.key]: !prev.events[e.key] } }))
+            }),
+            e.label
+          ))),
+          errorBox(saveError),
+          button(t2("phoneNotificationsSave"), () => void save(), saving || JSON.stringify(draft) === JSON.stringify(preference))
+        ) : null
+      );
+    }
     return function() {
       let [status, setStatus] = React.useState(void 0);
       React.useEffect(() => feed.subscribe(setStatus), []);
@@ -2306,6 +2400,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
             }, busy, "xaLink")
           ),
           h(DeviceManagement, { control: call, t, busy, localDeviceId: status.host?.deviceId ?? status.deviceId }),
+          h(PhoneNotificationSettings, { control: call, t, localDeviceId: status.host?.deviceId ?? status.deviceId }),
           updateButton !== null && h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u63D2\u4EF6\u66F4\u65B0", "Plugin update")), updateButton)),
           h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u8D26\u53F7", "Account")), account?.account ?? status.host?.account ?? t("connected")), button(l("\u9000\u51FA\u767B\u5F55", "Sign out"), () => void invoke("settings.logout"), busy)),
           status.mode === "remote" && button(l("\u9000\u51FA\u65E7\u7248\u8FDC\u7A0B\u6A21\u5F0F", "Leave remote desktop mode"), () => {
@@ -2761,6 +2856,21 @@ If a code was sent, recover the original submission without changing it.`,
     noDevices: "No other devices on this account.",
     renameDevicePrompt: "New name for {name}?",
     removeDeviceConfirm: "Remove {name} from the account? It loses access to all hosts and further pushes. Workspaces and chat history are kept.",
+    deviceActionRetry: "Retry",
+    deviceActionFailed: "The operation failed: {error}. The device list was not changed; retry when ready.",
+    phoneNotifications: "Phone notifications",
+    phoneNotificationsTitle: "Notify my phone about tasks started on this computer",
+    phoneNotificationsHint: "When on, the phones you pick below get a banner for tasks this computer starts \u2014 even if that phone never opened the session. Off means only phones already tracking a turn get the live card.",
+    phoneNotificationsNone: "No phones are signed in on this account yet. Sign in on a phone and allow notifications first.",
+    phoneNotificationsChoose: "Send to",
+    phoneNotificationsEventApproval: "Needs approval",
+    phoneNotificationsEventQuestion: "Needs a reply",
+    phoneNotificationsEventDone: "Finished",
+    phoneNotificationsEventFailed: "Failed",
+    phoneNotificationsSave: "Save",
+    phoneNotificationsSaveFailed: "Saving failed: {error}. Your edits are kept.",
+    phoneNotificationsLoaded: "Notification preferences loaded.",
+    phoneNotificationsError: "Could not load notification preferences. Check the Server connection and retry.",
     thisMachineHost: "This machine as Remote Host",
     connected: "Connected",
     connectedAs: "Connected as {account}",
@@ -3140,6 +3250,21 @@ If a code was sent, recover the original submission without changing it.`,
     noDevices: "\u8BE5\u8D26\u53F7\u4E0B\u6CA1\u6709\u5176\u4ED6\u8BBE\u5907\u3002",
     renameDevicePrompt: "\u5C06 {name} \u91CD\u547D\u540D\u4E3A\uFF1F",
     removeDeviceConfirm: "\u5C06 {name} \u4ECE\u8D26\u53F7\u79FB\u9664\uFF1F\u5B83\u5C06\u5931\u53BB\u5BF9\u672C\u8D26\u53F7\u6240\u6709\u4E3B\u673A\u7684\u8BBF\u95EE\u548C\u540E\u7EED\u63A8\u9001\u3002\u5DE5\u4F5C\u533A\u4E0E\u804A\u5929\u5386\u53F2\u4FDD\u7559\u3002",
+    deviceActionRetry: "\u91CD\u8BD5",
+    deviceActionFailed: "\u64CD\u4F5C\u5931\u8D25\uFF1A{error}\u3002\u8BBE\u5907\u5217\u8868\u672A\u6539\u52A8\uFF0C\u53EF\u91CD\u8BD5\u3002",
+    phoneNotifications: "\u624B\u673A\u901A\u77E5",
+    phoneNotificationsTitle: "\u5C06\u672C\u673A\u53D1\u8D77\u7684\u4EFB\u52A1\u901A\u77E5\u5230\u624B\u673A",
+    phoneNotificationsHint: "\u5F00\u542F\u540E\uFF0C\u4E0B\u65B9\u9009\u4E2D\u7684\u624B\u673A\u4F1A\u6536\u5230\u672C\u673A\u53D1\u8D77\u4EFB\u52A1\u7684\u6A2A\u5E45\uFF0C\u5373\u4F7F\u8BE5\u624B\u673A\u4ECE\u672A\u6253\u5F00\u8FC7\u8FD9\u4E2A\u4F1A\u8BDD\u3002\u5173\u95ED\u65F6\uFF0C\u53EA\u6709\u5DF2\u5728\u8DDF\u8E2A\u67D0\u8F6E\u6B21\u7684\u624B\u673A\u624D\u4F1A\u6536\u5230\u5B9E\u65F6\u5361\u7247\u3002",
+    phoneNotificationsNone: "\u8BE5\u8D26\u53F7\u8FD8\u6CA1\u6709\u767B\u5F55\u8FC7\u624B\u673A\u3002\u8BF7\u5148\u5728\u624B\u673A\u4E0A\u767B\u5F55\u5E76\u5141\u8BB8\u901A\u77E5\u3002",
+    phoneNotificationsChoose: "\u53D1\u9001\u5230",
+    phoneNotificationsEventApproval: "\u9700\u8981\u5BA1\u6279",
+    phoneNotificationsEventQuestion: "\u9700\u8981\u56DE\u590D",
+    phoneNotificationsEventDone: "\u5DF2\u5B8C\u6210",
+    phoneNotificationsEventFailed: "\u5931\u8D25",
+    phoneNotificationsSave: "\u4FDD\u5B58",
+    phoneNotificationsSaveFailed: "\u4FDD\u5B58\u5931\u8D25\uFF1A{error}\u3002\u4F60\u7684\u7F16\u8F91\u5DF2\u4FDD\u7559\u3002",
+    phoneNotificationsLoaded: "\u901A\u77E5\u504F\u597D\u5DF2\u52A0\u8F7D\u3002",
+    phoneNotificationsError: "\u52A0\u8F7D\u901A\u77E5\u504F\u597D\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u670D\u52A1\u5668\u8FDE\u63A5\u540E\u91CD\u8BD5\u3002",
     thisMachineHost: "\u5C06\u6B64\u8BBE\u5907\u4F5C\u4E3A\u8FDC\u7A0B Host",
     connected: "\u5DF2\u8FDE\u63A5",
     connectedAs: "\u5DF2\u4F7F\u7528 {account} \u8FDE\u63A5",
@@ -4599,6 +4724,7 @@ If a code was sent, recover the original submission without changing it.`,
 .xaContent{box-sizing:border-box;max-width:1060px;margin:0 auto;padding:clamp(20px,4cqw,52px);display:grid;align-content:start;gap:16px;min-height:100%}
 .xaPanel h1,.xaPanel h2,.xaPanel h3,.xaPanel p{margin:0}.xaPanel h1{font-size:27px;letter-spacing:-.035em;margin-bottom:8px}.xaPanel h2{font-size:18px}.xaPanel h3{font-size:14px}.xaPanel small,.xaPanel p{color:var(--xa-muted)}.xaPanel small{font-size:12px}.xaCard,.xaLogin,.xaComposer{min-width:0;border:1px solid var(--xa-edge);border-radius:12px;background:var(--xa-surface);padding:20px}.xaCard{display:grid;align-content:start;gap:16px}
 .xaRow,.xaClient,.xaSwitch,.xaPanel form{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.xaRow>button:last-child,.xaSwitch{margin-inline-start:auto}.xaPanel button,.xaPanel select,.xaPanel input,.xaPanel textarea{font:inherit;color:inherit}.xaPanel button,.xaPanel select{border:1px solid var(--xa-edge);border-radius:7px;background:var(--xa-surface);padding:7px 11px;cursor:pointer}.xaPanel button:hover:enabled{background:var(--dsw-alias-interactive-bg-hover)}.xaPanel button:disabled{opacity:.5;cursor:default}.xaPanel :focus-visible{outline:2px solid var(--xa-accent);outline-offset:2px}.xaPanel .xaBack,.xaPanel .xaLink{justify-self:start;background:transparent;border:0;padding-inline:0}.xaPanel .xaLink{color:var(--xa-accent)}.xaPanel .xaBack{color:var(--xa-muted)}
+.xaPhoneList{list-style:none;margin:0;padding:0;border:1px solid var(--xa-edge);border-radius:10px;overflow:hidden}.xaPhoneList li{padding:10px 14px;border-top:1px solid var(--xa-edge);background:var(--dsw-alias-bg-layer-1)}.xaPhoneList li:first-child{border-top:0}.xaCheck{display:flex;align-items:center;gap:10px}.xaCheck input{appearance:auto;width:16px;height:16px;flex:0 0 auto;margin:0}
 .xaSwitch input{appearance:none;width:34px;height:20px;position:relative;background:var(--xa-edge);border:0;border-radius:12px;cursor:pointer}.xaSwitch input:checked{background:var(--xa-accent)}.xaSwitch input:before{content:'';position:absolute;inset:3px auto 3px 3px;width:14px;border-radius:50%;background:var(--dsw-alias-label-primary,CanvasText)}.xaSwitch input:checked:before{background:var(--dsw-alias-label-primary-inverted,Canvas);transform:translateX(14px)}.xaState{display:flex;align-items:center;gap:6px;margin-top:3px}.xaState:before{content:'';width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-tertiary,GrayText)}.xaState[data-online=true]:before{background:var(--dsw-alias-state-success-primary,currentColor)}
 .xaLogin{align-self:center;display:grid;grid-template-columns:minmax(0,360px) 1fr;align-items:center;gap:36px;padding:clamp(20px,5cqw,60px)}.xaLogin h1{margin-bottom:20px}.xaLogin aside{display:grid;justify-items:center;gap:10px}.xaLogin aside svg{width:44px;height:44px}.xaLogin .xcodexRemoteClientLogin{display:grid}
 .xaSplit{display:grid;grid-template-columns:minmax(160px,1fr) minmax(0,2.4fr);gap:14px;align-items:start}.xaHosts{gap:5px;padding:10px}.xaHosts .xaRow{padding:4px}.xaHosts>button,.xaPanel .xaSession{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:12px;width:100%}.xaHosts>button[aria-pressed=true]{background:color-mix(in srgb,var(--xa-accent) 21%,transparent)}.xaTree header{padding-bottom:16px;border-bottom:1px solid var(--xa-edge)}.xaTree details{border-top:1px solid var(--xa-edge);padding-top:10px}.xaTree summary{cursor:pointer;font-weight:600;padding:6px}.xaTree summary small{float:right}.xaSession small{margin-left:auto;border-radius:5px;background:var(--xa-edge);padding:2px 6px}.xaSession [data-agent=codex]{color:var(--xa-accent)}.xaSession [data-agent^=claude]{color:var(--dsw-alias-state-warn-label,var(--xa-muted))}.xaSession span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.xaPanel .xaError{color:var(--dsw-alias-state-error-primary,CanvasText);overflow-wrap:anywhere}
@@ -4776,7 +4902,7 @@ If a code was sent, recover the original submission without changing it.`,
     .xcodexRemoteDeviceRow:first-child { border-top: 0; }
     .xcodexRemoteDeviceIdentity { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; column-gap: 10px; row-gap: 2px; min-width: 0; }
     .xcodexRemoteDeviceDot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
-    .xcodexRemoteDeviceDot.isOnline { background: var(--dsw-alias-label-primary); }
+    .xcodexRemoteDeviceDot.isOnline { background: var(--dsw-alias-state-success-primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-success-primary) 22%, transparent); }
     .xcodexRemoteDeviceIdentity strong { grid-column: 2; min-width: 0; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
     .xcodexRemoteDeviceIdentity em { grid-column: 2; margin: 0; color: var(--dsw-alias-label-secondary); font-size: 11px; font-style: normal; }
     .xcodexRemoteDeviceIdentity small { grid-column: 2; min-width: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; overflow-wrap: anywhere; }

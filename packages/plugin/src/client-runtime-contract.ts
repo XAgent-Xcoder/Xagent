@@ -148,6 +148,9 @@ export interface HostAuthorizationControl {
   listAccountDevices?(signal?: AbortSignal): Promise<ServerHostDevice[]>
   renameAccountDevice?(deviceId: string, name: string, signal?: AbortSignal): Promise<ServerHostDevice>
   removeAccountDevice?(deviceId: string, signal?: AbortSignal): Promise<void>
+  /** The Host's "notify my phone" preference and one-shot write of switch, phones and events. */
+  hostNotificationPreferences?(signal?: AbortSignal): Promise<{ enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: Array<{ deviceId: string; platform: 'ios' | 'android' }> }>
+  setHostNotificationPreferences?(input: { enabled: boolean; deviceIds: string[]; events?: { approval: boolean; question: boolean; done: boolean; failed: boolean } }, signal?: AbortSignal): Promise<{ enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: Array<{ deviceId: string; platform: 'ios' | 'android' }> }>
   localHarnessVersion?(): string | undefined
   authorizeHostAsOwned(accessToken: string, account?: string): Promise<unknown>
   authorizeHostWithAccount(email: string, password: string): Promise<unknown>

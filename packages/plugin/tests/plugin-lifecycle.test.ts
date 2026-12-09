@@ -214,7 +214,7 @@ describe('Cordis plugin lifecycle', () => {
     directories.push(dshHome)
     vi.stubEnv('DSH_HOME', dshHome)
 
-    const serverUrl = 'https://dsh.r2049.cn'
+    const serverUrl = 'https://agent.xcodex.vip'
     const legacyRoot = join(dshHome, 'xcodex-remote-legacy')
     const hostDir = remotePlugin.serverStorageDirectory(legacyRoot, serverUrl, 'host')
     const clientDir = remotePlugin.serverStorageDirectory(legacyRoot, serverUrl, 'client')
@@ -380,7 +380,7 @@ describe('Cordis plugin lifecycle', () => {
       { status: 401 },
     )))
 
-    const serverUrl = 'https://dsh.r2049.cn'
+    const serverUrl = 'https://agent.xcodex.vip'
     const legacyRoot = join(dshHome, 'xcodex-remote-legacy')
     const hostDir = remotePlugin.serverStorageDirectory(legacyRoot, serverUrl, 'host')
     const clientDir = remotePlugin.serverStorageDirectory(legacyRoot, serverUrl, 'client')

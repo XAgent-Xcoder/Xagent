@@ -4,7 +4,7 @@ import { ManagedAssistantStream } from './managed-agents/stream.js'
 import type { ManagedTitleInput } from './managed-agents/title.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { z } from 'zod'
-import type { LiveActivityState, LiveActivityStateReport } from '@dsh-remote/protocol'
+import type { LiveActivityState, LiveActivityStateReport, LiveActivityInitiator } from '@dsh-remote/protocol'
 import { ManagedSessionStore, type ManagedSession, type ManagedSessionScope, type JsonValue } from './managed-session-store/index.js'
 import { ManagedAgentRuntime } from './managed-agents/runtime.js'
 import type { ManagedAgentConnection, ManagedAgentEvent } from './managed-agents/types.js'
@@ -50,7 +50,7 @@ export class ManagedAgentBackend {
   private readonly unsubscribe: () => void
   private readonly turns = new Map<string, number>()
   /** Per-turn Live Activity capture, independent of any phone connection. */
-  private readonly liveState = new Map<string, { runRef: string; sinceMs: number; revision: number; state: LiveActivityState; occurredAt: number }>()
+  private readonly liveState = new Map<string, { runRef: string; sinceMs: number; revision: number; state: LiveActivityState; occurredAt: number; initiator: LiveActivityInitiator }>()
   private liveActivityReporter: ((report: LiveActivityStateReport) => void) | undefined
   /** Resolves the authenticated iOS device for the peer speaking for a call. The device id
    *  comes from the authenticated connection context stamped onto the per-connection peer,
@@ -104,11 +104,22 @@ export class ManagedAgentBackend {
     // outage must not block the conversation or the conversation's own bookkeeping.
     const source = liveActivitySource(session.agentId)
     reporter({ runRef: capture.runRef, revision: capture.revision, state: capture.state, occurredAt: capture.occurredAt,
-      sinceMs: capture.sinceMs, ...(source === undefined ? {} : { source }) })
+      sinceMs: capture.sinceMs, ...(source === undefined ? {} : { source }), initiator: capture.initiator })
+  }
+  /** Decide who initiated a turn, from the authenticated peer (NEVER the request body): a peer
+   *  carrying an authenticated peerDeviceId is a phone or another computer → `remote`; the
+   *  loopback owner (principal.kind === 'owner', no device id) is the Host machine itself →
+   *  `local`. A missing peer (the queue's internal re-dispatch carries none) resolves to
+   *  `unknown` here, but the caller instead supplies the initiator persisted at enqueue time, so
+   *  an un-proven origin never fans out as `local`. */
+  private initiatorFromPeer(peer: unknown): LiveActivityInitiator {
+    if (this.peerDeviceResolver?.(peer) !== undefined) return 'remote'
+    const row = typeof peer === 'object' && peer !== null && !Array.isArray(peer) ? peer as { principal?: { kind?: string } } : undefined
+    return row?.principal?.kind === 'owner' ? 'local' : 'unknown'
   }
   /** Start a new turn's capture. A new runRef per turn; the next turn in the session gets a fresh one. */
-  private liveStart(session: ManagedSession): void {
-    this.liveState.set(session.id, { runRef: randomUUID(), sinceMs: Date.now(), revision: 0, state: 'running', occurredAt: Date.now() })
+  private liveStart(session: ManagedSession, initiator: LiveActivityInitiator = 'unknown'): void {
+    this.liveState.set(session.id, { runRef: randomUUID(), sinceMs: Date.now(), revision: 0, state: 'running', occurredAt: Date.now(), initiator })
     this.liveCapture(session, 'running')
   }
   private liveEnd(session: ManagedSession, state: LiveActivityState): void {
@@ -503,9 +514,17 @@ export class ManagedAgentBackend {
       if (!text.trim()) throw new Error('MANAGED_EMPTY_PROMPT')
       if (input.mode === 'steer') throw new Error('MANAGED_STEERING_NOT_SUPPORTED')
       const queued = this.queued(session).find(item => item.requestId === input.requestId)
-      if (queued && !this.queuePumps.has(session.id)) return this.enqueuePrompt(session, input)
-      if (input.mode === 'queue' && this.busy.has(session.id)) return this.enqueuePrompt(session, input)
-      if (!this.queuePumps.has(session.id) && this.queued(session).some(item => ['queued', 'dispatching', 'unknown'].includes(item.state))) return this.enqueuePrompt(session, input)
+      // Initiator is decided from the authenticated peer, NEVER the request body, so a remote
+      // peer cannot forge `local` to fan out to the Host owner's phones. An external call always
+      // carries a peer (invoke → dispatch → call), so it computes local/remote from that peer and
+      // the persisted origin is only read when the peer is ABSENT — i.e. drainQueue's internal
+      // re-dispatch of an item it previously enqueued, which must replay the same origin.
+      const initiator: LiveActivityInitiator = peer === undefined
+        ? (queued?.initiator ?? 'unknown')
+        : this.initiatorFromPeer(peer)
+      if (queued && !this.queuePumps.has(session.id)) return this.enqueuePrompt(session, input, initiator)
+      if (input.mode === 'queue' && this.busy.has(session.id)) return this.enqueuePrompt(session, input, initiator)
+      if (!this.queuePumps.has(session.id) && this.queued(session).some(item => ['queued', 'dispatching', 'unknown'].includes(item.state))) return this.enqueuePrompt(session, input, initiator)
       const previous = this.store.getOperation(session, session.id, input.requestId)
       if (!previous && (this.busy.has(session.id) || this.optionFlights.has(session.id) || this.store.listOperations(session, session.id).some(operation =>
         operation.kind === 'send' && (operation.status === 'pending' || operation.status === 'unknown')))) throw new Error('MANAGED_SESSION_BUSY')
@@ -517,7 +536,7 @@ export class ManagedAgentBackend {
       }
       if (!this.queuePumps.has(session.id) && this.records(session).some(record => record.event.type === 'managed/queue-paused')) this.append(session, 'managed/queue-paused', { paused: false })
       this.busy.add(session.id)
-      this.liveStart(session)
+      this.liveStart(session, initiator)
       const turn = this.records(session).filter(item => item.event.type === 'turn/start').length + 1
       this.turns.set(session.id, turn)
       this.steps.set(session.id, 1)
@@ -643,10 +662,10 @@ export class ManagedAgentBackend {
     }
     throw new Error('MANAGED_METHOD_NOT_SUPPORTED')
   }
-  private queued(session: ManagedSession): Array<{ requestId: string; content: Array<{ type: 'text'; text: string }>; state: string }> {
-    const items = new Map<string, { requestId: string; content: Array<{ type: 'text'; text: string }>; state: string }>()
+  private queued(session: ManagedSession): Array<{ requestId: string; content: Array<{ type: 'text'; text: string }>; state: string; initiator?: LiveActivityInitiator }> {
+    const items = new Map<string, { requestId: string; content: Array<{ type: 'text'; text: string }>; state: string; initiator?: LiveActivityInitiator }>()
     for (const { event } of this.records(session)) {
-      const value = event.data as { requestId: string; content: Array<{ type: 'text'; text: string }>; state: string }
+      const value = event.data as { requestId: string; content: Array<{ type: 'text'; text: string }>; state: string; initiator?: LiveActivityInitiator }
       if (event.type === 'managed/queued') items.set(value.requestId, { ...value, state: 'queued' })
       if (event.type === 'managed/queue-status' && items.has(value.requestId)) items.get(value.requestId)!.state = value.state
       if (event.type === 'managed/queue-edit' && items.has(value.requestId)) items.get(value.requestId)!.content = value.content
@@ -661,7 +680,7 @@ export class ManagedAgentBackend {
     // A new Host must not silently execute a queue left by a previous process.
     return !this.streams.has(session.id) || (record?.event.data as { paused?: boolean } | undefined)?.paused === true
   }
-  private enqueuePrompt(session: ManagedSession, input: z.infer<typeof promptSchema>) {
+  private enqueuePrompt(session: ManagedSession, input: z.infer<typeof promptSchema>, initiator: LiveActivityInitiator = 'unknown') {
     const existing = this.records(session).find(item => item.event.type === 'managed/queued' && (item.event.data as { requestId?: string }).requestId === input.requestId)
     if (existing) {
       if (JSON.stringify((existing.event.data as { content: unknown }).content) !== JSON.stringify(input.content)) throw new Error('MANAGED_OPERATION_CONFLICT')
@@ -670,7 +689,7 @@ export class ManagedAgentBackend {
     if (this.queued(session).filter(item => ['queued', 'dispatching', 'unknown'].includes(item.state)).length >= 20) throw new Error('MANAGED_QUEUE_FULL')
     if (this.store.getOperation(session, session.id, input.requestId)) throw new Error('MANAGED_OPERATION_CONFLICT')
     const index = this.queued(session).filter(item => item.state === 'queued').length
-    this.append(session, 'managed/queued', { requestId: input.requestId, content: input.content }, `queued:${createHash('sha256').update(input.requestId).digest('hex')}`)
+    this.append(session, 'managed/queued', { requestId: input.requestId, content: input.content, initiator }, `queued:${createHash('sha256').update(input.requestId).digest('hex')}`)
     this.append(session, 'agent/inbox/spliced', { target: 'next-turn', start: index, removedCount: 0, inserted: [this.queueMessage(input)] })
     if (!this.busy.has(session.id)) this.scheduleQueue(session)
     return { accepted: true, queued: true }
