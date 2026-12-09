@@ -973,6 +973,14 @@ export const LIVE_ACTIVITY_SOURCES = ['dsh', 'claude', 'codex'] as const
 export type LiveActivitySource = typeof LIVE_ACTIVITY_SOURCES[number]
 export const liveActivitySourceSchema = z.enum(LIVE_ACTIVITY_SOURCES)
 
+/** Who initiated the turn. `local` = the Host machine itself started it; `remote` = a phone or
+ *  another computer sent the input; `unknown` = the Host could not prove the origin. Only a
+ *  confirmed `local` turn is eligible for the Host's own "notify my phone" setting — an unknown
+ *  origin must never fan out to the Host owner's phones (that would be a guess, not a signal). */
+export const LIVE_ACTIVITY_INITIATORS = ['local', 'remote', 'unknown'] as const
+export type LiveActivityInitiator = typeof LIVE_ACTIVITY_INITIATORS[number]
+export const liveActivityInitiatorSchema = z.enum(LIVE_ACTIVITY_INITIATORS)
+
 /** Host -> Server turn state report (protocol section 3.2). runRef is opaque; revision is monotonic per turn. */
 export interface LiveActivityStateReport {
   runRef: string
@@ -984,6 +992,9 @@ export interface LiveActivityStateReport {
   sinceMs?: number
   /** Turn origin, for the mobile lockscreen/expansion card. Omitted for unknown sources. */
   source?: LiveActivitySource
+  /** Who initiated this turn. Omitted when the Host cannot prove the origin; an omitted value
+   *  is treated as `unknown` by the Server, which gates the Host-owner phone notification. */
+  initiator?: LiveActivityInitiator
 }
 export const liveActivityStateReportSchema: z.ZodType<LiveActivityStateReport> = z.object({
   runRef: boundedUtf8Schema(1, 64),
@@ -992,6 +1003,7 @@ export const liveActivityStateReportSchema: z.ZodType<LiveActivityStateReport> =
   occurredAt: z.number().int().positive().safe(),
   sinceMs: z.number().int().nonnegative().safe().optional(),
   source: liveActivitySourceSchema.optional(),
+  initiator: liveActivityInitiatorSchema.optional(),
 }).strict()
 
 /** The three-field content-state carried in an APNs Live Activity push (protocol section 4).

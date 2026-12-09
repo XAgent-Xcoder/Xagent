@@ -17,7 +17,16 @@ const tokenSchema = z.object({
   recovery: z.object({ nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/), accessExpires: z.number().int().positive() }).optional(),
 })
 const savedDeviceSchema = z.object({ ownerId: z.string(), descriptor: accountDeviceDescriptorSchema, revoked: z.boolean(), lastSeenAt: z.number() })
-const liveActivityRecordSchema = z.object({ hostDeviceId: z.string(), revision: z.number().int().positive().safe(), state: liveActivityStateSchema, occurredAt: z.number().int().positive().safe(), sinceMs: z.number().int().nonnegative().safe().optional(), source: z.enum(['dsh', 'claude', 'codex']).optional() })
+const liveActivityRecordSchema = z.object({ hostDeviceId: z.string(), revision: z.number().int().positive().safe(), state: liveActivityStateSchema, occurredAt: z.number().int().positive().safe(), sinceMs: z.number().int().nonnegative().safe().optional(), source: z.enum(['dsh', 'claude', 'codex']).optional(), initiator: z.enum(['local', 'remote', 'unknown']).optional() })
+/** The Host's "notify my phone" preference, stored per (ownerId, hostDeviceId) so one account
+ *  with several Hosts keeps independent switches. `deviceIds` are the phones the Host owner
+ *  chose to receive plain alerts; `events` mirrors the device-side alert toggles. Absence means
+ *  the feature is off — an un-migrated Host never fans out to its owner's phones. */
+const hostNotificationPreferenceSchema = z.object({ ownerId: z.string(), hostDeviceId: z.string(), enabled: z.boolean().default(false), deviceIds: z.array(z.string().min(1)).default([]), events: z.object({ approval: z.boolean().default(true), question: z.boolean().default(true), done: z.boolean().default(true), failed: z.boolean().default(true) }).default({ approval: true, question: true, done: true, failed: true }) })
+type HostNotificationPreference = z.infer<typeof hostNotificationPreferenceSchema>
+/** The event toggles a Host checks when it has never saved a preference (the spec's "default on"
+ *  for approval/question/done/failed). A fresh install reads this until the Host writes its own. */
+export const PLAIN_ALERT_EVENTS_DEFAULT: { approval: boolean; question: boolean; done: boolean; failed: boolean } = { approval: true, question: true, done: true, failed: true }
 const liveActivityPermissionSchema = z.object({ hostDeviceId: z.string(), devices: z.array(z.string().min(1)) })
 const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), iosDeviceId: z.string(), activityId: z.string(), pushToken: z.string(), environment: z.string(), revision: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pendingToken: z.string().optional(), permanentRevision: z.number().int().nonnegative().safe().optional(), permanentReason: z.string().max(64).optional(), nextRetryAt: z.number().int().nonnegative().safe().optional(), retryCount: z.number().int().nonnegative().safe().optional(), terminalEndRevision: z.number().int().nonnegative().safe().optional(), endDueAt: z.number().int().nonnegative().safe().optional(), terminalState: liveActivityRecordSchema.optional(), pushInFlight: z.boolean().optional() })
 const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex']), grant: z.string().optional() })
@@ -25,7 +34,7 @@ const androidFcmDeviceSchema = z.object({ ownerId: z.string(), deviceId: z.strin
 const androidRunDeliverySchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), deviceId: z.string(), deliveredRevision: z.number().int().nonnegative().safe(), occurredAt: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pushInFlight: z.boolean().optional(), retryCount: z.number().int().nonnegative().safe().optional(), nextRetryAt: z.number().int().nonnegative().safe().optional(), permanentFailedRevision: z.number().int().nonnegative().safe().optional(), lastSeenState: z.string().max(32).optional() })
 const iosApnsDeviceSchema = z.object({ ownerId: z.string(), deviceId: z.string(), apnsToken: z.string().min(1).max(4096), environment: z.string().min(1).max(64), prefs: z.object({ enabled: z.boolean(), live: z.boolean(), approval: z.boolean(), question: z.boolean(), done: z.boolean(), failed: z.boolean() }).default({ enabled: true, live: true, approval: true, question: true, done: true, failed: true }), updatedAt: z.number() })
 const iosApnsRunSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), deviceId: z.string(), occurredAt: z.number().int().nonnegative().safe(), lastSeenState: z.string().max(32).optional(), failedState: z.string().max(32).optional(), pushInFlight: z.boolean().optional(), retryCount: z.number().int().nonnegative().safe().optional(), nextRetryAt: z.number().int().nonnegative().safe().optional() })
-const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}), liveActivityBindings: z.record(z.string(), liveActivityBindingSchema).default({}), androidFcmDevices: z.record(z.string(), androidFcmDeviceSchema).default({}), androidRunDeliveries: z.record(z.string(), androidRunDeliverySchema).default({}), iosApnsDevices: z.record(z.string(), iosApnsDeviceSchema).default({}), iosApnsRuns: z.record(z.string(), iosApnsRunSchema).default({}) })
+const stateSchema = z.object({ version: z.literal(2), users: z.record(z.string(), userSchema), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema), liveActivity: z.record(z.string(), liveActivityRecordSchema).default({}), liveActivityPermissions: z.record(z.string(), liveActivityPermissionSchema).default({}), liveActivityBindings: z.record(z.string(), liveActivityBindingSchema).default({}), androidFcmDevices: z.record(z.string(), androidFcmDeviceSchema).default({}), androidRunDeliveries: z.record(z.string(), androidRunDeliverySchema).default({}), iosApnsDevices: z.record(z.string(), iosApnsDeviceSchema).default({}), iosApnsRuns: z.record(z.string(), iosApnsRunSchema).default({}), hostNotificationPreferences: z.record(z.string(), hostNotificationPreferenceSchema).default({}) })
 type SavedDevice = z.infer<typeof savedDeviceSchema>
 type SavedToken = z.infer<typeof tokenSchema>
 export type LiveActivityRecord = z.infer<typeof liveActivityRecordSchema>
@@ -99,7 +108,7 @@ export class Store {
     if (previous) for (const d of Object.values(previous.devices)) if (!Object.hasOwn(previous.users, d.ownerId)) throw new Error('Invalid device owner')
     const salt = previous?.salt ?? secret()
     const verifier = scryptSync(password, salt, 32).toString('hex')
-    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {}, liveActivityPermissions: {}, liveActivityBindings: {}, androidFcmDevices: {}, androidRunDeliveries: {}, iosApnsDevices: {}, iosApnsRuns: {} }
+    this.state = previous ?? { version: 2, users: {}, account, salt, verifier, devices: {}, tokens: {}, liveActivity: {}, liveActivityPermissions: {}, liveActivityBindings: {}, androidFcmDevices: {}, androidRunDeliveries: {}, iosApnsDevices: {}, iosApnsRuns: {}, hostNotificationPreferences: {} }
     const oldOwner = 'legacy:' + hash(this.state.account)
     if (this.state.account !== account || !equal(this.state.verifier, verifier)) {
       for (const [key, token] of Object.entries(this.state.tokens)) if (this.state.devices[token.deviceId]?.ownerId === oldOwner) delete this.state.tokens[key]
@@ -290,7 +299,8 @@ export class Store {
       ...before,
       [parsed.runRef]: { hostDeviceId, revision: parsed.revision, state: parsed.state, occurredAt: parsed.occurredAt,
         ...(parsed.sinceMs === undefined ? {} : { sinceMs: parsed.sinceMs }),
-        ...(parsed.source === undefined ? {} : { source: parsed.source }) },
+        ...(parsed.source === undefined ? {} : { source: parsed.source }),
+        ...(parsed.initiator === undefined ? {} : { initiator: parsed.initiator }) },
     }
     try { this.save() } catch (error) { this.state.liveActivity = before; throw error }
     this.deliverLiveActivityUpdate(hostDeviceId, parsed.runRef)
@@ -714,6 +724,68 @@ export class Store {
   /** Register or update a phone's FCM token and notification prefs. Idempotent per (deviceId,
    *  fcmToken): a stale registration of the same token on another deviceId is removed so one
    *  physical phone does not double-push after a token rotation or account switch. */
+  private hostPrefKey(ownerId: string, hostDeviceId: string): string { return `${ownerId}|${hostDeviceId}` }
+  /** The Host's "notify my phone" preference, or undefined when never set (feature off). */
+  hostNotificationPreference(ownerId: string, hostDeviceId: string): HostNotificationPreference | undefined {
+    return this.state.hostNotificationPreferences[this.hostPrefKey(ownerId, hostDeviceId)]
+  }
+  /** Persist the Host's switch, chosen phones and event toggles in one write. Each chosen phone
+   *  must be a client of the SAME account that already holds a mobile push token (iOS APNs or
+   *  Android FCM), so a phone that never allowed notifications is rejected, not silently stored. */
+  setHostNotificationPreference(ownerId: string, hostDeviceId: string, input: unknown): void {
+    const parsed = z.object({
+      enabled: z.boolean(),
+      deviceIds: z.array(z.string().min(1).max(128)),
+      events: z.object({ approval: z.boolean(), question: z.boolean(), done: z.boolean(), failed: z.boolean() }).optional(),
+    }).strict().parse(input)
+    const deviceIds: string[] = []
+    for (const id of parsed.deviceIds) {
+      if (deviceIds.includes(id)) continue
+      const owned = this.state.iosApnsDevices[id]?.ownerId === ownerId || this.state.androidFcmDevices[id]?.ownerId === ownerId
+      if (!owned) throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      deviceIds.push(id)
+    }
+    const preference: HostNotificationPreference = { ownerId, hostDeviceId, enabled: parsed.enabled, deviceIds,
+      events: parsed.events ?? { ...PLAIN_ALERT_EVENTS_DEFAULT } }
+    const before = this.state.hostNotificationPreferences
+    this.state.hostNotificationPreferences = { ...before, [this.hostPrefKey(ownerId, hostDeviceId)]: preference }
+    try { this.save() } catch (error) { this.state.hostNotificationPreferences = before; throw error }
+  }
+  /** The Host's preference in a form the plugin can render without leaking push tokens: the switch,
+   *  the event toggles, and each chosen phone's id + platform (never the APNs/FCM token). */
+  plainAlertPreferenceView(ownerId: string, hostDeviceId: string): { enabled: boolean; events: typeof PLAIN_ALERT_EVENTS_DEFAULT; devices: Array<{ deviceId: string; platform: 'ios' | 'android' }> } {
+    const preference = this.hostNotificationPreference(ownerId, hostDeviceId)
+    const devices = (preference?.deviceIds ?? []).map(id => ({ deviceId: id,
+      platform: (this.state.iosApnsDevices[id] !== undefined ? 'ios' : 'android') as 'ios' | 'android' }))
+    return { enabled: preference?.enabled ?? false, events: preference?.events ?? { ...PLAIN_ALERT_EVENTS_DEFAULT }, devices }
+  }
+  /** The phones eligible for a PLAIN alert on this turn, independent of platform. The base set is
+   *  every device holding a Live Activity permission for the runRef (a phone the user is actively
+   *  tracking). The Host owner's chosen phones are appended ONLY when the turn is confirmed
+   *  `local`-origin, the Host's switch is on, and the current state matches a checked event — a
+   *  `remote` or `unknown` turn never fans out to the Host's own phones. Callers intersect this
+   *  list with their platform's token registry, which enforces account ownership and drops dead
+   *  tokens. The device-side alert toggles are applied separately by androidShouldAlert (Android)
+   *  and the silent-refresh rule (iOS). */
+  plainAlertRecipients(runRef: string, state: LiveActivityRecord): string[] {
+    const recipients = new Set<string>(this.state.liveActivityPermissions[runRef]?.devices ?? [])
+    if (state.initiator === 'local') {
+      const ownerId = this.state.devices[state.hostDeviceId]?.ownerId
+      const preference = ownerId === undefined ? undefined : this.hostNotificationPreference(ownerId, state.hostDeviceId)
+      if (preference !== undefined && preference.enabled) {
+        const eventKey = state.state === 'waiting_approval' ? 'approval'
+          : state.state === 'waiting_input' ? 'question'
+          : state.state === 'done' ? 'done'
+          : state.state === 'failed' ? 'failed'
+          : undefined
+        if (eventKey !== undefined && preference.events[eventKey]) {
+          for (const deviceId of preference.deviceIds) recipients.add(deviceId)
+        }
+      }
+    }
+    return [...recipients]
+  }
+
   registerAndroidFcmDevice(ownerId: string, deviceId: string, input: unknown): { registered: boolean } {
     const parsed = z.object({
       fcmToken: z.string().min(1).max(4096),
@@ -773,19 +845,29 @@ export class Store {
     }
   }
 
-  /** Fan-out the current state of a runRef to every Android FCM device that holds a permission.
-   *  Only devices that have NOT yet delivered the live revision get a push. Each gets its
-   *  pendingRevision set first so a concurrent report cannot double-push. Returns the number of
-   *  pushes queued. */
+  /** Fan-out the current state of a runRef to every Android FCM device eligible for this turn:
+   *  the union of (a) the phones holding a Live Activity permission for the runRef — the user is
+   *  actively tracking it — and (b), only for a turn confirmed `local`-origin with the Host's
+   *  switch on and the current state matching a checked event, the phones the Host owner chose.
+   *  A phone that never opened the run can still receive the plain alert. Only devices that have
+   *  NOT yet delivered the live revision get a push. Each gets its pendingRevision set first so a
+   *  concurrent report cannot double-push. Returns the number of pushes queued. */
   deliverAndroidFcmUpdate(hostDeviceId: string, runRef: string): number {
     const sender = this.androidFcmPushSender
     if (sender === undefined) return 0
     const state = this.state.liveActivity[runRef]
     if (state === undefined) return 0
+    // Ownership is already validated by reportLiveActivity (runRefOwner). The permission gate
+    // previously meant "only phones that tracked this run get the card"; plainAlertRecipients now
+    // widens that to also include the Host owner's chosen phones on a local-origin turn, so a run
+    // with NO tracker must still fan out. When a permission exists we keep its hostDeviceId check
+    // as a defensive invariant (record and permission disagree → never push), but an absent
+    // permission no longer short-circuits the delivery.
     const permission = this.state.liveActivityPermissions[runRef]
-    if (permission === undefined || permission.hostDeviceId !== hostDeviceId) return 0
+    if (permission !== undefined && permission.hostDeviceId !== hostDeviceId) return 0
+    const recipientIds = this.plainAlertRecipients(runRef, state)
     const toSend: AndroidFcmDevice[] = []
-    for (const deviceId of permission.devices) {
+    for (const deviceId of recipientIds) {
       const device = this.state.androidFcmDevices[deviceId]
       if (device === undefined) continue
       const delivery = this.androidRunDelivery(runRef, deviceId)
@@ -941,10 +1023,11 @@ export class Store {
     const ownerId = this.state.devices[state.hostDeviceId]?.ownerId
     if (ownerId === undefined) return 0
     const sender = this.iosApnsAlertSender
+    const recipientIds = new Set(this.plainAlertRecipients(runRef, state))
     const toSend: IosApnsDevice[] = []
     let changed = false
     for (const device of Object.values(this.state.iosApnsDevices)) {
-      if (device.ownerId !== ownerId) continue
+      if (device.ownerId !== ownerId || !recipientIds.has(device.deviceId)) continue
       const key = `${runRef}|${device.deviceId}`
       const run = this.state.iosApnsRuns[key]
       if (run !== undefined && (run.pushInFlight === true || run.failedState === state.state)) continue

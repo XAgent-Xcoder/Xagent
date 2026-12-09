@@ -569,6 +569,20 @@ export function createRemoteServer(config: Config) {
       const { stored } = store.reportLiveActivity(host.descriptor.deviceId, report)
       json(res, 200, { stored }); return
     }
+    // The Host's "notify my phone" setting. GET returns the switch, event toggles and each
+    // chosen phone's id+platform (never a push token). PUT persists all three in one write;
+    // a phone that is not a same-account client with a registered mobile token is rejected.
+    if (path === '/api/v1/host/notification-preferences') {
+      const host = await deviceAuth(req)
+      if (host.descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      if (method === 'GET') {
+        json(res, 200, store.plainAlertPreferenceView(host.ownerId, host.descriptor.deviceId)); return
+      }
+      if (method === 'PUT') {
+        store.setHostNotificationPreference(host.ownerId, host.descriptor.deviceId, await body(req))
+        json(res, 200, store.plainAlertPreferenceView(host.ownerId, host.descriptor.deviceId)); return
+      }
+    }
     if (method === 'POST' && path === '/api/v1/host/liveActivity/permission') {
       const host = await deviceAuth(req)
       if (host.descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
