@@ -208,7 +208,7 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
           events: draft.events,
         })
         setPreference(updated); setDraft(updated); load()
-      } catch (e) { setSaveError(t('phoneNotificationsSaveFailed', { error: reason(e) })) }
+      } catch (e) { setSaveError(t(reason(e) === 'MEMBERSHIP_REQUIRED' ? 'phoneNotificationsIneligible' : 'phoneNotificationsSaveFailed', { error: reason(e) })) }
       finally { setSaving(false) }
     }
     if (loadError && !preference) return h('section', { className: 'xaCard' }, h('h3', null, t('phoneNotifications')), errorBox(loadError), retry(load))
