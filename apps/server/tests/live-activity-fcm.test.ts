@@ -159,7 +159,7 @@ describe('Android FCM dual-channel delivery (design section 3.3)', () => {
     expect(fcmPushes).toHaveLength(0)
 
     expect((await save({ enabled: true, deviceIds: [androidA.deviceId] })).data).toEqual({
-      enabled: true, events: { approval: true, question: true, done: true, failed: true }, devices: [{ deviceId: androidA.deviceId, platform: 'android' }],
+      enabled: true, events: { approval: true, question: true, done: true, failed: true }, devices: [{ deviceId: androidA.deviceId, platform: 'android', pushReady: true }],
     })
     expect((await api('/host/notification-preferences', host.accessToken)).data.enabled).toBe(true)
 
@@ -192,7 +192,7 @@ describe('Android FCM dual-channel delivery (design section 3.3)', () => {
     expect(fcmPushes).toHaveLength(6)
   })
 
-  it('the preference route is Host-only, rejects other accounts\' phones and phones without a push token', async () => {
+  it('the preference route is Host-only and rejects other accounts\' phones; a phone without a push token is stored as not ready', async () => {
     const accountToken = (await login()).token
     const host = await device(accountToken, 'host')
     const client = await device(accountToken, 'client')
@@ -207,7 +207,6 @@ describe('Android FCM dual-channel delivery (design section 3.3)', () => {
     expect((await api(path, client.accessToken)).status).toBe(403)
     expect((await api(path, client.accessToken, { enabled: true, deviceIds: [] }, 'PUT')).status).toBe(403)
     expect((await api(path, host.accessToken, { enabled: true, deviceIds: [otherAndroid.deviceId] }, 'PUT')).status).toBe(403)
-    expect((await api(path, host.accessToken, { enabled: true, deviceIds: [noToken.deviceId] }, 'PUT')).status).toBe(403)
     expect((await api(path, host.accessToken, { enabled: true, deviceIds: [randomUUID()] }, 'PUT')).status).toBe(403)
     expect((await api(path, host.accessToken, { enabled: 'yes', deviceIds: [] }, 'PUT')).status).toBe(400)
     expect((await api(path, host.accessToken, { enabled: true, deviceIds: [], extra: 1 }, 'PUT')).status).toBe(400)
@@ -216,6 +215,14 @@ describe('Android FCM dual-channel delivery (design section 3.3)', () => {
     expect((await api(path, host.accessToken)).data).toEqual({ enabled: false, events: { approval: true, question: true, done: true, failed: true }, devices: [] })
     // Another account's Host keeps its own preference.
     expect((await api(path, otherHost.accessToken)).data.enabled).toBe(false)
+
+    // This account's phone that has not registered a push token can be chosen; it is reported
+    // as not ready so the panel can say it will not receive anything yet.
+    const saved = await api(path, host.accessToken, { enabled: true, deviceIds: [noToken.deviceId] }, 'PUT')
+    expect(saved.status).toBe(200)
+    expect(saved.data.devices).toEqual([{ deviceId: noToken.deviceId, platform: 'android', pushReady: false }])
+    await api('/android/fcm/register', noToken.accessToken, { fcmToken: 'token-late' })
+    expect((await api(path, host.accessToken)).data.devices).toEqual([{ deviceId: noToken.deviceId, platform: 'android', pushReady: true }])
   })
 
   it('a previously chosen phone whose push registration is gone is dropped instead of failing the save', async () => {
@@ -241,12 +248,14 @@ describe('Android FCM dual-channel delivery (design section 3.3)', () => {
     // The plugin re-sends the whole saved list: the save goes through and the dead choices are gone.
     const saved = await api(path, host.accessToken, { enabled: true, deviceIds: oldList, events: { approval: false, question: true, done: true, failed: true } }, 'PUT')
     expect(saved.status).toBe(200)
-    expect(saved.data).toEqual({ enabled: true, events: { approval: false, question: true, done: true, failed: true }, devices: [{ deviceId: keeper.deviceId, platform: 'android' }] })
+    expect(saved.data).toEqual({ enabled: true, events: { approval: false, question: true, done: true, failed: true }, devices: [
+      { deviceId: keeper.deviceId, platform: 'android', pushReady: true }, { deviceId: signedOut.deviceId, platform: 'android', pushReady: false },
+    ] })
+    expect((await api(path, host.accessToken)).data.devices).toHaveLength(2)
 
-    // Re-ticking a phone without a registration, or another account's, is still refused.
-    expect((await api(path, host.accessToken, { enabled: true, deviceIds: [signedOut.deviceId] }, 'PUT')).status).toBe(403)
+    // Another account's phone is still refused and leaves the saved list untouched.
     expect((await api(path, host.accessToken, { enabled: true, deviceIds: [keeper.deviceId, foreign.deviceId] }, 'PUT')).status).toBe(403)
-    expect((await api(path, host.accessToken)).data.devices).toEqual([{ deviceId: keeper.deviceId, platform: 'android' }])
+    expect((await api(path, host.accessToken)).data.devices.map((d: { deviceId: string }) => d.deviceId)).toEqual([keeper.deviceId, signedOut.deviceId])
   })
 
   it('cross-Host forged runRef returns 409 RUN_NOT_OWNED_BY_HOST', async () => {

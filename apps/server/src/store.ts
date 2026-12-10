@@ -729,12 +729,19 @@ export class Store {
   hostNotificationPreference(ownerId: string, hostDeviceId: string): HostNotificationPreference | undefined {
     return this.state.hostNotificationPreferences[this.hostPrefKey(ownerId, hostDeviceId)]
   }
-  /** Persist the Host's switch, chosen phones and event toggles in one write. Each chosen phone
-   *  must be a client of the SAME account that already holds a mobile push token (iOS APNs or
-   *  Android FCM), so a phone that never allowed notifications is rejected, not silently stored.
-   *  A phone chosen by an earlier save whose registration has since gone (signed out, app
-   *  reinstalled, removed from the account) is dropped from the list instead: the plugin always
-   *  sends the whole saved list, so rejecting it would make the setting impossible to change. */
+  /** Whether the Host may keep this phone in its "notify my phone" list: a phone that still
+   *  holds a push token of the account, or a device of the account that is still listed. */
+  private choosablePhone(id: string, ownerId: string): boolean {
+    if (this.state.iosApnsDevices[id]?.ownerId === ownerId || this.state.androidFcmDevices[id]?.ownerId === ownerId) return true
+    const device = this.state.devices[id]
+    return device !== undefined && !device.revoked && device.ownerId === ownerId && device.descriptor.role === 'client'
+  }
+  /** Persist the Host's switch, chosen phones and event toggles in one write. A phone of another
+   *  account, or an id that is not a device of this account, is rejected. A phone of the account
+   *  that holds no push token yet is stored (the panel shows it as not receiving until the phone
+   *  registers one), and a phone chosen by an earlier save that has since been removed from the
+   *  account is dropped from the list: the plugin always sends the whole saved list, so rejecting
+   *  it would make the setting impossible to change. */
   setHostNotificationPreference(ownerId: string, hostDeviceId: string, input: unknown): void {
     const parsed = z.object({
       enabled: z.boolean(),
@@ -745,8 +752,7 @@ export class Store {
     const deviceIds: string[] = []
     for (const id of parsed.deviceIds) {
       if (deviceIds.includes(id)) continue
-      const owned = this.state.iosApnsDevices[id]?.ownerId === ownerId || this.state.androidFcmDevices[id]?.ownerId === ownerId
-      if (owned) deviceIds.push(id)
+      if (this.choosablePhone(id, ownerId)) deviceIds.push(id)
       else if (!previouslyChosen.includes(id)) throw new ApiError('MEMBERSHIP_REQUIRED', 403)
     }
     const preference: HostNotificationPreference = { ownerId, hostDeviceId, enabled: parsed.enabled, deviceIds,
@@ -756,11 +762,14 @@ export class Store {
     try { this.save() } catch (error) { this.state.hostNotificationPreferences = before; throw error }
   }
   /** The Host's preference in a form the plugin can render without leaking push tokens: the switch,
-   *  the event toggles, and each chosen phone's id + platform (never the APNs/FCM token). */
-  plainAlertPreferenceView(ownerId: string, hostDeviceId: string): { enabled: boolean; events: typeof PLAIN_ALERT_EVENTS_DEFAULT; devices: Array<{ deviceId: string; platform: 'ios' | 'android' }> } {
+   *  the event toggles, and each chosen phone's id, platform and whether it holds a push token
+   *  (`pushReady`; never the APNs/FCM token itself). A chosen phone since removed from the
+   *  account is left out. */
+  plainAlertPreferenceView(ownerId: string, hostDeviceId: string): { enabled: boolean; events: typeof PLAIN_ALERT_EVENTS_DEFAULT; devices: Array<{ deviceId: string; platform: 'ios' | 'android'; pushReady: boolean }> } {
     const preference = this.hostNotificationPreference(ownerId, hostDeviceId)
-    const devices = (preference?.deviceIds ?? []).map(id => ({ deviceId: id,
-      platform: (this.state.iosApnsDevices[id] !== undefined ? 'ios' : 'android') as 'ios' | 'android' }))
+    const devices = (preference?.deviceIds ?? []).filter(id => this.choosablePhone(id, ownerId)).map(id => ({ deviceId: id,
+      platform: (this.state.devices[id]?.descriptor.platform === 'dsh-app-ios' || this.state.iosApnsDevices[id] !== undefined ? 'ios' : 'android') as 'ios' | 'android',
+      pushReady: this.state.iosApnsDevices[id]?.ownerId === ownerId || this.state.androidFcmDevices[id]?.ownerId === ownerId }))
     return { enabled: preference?.enabled ?? false, events: preference?.events ?? { ...PLAIN_ALERT_EVENTS_DEFAULT }, devices }
   }
   /** The phones eligible for a PLAIN alert on this turn, independent of platform. It is the union

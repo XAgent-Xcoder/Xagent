@@ -570,9 +570,9 @@ export function createRemoteServer(config: Config) {
       json(res, 200, { stored }); return
     }
     // The Host's "notify my phone" setting. GET returns the switch, event toggles and each
-    // chosen phone's id+platform (never a push token). PUT persists all three in one write;
-    // a newly chosen phone that is not a same-account client with a registered mobile token is
-    // rejected; a previously chosen one that lost its registration is dropped from the list.
+    // chosen phone's id, platform and whether it holds a push token (never the token). PUT
+    // persists all three in one write; a phone of another account is rejected, one of this
+    // account without a push token is stored and reported as not ready.
     if (path === '/api/v1/host/notification-preferences') {
       const host = await deviceAuth(req)
       if (host.descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
