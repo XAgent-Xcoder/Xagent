@@ -731,19 +731,23 @@ export class Store {
   }
   /** Persist the Host's switch, chosen phones and event toggles in one write. Each chosen phone
    *  must be a client of the SAME account that already holds a mobile push token (iOS APNs or
-   *  Android FCM), so a phone that never allowed notifications is rejected, not silently stored. */
+   *  Android FCM), so a phone that never allowed notifications is rejected, not silently stored.
+   *  A phone chosen by an earlier save whose registration has since gone (signed out, app
+   *  reinstalled, removed from the account) is dropped from the list instead: the plugin always
+   *  sends the whole saved list, so rejecting it would make the setting impossible to change. */
   setHostNotificationPreference(ownerId: string, hostDeviceId: string, input: unknown): void {
     const parsed = z.object({
       enabled: z.boolean(),
       deviceIds: z.array(z.string().min(1).max(128)),
       events: z.object({ approval: z.boolean(), question: z.boolean(), done: z.boolean(), failed: z.boolean() }).optional(),
     }).strict().parse(input)
+    const previouslyChosen = this.hostNotificationPreference(ownerId, hostDeviceId)?.deviceIds ?? []
     const deviceIds: string[] = []
     for (const id of parsed.deviceIds) {
       if (deviceIds.includes(id)) continue
       const owned = this.state.iosApnsDevices[id]?.ownerId === ownerId || this.state.androidFcmDevices[id]?.ownerId === ownerId
-      if (!owned) throw new ApiError('MEMBERSHIP_REQUIRED', 403)
-      deviceIds.push(id)
+      if (owned) deviceIds.push(id)
+      else if (!previouslyChosen.includes(id)) throw new ApiError('MEMBERSHIP_REQUIRED', 403)
     }
     const preference: HostNotificationPreference = { ownerId, hostDeviceId, enabled: parsed.enabled, deviceIds,
       events: parsed.events ?? { ...PLAIN_ALERT_EVENTS_DEFAULT } }

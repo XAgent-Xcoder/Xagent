@@ -218,6 +218,37 @@ describe('Android FCM dual-channel delivery (design section 3.3)', () => {
     expect((await api(path, otherHost.accessToken)).data.enabled).toBe(false)
   })
 
+  it('a previously chosen phone whose push registration is gone is dropped instead of failing the save', async () => {
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const keeper = await device(accountToken, 'client')
+    const signedOut = await device(accountToken, 'client')
+    const removed = await device(accountToken, 'client')
+    const otherToken = (await login('other@example.com')).token
+    const foreign = await device(otherToken, 'client')
+    await api('/android/fcm/register', keeper.accessToken, { fcmToken: 'token-keeper' })
+    await api('/android/fcm/register', signedOut.accessToken, { fcmToken: 'token-out' })
+    await api('/android/fcm/register', removed.accessToken, { fcmToken: 'token-removed' })
+    await api('/android/fcm/register', foreign.accessToken, { fcmToken: 'token-foreign' })
+    const path = '/host/notification-preferences'
+    const oldList = [keeper.deviceId, signedOut.deviceId, removed.deviceId]
+    expect((await api(path, host.accessToken, { enabled: true, deviceIds: oldList }, 'PUT')).status).toBe(200)
+
+    // One phone signs out of notifications, another is removed from the account.
+    await api('/android/fcm/unregister', signedOut.accessToken, {})
+    expect((await api('/devices/' + removed.deviceId, keeper.accessToken, undefined, 'DELETE')).status).toBe(200)
+
+    // The plugin re-sends the whole saved list: the save goes through and the dead choices are gone.
+    const saved = await api(path, host.accessToken, { enabled: true, deviceIds: oldList, events: { approval: false, question: true, done: true, failed: true } }, 'PUT')
+    expect(saved.status).toBe(200)
+    expect(saved.data).toEqual({ enabled: true, events: { approval: false, question: true, done: true, failed: true }, devices: [{ deviceId: keeper.deviceId, platform: 'android' }] })
+
+    // Re-ticking a phone without a registration, or another account's, is still refused.
+    expect((await api(path, host.accessToken, { enabled: true, deviceIds: [signedOut.deviceId] }, 'PUT')).status).toBe(403)
+    expect((await api(path, host.accessToken, { enabled: true, deviceIds: [keeper.deviceId, foreign.deviceId] }, 'PUT')).status).toBe(403)
+    expect((await api(path, host.accessToken)).data.devices).toEqual([{ deviceId: keeper.deviceId, platform: 'android' }])
+  })
+
   it('cross-Host forged runRef returns 409 RUN_NOT_OWNED_BY_HOST', async () => {
     const accountToken = (await login()).token
     const hostA = await device(accountToken, 'host')
