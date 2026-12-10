@@ -2264,7 +2264,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
             });
             setPreference(updated), setDraft(updated), load();
           } catch (e) {
-            setSaveError(t2("phoneNotificationsSaveFailed", { error: reason(e) }));
+            setSaveError(t2(reason(e) === "MEMBERSHIP_REQUIRED" ? "phoneNotificationsIneligible" : "phoneNotificationsSaveFailed", { error: reason(e) }));
           } finally {
             setSaving(!1);
           }
@@ -2309,7 +2309,12 @@ Minimum version required to store current data is: ` + bestVersion + `.
                 "label",
                 null,
                 h("input", { type: "checkbox", checked: draft.devices.some((d) => d.deviceId === phone.deviceId), disabled: saving, onChange: () => togglePhone(phone.deviceId) }),
-                h("span", null, `${phone.name}\uFF08\u2026${phone.deviceId.slice(-4)}\uFF09`)
+                h(
+                  "span",
+                  null,
+                  `${phone.name}\uFF08\u2026${phone.deviceId.slice(-4)}\uFF09`,
+                  preference?.devices.find((d) => d.deviceId === phone.deviceId)?.pushReady === !1 ? h("small", null, t2("phoneNotificationsNotReady")) : null
+                )
               )
             )))
           ) : h("p", null, t2("phoneNotificationsNone")),
@@ -2859,8 +2864,8 @@ If a code was sent, recover the original submission without changing it.`,
     deviceActionRetry: "Retry",
     deviceActionFailed: "The operation failed: {error}. The device list was not changed; retry when ready.",
     phoneNotifications: "Phone notifications",
-    phoneNotificationsTitle: "Notify my phone about tasks started on this computer",
-    phoneNotificationsHint: "When on, the phones you pick below get a banner for tasks this computer starts \u2014 even if that phone never opened the session. Off means only phones already tracking a turn get the live card.",
+    phoneNotificationsTitle: "Notify my phone about this computer's tasks",
+    phoneNotificationsHint: "When on, the phones you pick below get a banner for the ticked events of this computer's tasks, whether the task was started here or from a phone \u2014 even if that phone never opened the session. Off means only phones already tracking a turn get the live card. iPhones keep receiving their own alerts with the switch off.",
     phoneNotificationsNone: "No phones are signed in on this account yet. Sign in on a phone and allow notifications first.",
     phoneNotificationsChoose: "Send to",
     phoneNotificationsEventApproval: "Needs approval",
@@ -2869,6 +2874,8 @@ If a code was sent, recover the original submission without changing it.`,
     phoneNotificationsEventFailed: "Failed",
     phoneNotificationsSave: "Save",
     phoneNotificationsSaveFailed: "Saving failed: {error}. Your edits are kept.",
+    phoneNotificationsIneligible: "Could not save: a ticked phone is not on this account, or has not signed in and allowed notifications. Untick those phones and retry. Your edits are kept.",
+    phoneNotificationsNotReady: " \u2014 not receiving yet: open the app on this phone and allow notifications",
     phoneNotificationsLoaded: "Notification preferences loaded.",
     phoneNotificationsError: "Could not load notification preferences. Check the Server connection and retry.",
     thisMachineHost: "This machine as Remote Host",
@@ -3253,8 +3260,8 @@ If a code was sent, recover the original submission without changing it.`,
     deviceActionRetry: "\u91CD\u8BD5",
     deviceActionFailed: "\u64CD\u4F5C\u5931\u8D25\uFF1A{error}\u3002\u8BBE\u5907\u5217\u8868\u672A\u6539\u52A8\uFF0C\u53EF\u91CD\u8BD5\u3002",
     phoneNotifications: "\u624B\u673A\u901A\u77E5",
-    phoneNotificationsTitle: "\u5C06\u672C\u673A\u53D1\u8D77\u7684\u4EFB\u52A1\u901A\u77E5\u5230\u624B\u673A",
-    phoneNotificationsHint: "\u5F00\u542F\u540E\uFF0C\u4E0B\u65B9\u9009\u4E2D\u7684\u624B\u673A\u4F1A\u6536\u5230\u672C\u673A\u53D1\u8D77\u4EFB\u52A1\u7684\u6A2A\u5E45\uFF0C\u5373\u4F7F\u8BE5\u624B\u673A\u4ECE\u672A\u6253\u5F00\u8FC7\u8FD9\u4E2A\u4F1A\u8BDD\u3002\u5173\u95ED\u65F6\uFF0C\u53EA\u6709\u5DF2\u5728\u8DDF\u8E2A\u67D0\u8F6E\u6B21\u7684\u624B\u673A\u624D\u4F1A\u6536\u5230\u5B9E\u65F6\u5361\u7247\u3002",
+    phoneNotificationsTitle: "\u5C06\u672C\u673A\u7684\u4EFB\u52A1\u901A\u77E5\u5230\u624B\u673A",
+    phoneNotificationsHint: "\u5F00\u542F\u540E\uFF0C\u4E0B\u65B9\u9009\u4E2D\u7684\u624B\u673A\u4F1A\u6536\u5230\u672C\u673A\u4EFB\u52A1\uFF08\u65E0\u8BBA\u4ECE\u7535\u8111\u8FD8\u662F\u624B\u673A\u53D1\u8D77\uFF09\u4E2D\u5DF2\u52FE\u9009\u4E8B\u4EF6\u7684\u6A2A\u5E45\uFF0C\u5373\u4F7F\u8BE5\u624B\u673A\u4ECE\u672A\u6253\u5F00\u8FC7\u8FD9\u4E2A\u4F1A\u8BDD\u3002\u5173\u95ED\u65F6\uFF0C\u53EA\u6709\u5DF2\u5728\u8DDF\u8E2A\u67D0\u8F6E\u6B21\u7684\u624B\u673A\u624D\u4F1A\u6536\u5230\u5B9E\u65F6\u5361\u7247\uFF1BiPhone \u5F00\u5173\u5173\u95ED\u65F6\u4ECD\u6309\u81EA\u8EAB\u7684\u901A\u77E5\u8BBE\u7F6E\u6536\u5230\u63D0\u9192\u3002",
     phoneNotificationsNone: "\u8BE5\u8D26\u53F7\u8FD8\u6CA1\u6709\u767B\u5F55\u8FC7\u624B\u673A\u3002\u8BF7\u5148\u5728\u624B\u673A\u4E0A\u767B\u5F55\u5E76\u5141\u8BB8\u901A\u77E5\u3002",
     phoneNotificationsChoose: "\u53D1\u9001\u5230",
     phoneNotificationsEventApproval: "\u9700\u8981\u5BA1\u6279",
@@ -3263,6 +3270,8 @@ If a code was sent, recover the original submission without changing it.`,
     phoneNotificationsEventFailed: "\u5931\u8D25",
     phoneNotificationsSave: "\u4FDD\u5B58",
     phoneNotificationsSaveFailed: "\u4FDD\u5B58\u5931\u8D25\uFF1A{error}\u3002\u4F60\u7684\u7F16\u8F91\u5DF2\u4FDD\u7559\u3002",
+    phoneNotificationsIneligible: "\u4FDD\u5B58\u5931\u8D25\uFF1A\u6709\u52FE\u9009\u7684\u624B\u673A\u4E0D\u5C5E\u4E8E\u672C\u8D26\u53F7\uFF0C\u6216\u8FD8\u6CA1\u6709\u767B\u5F55\u5E76\u5141\u8BB8\u901A\u77E5\u3002\u8BF7\u53D6\u6D88\u52FE\u9009\u8FD9\u4E9B\u624B\u673A\u540E\u91CD\u8BD5\u3002\u4F60\u7684\u7F16\u8F91\u5DF2\u4FDD\u7559\u3002",
+    phoneNotificationsNotReady: " \u2014 \u6682\u65F6\u6536\u4E0D\u5230\u901A\u77E5\uFF1A\u8BF7\u5728\u8FD9\u53F0\u624B\u673A\u4E0A\u6253\u5F00\u5E94\u7528\u5E76\u5141\u8BB8\u901A\u77E5",
     phoneNotificationsLoaded: "\u901A\u77E5\u504F\u597D\u5DF2\u52A0\u8F7D\u3002",
     phoneNotificationsError: "\u52A0\u8F7D\u901A\u77E5\u504F\u597D\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u670D\u52A1\u5668\u8FDE\u63A5\u540E\u91CD\u8BD5\u3002",
     thisMachineHost: "\u5C06\u6B64\u8BBE\u5907\u4F5C\u4E3A\u8FDC\u7A0B Host",

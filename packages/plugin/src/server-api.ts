@@ -157,19 +157,19 @@ export class HostServerApi {
   }
 
   /** The Host's "notify my phone" preference (protocol: Host notification settings). The Server
-   *  returns the switch, the event toggles and each chosen phone's id + platform — never a push
-   *  token. Absence is reported as `enabled: false` with the default-on events so a fresh Host
-   *  renders the spec'd defaults. */
-  async hostNotificationPreferences(signal?: AbortSignal): Promise<{ enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: Array<{ deviceId: string; platform: 'ios' | 'android' }> }> {
+   *  returns the switch, the event toggles and each chosen phone's id, platform and `pushReady`
+   *  (false: the phone holds no push token yet) — never a push token. Absence is reported as
+   *  `enabled: false` with the default-on events so a fresh Host renders the spec'd defaults. */
+  async hostNotificationPreferences(signal?: AbortSignal): Promise<{ enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: Array<{ deviceId: string; platform: 'ios' | 'android'; pushReady?: boolean }> }> {
     return this.request('/api/v1/host/notification-preferences', { method: 'GET', signal })
   }
   /** Persist the switch, the chosen phones and the event toggles in one write. The Server rejects
-   *  a phone that is not a same-account client with a registered mobile token, so the caller must
-   *  surface that error rather than assume the write committed. */
+   *  a phone that is not a device of this account, so the caller must surface that error rather
+   *  than assume the write committed. */
   async setHostNotificationPreferences(
     input: { enabled: boolean; deviceIds: string[]; events?: { approval: boolean; question: boolean; done: boolean; failed: boolean } },
     signal?: AbortSignal,
-  ): Promise<{ enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: Array<{ deviceId: string; platform: 'ios' | 'android' }> }> {
+  ): Promise<{ enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: Array<{ deviceId: string; platform: 'ios' | 'android'; pushReady?: boolean }> }> {
     return this.request('/api/v1/host/notification-preferences', { method: 'PUT', body: JSON.stringify(input), signal })
   }
 

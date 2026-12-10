@@ -174,7 +174,7 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
    *  toggles come from the notification-preference endpoints. A save failure keeps the edited
    *  values in the form so nothing the user picked is lost. */
   function PhoneNotificationSettings({ control, t, localDeviceId }: { control: Call; t: Translate; localDeviceId?: string }) {
-    interface Preference { enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: { deviceId: string; platform: string }[] }
+    interface Preference { enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: { deviceId: string; platform: string; pushReady?: boolean }[] }
     const [preference, setPreference] = React.useState<Preference | undefined>(undefined)
     const [phones, setPhones] = React.useState<{ deviceId: string; name: string; platform: string; online: boolean }[]>([])
     const [loadError, setLoadError] = React.useState('')
@@ -231,7 +231,9 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
           h('ul', { className: 'xaPhoneList' }, phones.map(phone => h('li', { key: phone.deviceId },
             h('label', null,
               h('input', { type: 'checkbox', checked: draft.devices.some(d => d.deviceId === phone.deviceId), disabled: saving, onChange: () => togglePhone(phone.deviceId) }),
-              h('span', null, `${phone.name}（…${phone.deviceId.slice(-4)}）`))))))
+              h('span', null, `${phone.name}（…${phone.deviceId.slice(-4)}）`,
+                preference?.devices.find(d => d.deviceId === phone.deviceId)?.pushReady === false
+                  ? h('small', null, t('phoneNotificationsNotReady')) : null))))))
           : h('p', null, t('phoneNotificationsNone')),
         h('div', null, events.map(e => h('label', { key: e.key, className: 'xaCheck' },
           h('input', { type: 'checkbox', checked: draft.events[e.key], disabled: saving,
