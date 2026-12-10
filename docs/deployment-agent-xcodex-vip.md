@@ -1,6 +1,18 @@
 # agent.xcodex.vip 自部署记录
 
-## 2026-12-09：主机端设备管理 + FCM 凭据错误分类（当前线上）
+## 2026-12-10：主机“通知我的手机”开关 + iOS 更新检查接口（当前线上）
+
+- 当前构建 `notify-pref-20261210-3fa5a54`，来源为仓库提交 `3fa5a54`（`main`，署名 Joseph）。前一版 `device-mgmt-20261209-b17183b` 保留为回滚目标。
+- 上线内容：新增主机的“通知我的手机”设置（`GET/PUT /api/v1/host/notification-preferences`，仅主机设备可用，所选手机必须属同一账号并已登记推送地址）；新增公开的 `GET /ios/latest.json`；任务状态记录可带发起端字段。相对前一版 `dist/main.js`、`server.js`、`store.js` 与协议包 dist 变化，依赖清单与网页产物不变，`node_modules` 其余部分沿用前一版。
+- 提醒范围（按用户 2026-12-10 的决定，记录在 `TODO.md`）：iPhone 保持账号范围——账号下已登记的 iPhone 都收到待审批、待回复、已完成、失败四种提醒，不受是否跟踪轮次和开关影响。安卓在开关关闭时仍只有正在跟踪任务的手机收到；开关打开后，所选手机在勾选的事件上收到提醒，不需要跟踪任务，也不要求任务由本机发起。旧版插件不调用新接口，上报格式不变，继续可用。
+- 验证：按 `scripts/check-with-budget.py` 串行完成 protocol check/build、Server check、test（12 文件 / 166 tests）与 build。协议包的 `conformance-fixtures` 测试文件自 11-25 起加载失败（`fixtures/protocol/v1/live-activity/content-state.json` 三个用例 `expect` 为 `null`），与本次改动无关，未修复。隔离端口 33059 上新代码读取生产状态副本正常，新接口对匿名请求返回 401，FCM 令牌交换预检返回 HTTP 200；回滚目标在新格式的状态副本上可启动。
+- 切换：仅备份状态文件，原子切换 `current` 并重启 `ds-harness-remote-server.service`，启动到就绪约 0.79 秒。54 条设备记录、6 个用户、133 条 liveActivity 记录、79 条权限、39 条 iOS 订阅、3 条 Android 与 3 条 iPhone 推送地址完整保留；重启后 1 分钟内 Mac 与 Windows 主机重新连回。
+- 环境文件：未读取改写，切换前后 SHA-256 一致，运行中的进程已加载 3 个 `DSH_FCM_*` 变量。**任何回滚都不得用早于 2026-12-07 16:31 的 `final.env` 备份覆盖环境文件。**
+- 回滚：把 `current` 指回前一版并重启，不恢复状态和环境文件。前一版不认识主机通知设置，运行后会丢弃已保存的开关，回到新版后主机需要重新保存一次。
+- 边界：`/ios/latest.json` 当前返回 404，尚未放置发布信息文件（默认路径 `/var/lib/ds-harness-remote-server/ios-latest.json`，或用 `DSH_IOS_LATEST_FILE` 指定）。开关的真机通知、深链、两台主机独立配置尚未在 iPhone/Android 真机上验收。
+- 留档 `/root/xagent-deploy-notify-pref-20261209/`（0700）：`final-state.json`（0600）、检查日志、`preflight-fcm.mjs`、`stage-test.sh`、`cutover.sh`。
+
+## 2026-12-09：主机端设备管理 + FCM 凭据错误分类
 
 - 当前构建 `device-mgmt-20261209-b17183b`，来源为仓库提交 `b17183b`（`main`，与 `origin/main` 一致）。前一版 `fcm-scope-20261207-5db920c` 保留为回滚目标。
 - 上线内容：`/api/v1/account/devices` 列表与设备改名同时接受插件自身的设备凭据；新增 `DELETE /api/v1/devices/{id}` 移除同账号的其他设备（删除自己 409、跨账号 404）。FCM 令牌交换失败按状态码分类：4xx 判永久凭据错误停止重试，429/5xx 与网络故障继续重试。相对上一版仅 `dist/fcm.js` 与 `dist/server.js` 变化，协议包、依赖清单与网页产物不变，`node_modules` 沿用上一版。
