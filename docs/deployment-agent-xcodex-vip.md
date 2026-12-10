@@ -1,6 +1,18 @@
 # agent.xcodex.vip 自部署记录
 
-## 2026-12-07：FCM 服务账号 JWT 补 scope（当前线上）
+## 2026-12-09：主机端设备管理 + FCM 凭据错误分类（当前线上）
+
+- 当前构建 `device-mgmt-20261209-b17183b`，来源为仓库提交 `b17183b`（`main`，与 `origin/main` 一致）。前一版 `fcm-scope-20261207-5db920c` 保留为回滚目标。
+- 上线内容：`/api/v1/account/devices` 列表与设备改名同时接受插件自身的设备凭据；新增 `DELETE /api/v1/devices/{id}` 移除同账号的其他设备（删除自己 409、跨账号 404）。FCM 令牌交换失败按状态码分类：4xx 判永久凭据错误停止重试，429/5xx 与网络故障继续重试。相对上一版仅 `dist/fcm.js` 与 `dist/server.js` 变化，协议包、依赖清单与网页产物不变，`node_modules` 沿用上一版。
+- 验证：按 `scripts/check-with-budget.py` 串行完成 Server check、test（12 文件 / 163 tests）与 build。切换前用线上真实配置做令牌交换预检，返回 HTTP 200；隔离端口 33059 上新代码读取生产状态副本正常，新增与改动的 4 个接口对匿名请求和伪造凭据均返回 401。
+- 切换：仅备份状态文件，原子切换 `current` 并重启 `ds-harness-remote-server.service`，启动到就绪约 1.56 秒。51 条设备记录、6 个用户、132 条凭证、95 条 liveActivity 记录、53 条权限、31 条 iOS 订阅、2 条 Android 推送地址与 3 条 iPhone 推送地址完整保留。重启后约 1 分钟内 Mac 主机、Windows 主机和手机重新连回。
+- 环境文件：未读取改写，切换前后 SHA-256 一致，运行中的进程已加载 3 个 `DSH_FCM_*` 变量。**任何回滚都不得用早于 2026-12-07 16:31 的 `final.env` 备份覆盖环境文件。**
+- 启动日志有两条 `ws_message_error` / `CONNECTION_FAILED` 警告（重启后 0.4 秒和 1.4 秒）：判断为客户端先于主机重连、恢复旧连接时对端不在线所致（`gateway.ts` 的连接对端缺失分支），之后无新增告警，各端均已重新连回。
+- 回滚只需把 `current` 指回前一版并重启，不恢复状态和环境文件。旧版代码回写状态时不认识本次新增的数据，但本次未新增状态字段，回滚不丢数据。
+- 边界：设备管理接口只用测试和匿名拒绝验证，未在真实插件 0.11 上做列表、改名、移除的联调；FCM 的 4xx 停止重试分支未用真实错误凭据触发。
+- 留档 `/root/xagent-deploy-device-mgmt-20261209/`（0700）：`final-state.json`（0600）、检查日志、`preflight-fcm.mjs`、`stage-test.sh`、`cutover.sh`。
+
+## 2026-12-07：FCM 服务账号 JWT 补 scope
 
 - 当前构建 `fcm-scope-20261207-5db920c`，来源为仓库提交 `5db920c`（`main`，署名 ljx149）。前一版 `apns-alert-20261207-6f6b587` 保留为回滚目标。
 - 上线内容：`fcmToken()` 签发的 Google 服务账号 JWT 补上 `scope: https://www.googleapis.com/auth/firebase.messaging`，此前 Google 令牌交换返回 `400 invalid_scope`。仅替换 `apps/server` 的 dist（与前一版相差 `fcm.js` 及其类型和映射文件），依赖与网页产物不变。
