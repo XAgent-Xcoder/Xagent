@@ -146,6 +146,24 @@ describe('iOS APNs alerts (the device-token channel)', () => {
     expect(pushes).toHaveLength(1)
   })
 
+  it('the Host\'s "notify my phone" switch and its event toggles never narrow the account\'s iPhones', async () => {
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const ios1 = await device(accountToken, 'client')
+    const ios2 = await device(accountToken, 'client')
+    expect((await registerIos(ios1, 'token-1')).data).toEqual({ registered: true })
+    expect((await registerIos(ios2, 'token-2')).data).toEqual({ registered: true })
+    const pushes: AlertPush[] = []
+    app.store.setIosApnsAlertSender(recordingSender(pushes))
+
+    // The Host names one iPhone only and unticks approvals: both iPhones are still alerted, for
+    // a turn the phone did not open and whatever started it.
+    expect((await api('/host/notification-preferences', host.accessToken, { enabled: true, deviceIds: [ios1.deviceId], events: { approval: false, question: true, done: true, failed: true } }, 'PUT')).status).toBe(200)
+    await api('/host/liveActivity/state', host.accessToken, { ...report(randomUUID(), 1, 'waiting_approval'), initiator: 'local' })
+    await api('/host/liveActivity/state', host.accessToken, { ...report(randomUUID(), 1, 'done'), initiator: 'remote' })
+    expect(pushes.map(push => push.deviceToken).sort()).toEqual(['token-1', 'token-1', 'token-2', 'token-2'])
+  })
+
   it('an unregistered (dead) token is removed and never pushed again', async () => {
     const accountToken = (await login()).token
     const host = await device(accountToken, 'host')

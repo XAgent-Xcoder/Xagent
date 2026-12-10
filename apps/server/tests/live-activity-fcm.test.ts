@@ -142,6 +142,82 @@ describe('Android FCM dual-channel delivery (design section 3.3)', () => {
     expect(fcmPushes[0]!.fcmToken).toBe('token-A')
   })
 
+  it('the Host\'s "notify my phone" switch alerts a chosen phone that never tracked the run, whatever started it', async () => {
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const androidA = await device(accountToken, 'client')
+    const androidB = await device(accountToken, 'client')
+    await api('/android/fcm/register', androidA.accessToken, { fcmToken: 'token-A' })
+    await api('/android/fcm/register', androidB.accessToken, { fcmToken: 'token-B' })
+
+    const fcmPushes: FcmPush[] = []
+    app.store.setAndroidFcmPushSender(acceptingFcm(fcmPushes))
+    const save = (body: unknown) => api('/host/notification-preferences', host.accessToken, body, 'PUT')
+
+    // Switch off: nobody tracks the run, so nobody is told.
+    await api('/host/liveActivity/state', host.accessToken, report(randomUUID(), 1, 'waiting_approval'))
+    expect(fcmPushes).toHaveLength(0)
+
+    expect((await save({ enabled: true, deviceIds: [androidA.deviceId] })).data).toEqual({
+      enabled: true, events: { approval: true, question: true, done: true, failed: true }, devices: [{ deviceId: androidA.deviceId, platform: 'android' }],
+    })
+    expect((await api('/host/notification-preferences', host.accessToken)).data.enabled).toBe(true)
+
+    // running stays silent; the four alert states reach A, and only A.
+    await api('/host/liveActivity/state', host.accessToken, report(randomUUID(), 1, 'running'))
+    expect(fcmPushes).toHaveLength(0)
+    await api('/host/liveActivity/state', host.accessToken, report(randomUUID(), 1, 'waiting_approval'))
+    await api('/host/liveActivity/state', host.accessToken, report(randomUUID(), 1, 'waiting_input'))
+    await api('/host/liveActivity/state', host.accessToken, report(randomUUID(), 1, 'done'))
+    await api('/host/liveActivity/state', host.accessToken, report(randomUUID(), 1, 'failed'))
+    expect(fcmPushes.map(push => [push.fcmToken, push.data.state, push.data.alert])).toEqual([
+      ['token-A', 'waiting_approval', '1'], ['token-A', 'waiting_input', '1'], ['token-A', 'done', '1'], ['token-A', 'failed', '1'],
+    ])
+
+    // The origin of the turn does not matter: a turn started from another phone still alerts A.
+    await api('/host/liveActivity/state', host.accessToken, { ...report(randomUUID(), 1, 'waiting_approval'), initiator: 'remote' })
+    expect(fcmPushes.at(-1)).toMatchObject({ fcmToken: 'token-A', data: { state: 'waiting_approval', alert: '1' } })
+    expect(fcmPushes).toHaveLength(5)
+
+    // An unticked event is not sent to the chosen phone; a ticked one still is.
+    expect((await save({ enabled: true, deviceIds: [androidA.deviceId], events: { approval: false, question: true, done: true, failed: true } })).status).toBe(200)
+    await api('/host/liveActivity/state', host.accessToken, report(randomUUID(), 1, 'waiting_approval'))
+    expect(fcmPushes).toHaveLength(5)
+    await api('/host/liveActivity/state', host.accessToken, report(randomUUID(), 1, 'waiting_input'))
+    expect(fcmPushes).toHaveLength(6)
+
+    // Switched back off: the chosen phone is no longer told.
+    expect((await save({ enabled: false, deviceIds: [androidA.deviceId] })).status).toBe(200)
+    await api('/host/liveActivity/state', host.accessToken, report(randomUUID(), 1, 'done'))
+    expect(fcmPushes).toHaveLength(6)
+  })
+
+  it('the preference route is Host-only, rejects other accounts\' phones and phones without a push token', async () => {
+    const accountToken = (await login()).token
+    const host = await device(accountToken, 'host')
+    const client = await device(accountToken, 'client')
+    const noToken = await device(accountToken, 'client')
+    const otherToken = (await login('other@example.com')).token
+    const otherAndroid = await device(otherToken, 'client')
+    const otherHost = await device(otherToken, 'host')
+    await api('/android/fcm/register', otherAndroid.accessToken, { fcmToken: 'token-other' })
+    const path = '/host/notification-preferences'
+
+    expect((await api(path)).status).toBe(401)
+    expect((await api(path, client.accessToken)).status).toBe(403)
+    expect((await api(path, client.accessToken, { enabled: true, deviceIds: [] }, 'PUT')).status).toBe(403)
+    expect((await api(path, host.accessToken, { enabled: true, deviceIds: [otherAndroid.deviceId] }, 'PUT')).status).toBe(403)
+    expect((await api(path, host.accessToken, { enabled: true, deviceIds: [noToken.deviceId] }, 'PUT')).status).toBe(403)
+    expect((await api(path, host.accessToken, { enabled: true, deviceIds: [randomUUID()] }, 'PUT')).status).toBe(403)
+    expect((await api(path, host.accessToken, { enabled: 'yes', deviceIds: [] }, 'PUT')).status).toBe(400)
+    expect((await api(path, host.accessToken, { enabled: true, deviceIds: [], extra: 1 }, 'PUT')).status).toBe(400)
+
+    // A rejected write leaves the preference unset.
+    expect((await api(path, host.accessToken)).data).toEqual({ enabled: false, events: { approval: true, question: true, done: true, failed: true }, devices: [] })
+    // Another account's Host keeps its own preference.
+    expect((await api(path, otherHost.accessToken)).data.enabled).toBe(false)
+  })
+
   it('cross-Host forged runRef returns 409 RUN_NOT_OWNED_BY_HOST', async () => {
     const accountToken = (await login()).token
     const hostA = await device(accountToken, 'host')

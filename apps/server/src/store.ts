@@ -759,28 +759,27 @@ export class Store {
       platform: (this.state.iosApnsDevices[id] !== undefined ? 'ios' : 'android') as 'ios' | 'android' }))
     return { enabled: preference?.enabled ?? false, events: preference?.events ?? { ...PLAIN_ALERT_EVENTS_DEFAULT }, devices }
   }
-  /** The phones eligible for a PLAIN alert on this turn, independent of platform. The base set is
-   *  every device holding a Live Activity permission for the runRef (a phone the user is actively
-   *  tracking). The Host owner's chosen phones are appended ONLY when the turn is confirmed
-   *  `local`-origin, the Host's switch is on, and the current state matches a checked event — a
-   *  `remote` or `unknown` turn never fans out to the Host's own phones. Callers intersect this
-   *  list with their platform's token registry, which enforces account ownership and drops dead
-   *  tokens. The device-side alert toggles are applied separately by androidShouldAlert (Android)
-   *  and the silent-refresh rule (iOS). */
+  /** The phones eligible for a PLAIN alert on this turn, independent of platform. It is the union
+   *  of (a) every device holding a Live Activity permission for the runRef (a phone the user is
+   *  actively tracking) and (b), when the Host's switch is on and the current state matches a
+   *  checked event, the phones the Host owner chose. The chosen phones are notified whatever
+   *  started the turn: the Host cannot prove the origin of every backend (a native DSH turn is
+   *  reported without one), and gating on it would leave the switch silently off for them.
+   *  Callers intersect this list with their platform's token registry, which enforces account
+   *  ownership and drops dead tokens. The device-side alert toggles are applied separately by
+   *  androidShouldAlert (Android) and the silent-refresh rule (iOS). */
   plainAlertRecipients(runRef: string, state: LiveActivityRecord): string[] {
     const recipients = new Set<string>(this.state.liveActivityPermissions[runRef]?.devices ?? [])
-    if (state.initiator === 'local') {
-      const ownerId = this.state.devices[state.hostDeviceId]?.ownerId
-      const preference = ownerId === undefined ? undefined : this.hostNotificationPreference(ownerId, state.hostDeviceId)
-      if (preference !== undefined && preference.enabled) {
-        const eventKey = state.state === 'waiting_approval' ? 'approval'
-          : state.state === 'waiting_input' ? 'question'
-          : state.state === 'done' ? 'done'
-          : state.state === 'failed' ? 'failed'
-          : undefined
-        if (eventKey !== undefined && preference.events[eventKey]) {
-          for (const deviceId of preference.deviceIds) recipients.add(deviceId)
-        }
+    const ownerId = this.state.devices[state.hostDeviceId]?.ownerId
+    const preference = ownerId === undefined ? undefined : this.hostNotificationPreference(ownerId, state.hostDeviceId)
+    if (preference !== undefined && preference.enabled) {
+      const eventKey = state.state === 'waiting_approval' ? 'approval'
+        : state.state === 'waiting_input' ? 'question'
+        : state.state === 'done' ? 'done'
+        : state.state === 'failed' ? 'failed'
+        : undefined
+      if (eventKey !== undefined && preference.events[eventKey]) {
+        for (const deviceId of preference.deviceIds) recipients.add(deviceId)
       }
     }
     return [...recipients]
@@ -847,11 +846,11 @@ export class Store {
 
   /** Fan-out the current state of a runRef to every Android FCM device eligible for this turn:
    *  the union of (a) the phones holding a Live Activity permission for the runRef — the user is
-   *  actively tracking it — and (b), only for a turn confirmed `local`-origin with the Host's
-   *  switch on and the current state matching a checked event, the phones the Host owner chose.
-   *  A phone that never opened the run can still receive the plain alert. Only devices that have
-   *  NOT yet delivered the live revision get a push. Each gets its pendingRevision set first so a
-   *  concurrent report cannot double-push. Returns the number of pushes queued. */
+   *  actively tracking it — and (b), when the Host's switch is on and the current state matches a
+   *  checked event, the phones the Host owner chose. A phone that never opened the run can still
+   *  receive the plain alert. Only devices that have NOT yet delivered the live revision get a
+   *  push. Each gets its pendingRevision set first so a concurrent report cannot double-push.
+   *  Returns the number of pushes queued. */
   deliverAndroidFcmUpdate(hostDeviceId: string, runRef: string): number {
     const sender = this.androidFcmPushSender
     if (sender === undefined) return 0
@@ -859,7 +858,7 @@ export class Store {
     if (state === undefined) return 0
     // Ownership is already validated by reportLiveActivity (runRefOwner). The permission gate
     // previously meant "only phones that tracked this run get the card"; plainAlertRecipients now
-    // widens that to also include the Host owner's chosen phones on a local-origin turn, so a run
+    // widens that to also include the Host owner's chosen phones with the switch on, so a run
     // with NO tracker must still fan out. When a permission exists we keep its hostDeviceId check
     // as a defensive invariant (record and permission disagree → never push), but an absent
     // permission no longer short-circuits the delivery.
@@ -1015,19 +1014,20 @@ export class Store {
 
   /** Alert every iPhone of the run's Host account on a fresh entry into an alert state. The rule
    *  is the Android single-transition rule: a device is told about every state (so re-entering a
-   *  state after a different one alerts again), alerted only on entering an alert target. Returns
-   *  the number of pushes queued. */
+   *  state after a different one alerts again), alerted only on entering an alert target. A
+   *  phone needs neither a Live Activity subscription nor the Host's "notify my phone" switch:
+   *  every registered iPhone of the account is always alerted (subject to its own preferences).
+   *  Returns the number of pushes queued. */
   deliverIosApnsAlert(runRef: string): number {
     const state = this.state.liveActivity[runRef]
     if (state === undefined) return 0
     const ownerId = this.state.devices[state.hostDeviceId]?.ownerId
     if (ownerId === undefined) return 0
     const sender = this.iosApnsAlertSender
-    const recipientIds = new Set(this.plainAlertRecipients(runRef, state))
     const toSend: IosApnsDevice[] = []
     let changed = false
     for (const device of Object.values(this.state.iosApnsDevices)) {
-      if (device.ownerId !== ownerId || !recipientIds.has(device.deviceId)) continue
+      if (device.ownerId !== ownerId) continue
       const key = `${runRef}|${device.deviceId}`
       const run = this.state.iosApnsRuns[key]
       if (run !== undefined && (run.pushInFlight === true || run.failedState === state.state)) continue
