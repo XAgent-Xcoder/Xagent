@@ -125935,7 +125935,7 @@ import { spawn as spawn5 } from "node:child_process";
 import { Buffer as Buffer2 } from "node:buffer";
 
 // packages/plugin/src/version.ts
-var PLUGIN_VERSION = "0.7.1-xagent.12";
+var PLUGIN_VERSION = "0.7.1-xagent.13";
 
 // packages/plugin/src/acp/adapters/cursor-process.ts
 var ACP_REQUEST_TIMEOUT_MS = 6e4;
