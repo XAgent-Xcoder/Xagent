@@ -173,10 +173,11 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
    *  endpoint as the management card, filtered to phones (role client); the switch and event
    *  toggles come from the notification-preference endpoints. A save failure keeps the edited
    *  values in the form so nothing the user picked is lost. */
-  function PhoneNotificationSettings({ control, t, localDeviceId }: { control: Call; t: Translate; localDeviceId?: string }) {
+  function PhoneNotificationSettings({ control, t, localDeviceId, rosterVersion = 0 }: { control: Call; t: Translate; localDeviceId?: string; rosterVersion?: number }) {
+    type Phone = { deviceId: string; name: string; platform: string; online: boolean }
     interface Preference { enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: { deviceId: string; platform: string; pushReady?: boolean }[] }
     const [preference, setPreference] = React.useState<Preference | undefined>(undefined)
-    const [phones, setPhones] = React.useState<{ deviceId: string; name: string; platform: string; online: boolean }[]>([])
+    const [phones, setPhones] = React.useState<Phone[]>([])
     const [loadError, setLoadError] = React.useState('')
     const [draft, setDraft] = React.useState<Preference | undefined>(undefined)
     const [saveError, setSaveError] = React.useState('')
@@ -185,7 +186,7 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
       setLoadError(''); setSaveError('')
       Promise.all([
         control<{ enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: { deviceId: string; platform: string }[] }>('host.notification.preferences.get'),
-        control<{ deviceId: string; name: string; platform: string; online: boolean; role?: string }[]>('host.account.device.list'),
+        control<(Phone & { role?: string })[]>('host.account.device.list'),
       ]).then(([pref, devices]) => {
         setPreference(pref)
         setDraft(pref)
@@ -193,6 +194,19 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
       }).catch(e => setLoadError(reason(e)))
     }, [control, localDeviceId])
     React.useEffect(() => { load() }, [load])
+    // A device removed or renamed in the management card changes the roster; re-read the phones
+    // alone, so edits not saved yet in this card are kept.
+    const loadedRosterVersion = React.useRef(rosterVersion)
+    React.useEffect(() => {
+      if (loadedRosterVersion.current === rosterVersion) return
+      loadedRosterVersion.current = rosterVersion
+      control<(Phone & { role?: string })[]>('host.account.device.list').then(devices => {
+        const roster = devices.filter(d => d.role === 'client' && d.deviceId !== localDeviceId)
+        setPhones(roster)
+        // A ticked phone that is gone from the roster can no longer be saved.
+        setDraft(prev => prev && { ...prev, devices: prev.devices.filter(d => roster.some(p => p.deviceId === d.deviceId)) })
+      }).catch(() => undefined)
+    }, [rosterVersion, control, localDeviceId])
     const set = (patch: Partial<Preference> | ((prev: Preference) => Partial<Preference>)) => setDraft(prev => prev && { ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) })
     const togglePhone = (deviceId: string) => set((prev: Preference) => {
       const current = prev.devices.map(d => d.deviceId)
@@ -247,6 +261,9 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
     React.useEffect(() => feed.subscribe(setStatus), [])
     const info = useRead(() => call<PluginSettingsView>('settings.get'), [status?.serverUrl, status?.deviceId, status?.host?.account, status?.host?.authorized])
     const [remote, setRemote] = React.useState(false)
+    // Bumped whenever the management card renames or removes a device, so the cards beside it
+    // re-read the roster instead of keeping the list they read when the panel opened.
+    const [rosterVersion, setRosterVersion] = React.useState(0)
     const [busy, setBusy] = React.useState(false)
     const [error, setError] = React.useState('')
     const invoke = async (action: string, payload?: unknown) => {
@@ -315,8 +332,8 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
           clients.length ? clients.map(d => h('div', { className: 'xaClient', key: d.deviceId }, icon(/android|ios|iphone|ipad/i.test(d.platform ?? '')), h('span', null, d.name), state(true, d.mode ?? t('connected')))) :
           h('p', null, l('在手机上登录同一账号，选择「' + name + '」即可连接。', 'Sign in on your phone and select ' + name + ' to connect.')),
           !status.host?.pairingHostOnly && button(l('连接其他电脑 →', 'Connect to another computer →'), () => { void enterDevices() }, busy, 'xaLink')),
-        h(DeviceManagement, { control: call, t, busy, localDeviceId: status.host?.deviceId ?? status.deviceId }),
-        h(PhoneNotificationSettings, { control: call, t, localDeviceId: status.host?.deviceId ?? status.deviceId }),
+        h(DeviceManagement, { control: call, t, busy, localDeviceId: status.host?.deviceId ?? status.deviceId, onDevicesChanged: () => setRosterVersion(v => v + 1) }),
+        h(PhoneNotificationSettings, { control: call, t, localDeviceId: status.host?.deviceId ?? status.deviceId, rosterVersion }),
         updateButton !== null && h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('插件更新', 'Plugin update')), updateButton)),
         h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('账号', 'Account')), account?.account ?? status.host?.account ?? t('connected')), button(l('退出登录', 'Sign out'), () => void invoke('settings.logout'), busy)),
         status.mode === 'remote' && button(l('退出旧版远程模式', 'Leave remote desktop mode'), () => { void call('mode.set', { mode: 'local' }).then(() => window.location.reload(), e => setError(reason(e))) }),

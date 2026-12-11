@@ -2241,7 +2241,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
         )
       );
     }
-    function PhoneNotificationSettings({ control, t: t2, localDeviceId }) {
+    function PhoneNotificationSettings({ control, t: t2, localDeviceId, rosterVersion = 0 }) {
       let [preference, setPreference] = React.useState(void 0), [phones, setPhones] = React.useState([]), [loadError, setLoadError] = React.useState(""), [draft, setDraft] = React.useState(void 0), [saveError, setSaveError] = React.useState(""), [saving, setSaving] = React.useState(!1), load = React.useCallback(() => {
         setLoadError(""), setSaveError(""), Promise.all([
           control("host.notification.preferences.get"),
@@ -2253,6 +2253,14 @@ Minimum version required to store current data is: ` + bestVersion + `.
       React.useEffect(() => {
         load();
       }, [load]);
+      let loadedRosterVersion = React.useRef(rosterVersion);
+      React.useEffect(() => {
+        loadedRosterVersion.current !== rosterVersion && (loadedRosterVersion.current = rosterVersion, control("host.account.device.list").then((devices) => {
+          let roster = devices.filter((d) => d.role === "client" && d.deviceId !== localDeviceId);
+          setPhones(roster), setDraft((prev) => prev && { ...prev, devices: prev.devices.filter((d) => roster.some((p) => p.deviceId === d.deviceId)) });
+        }).catch(() => {
+        }));
+      }, [rosterVersion, control, localDeviceId]);
       let set = (patch) => setDraft((prev) => prev && { ...prev, ...typeof patch == "function" ? patch(prev) : patch }), togglePhone = (deviceId) => set((prev) => ({ devices: prev.devices.map((d) => d.deviceId).includes(deviceId) ? prev.devices.filter((d) => d.deviceId !== deviceId) : [...prev.devices, { deviceId, platform: phones.find((p) => p.deviceId === deviceId)?.platform === "android" ? "android" : "ios" }] })), save = async () => {
         if (!(!draft || saving)) {
           setSaving(!0), setSaveError("");
@@ -2337,7 +2345,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
     return function() {
       let [status, setStatus] = React.useState(void 0);
       React.useEffect(() => feed.subscribe(setStatus), []);
-      let info = useRead(() => call("settings.get"), [status?.serverUrl, status?.deviceId, status?.host?.account, status?.host?.authorized]), [remote, setRemote] = React.useState(!1), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(""), invoke = async (action, payload) => {
+      let info = useRead(() => call("settings.get"), [status?.serverUrl, status?.deviceId, status?.host?.account, status?.host?.authorized]), [remote, setRemote] = React.useState(!1), [rosterVersion, setRosterVersion] = React.useState(0), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(""), invoke = async (action, payload) => {
         setError(""), setBusy(!0);
         try {
           await call(action, payload), setStatus(await call("status")), info.reload();
@@ -2414,8 +2422,8 @@ Minimum version required to store current data is: ` + bestVersion + `.
               enterDevices();
             }, busy, "xaLink")
           ),
-          h(DeviceManagement, { control: call, t, busy, localDeviceId: status.host?.deviceId ?? status.deviceId }),
-          h(PhoneNotificationSettings, { control: call, t, localDeviceId: status.host?.deviceId ?? status.deviceId }),
+          h(DeviceManagement, { control: call, t, busy, localDeviceId: status.host?.deviceId ?? status.deviceId, onDevicesChanged: () => setRosterVersion((v) => v + 1) }),
+          h(PhoneNotificationSettings, { control: call, t, localDeviceId: status.host?.deviceId ?? status.deviceId, rosterVersion }),
           updateButton !== null && h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u63D2\u4EF6\u66F4\u65B0", "Plugin update")), updateButton)),
           h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u8D26\u53F7", "Account")), account?.account ?? status.host?.account ?? t("connected")), button(l("\u9000\u51FA\u767B\u5F55", "Sign out"), () => void invoke("settings.logout"), busy)),
           status.mode === "remote" && button(l("\u9000\u51FA\u65E7\u7248\u8FDC\u7A0B\u6A21\u5F0F", "Leave remote desktop mode"), () => {
