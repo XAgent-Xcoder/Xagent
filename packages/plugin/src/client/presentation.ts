@@ -211,7 +211,8 @@ export function formatPlatform(value: string): string {
   if (normalized === 'darwin' || normalized === 'macos') return 'macOS'
   if (normalized === 'win32' || normalized === 'windows') return 'Windows'
   if (normalized === 'linux') return 'Linux'
-  if (normalized === 'android') return 'Android'
+  if (normalized === 'android' || normalized === 'dsh-app-android') return 'Android'
+  if (normalized === 'ios' || normalized === 'dsh-app-ios') return 'iOS'
   return value
 }
 

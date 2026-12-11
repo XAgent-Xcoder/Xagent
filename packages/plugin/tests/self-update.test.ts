@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import {
+  packageManagerSpawn,
   parseSha256Sums,
   profileRoot,
   verifySha256,
@@ -31,8 +32,24 @@ describe('self-update core', () => {
     expect(profileRoot(BUNDLE.replace('.js', '.map'))).toBeUndefined()
     expect(profileRoot('not-a-path')).toBeUndefined()
     expect(profileRoot('/Users/joseph/.dsh/profiles/desktop/node_modules/other/packages/plugin/dist/index.js')).toBeUndefined()
-    // Windows separators fail closed: the exact `/`-anchored suffix does not match.
-    expect(profileRoot('C:\\Users\\j\\.dsh\\profiles\\desktop\\node_modules\\xagent\\packages\\plugin\\dist\\index.js')).toBeUndefined()
+  })
+
+  it('derives the same profile root from a Windows bundle location', () => {
+    expect(profileRoot('C:\\Users\\j\\.dsh\\profiles\\desktop\\node_modules\\xagent\\packages\\plugin\\dist\\index.js'))
+      .toBe('C:/Users/j/.dsh/profiles/desktop')
+    expect(profileRoot('C:\\Users\\j\\.dsh\\profiles\\desktop\\node_modules\\other\\packages\\plugin\\dist\\index.js')).toBeUndefined()
+  })
+
+  it('starts a PATH pnpm through the command interpreter only on Windows, never a host-supplied one', () => {
+    const args = ['add', '-w', 'file:C:\\Users\\j y\\xagent-1.tgz', '--ignore-scripts']
+    const direct = { command: 'pnpm', args }
+    expect(packageManagerSpawn('pnpm', args, { platform: 'darwin', hostSupplied: false })).toEqual(direct)
+    expect(packageManagerSpawn('node', ['pnpm.cjs', ...args], { platform: 'win32', hostSupplied: true }))
+      .toEqual({ command: 'node', args: ['pnpm.cjs', ...args] })
+    const wrapped = packageManagerSpawn('pnpm', args, { platform: 'win32', hostSupplied: false })
+    expect(wrapped.command).toBe('cmd.exe')
+    expect(wrapped.args.slice(0, 3)).toEqual(['/d', '/s', '/c'])
+    expect(wrapped.args[3]).toBe('"pnpm add -w "file:C:\\Users\\j y\\xagent-1.tgz" --ignore-scripts"')
   })
 
   it('parses the sha256sum line format (two-space separator) and ignores comments', () => {

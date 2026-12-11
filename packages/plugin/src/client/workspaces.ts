@@ -1430,7 +1430,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                       type: 'button', className: 'xcodexRemoteAccountExit', disabled: busy,
                       onClick: () => void logoutRemote(),
                     }, t('exitRemoteAccount'))),
-                  React.createElement(DeviceManagement, { control: props.control, t, busy, localDeviceId: status?.host?.deviceId })) : null)
+                  React.createElement(DeviceManagement, { control: props.control, t, busy, localDeviceIds: [status?.host?.deviceId, status?.deviceId].filter(id => !!id) })) : null)
                 : React.createElement('section', { className: 'xcodexRemoteBrowser', 'aria-label': t('chooseDirectory') },
                   React.createElement('div', { className: 'xcodexRemoteSectionHeading xcodexRemoteWorkspaceHeading' },
                     React.createElement('strong', null, t(addingWorkspace

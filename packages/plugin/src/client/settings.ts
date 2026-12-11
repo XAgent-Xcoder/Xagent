@@ -81,6 +81,7 @@ export function createRemotePluginOptions(React: ClientReact) {
     const [hostStatus, setHostStatus] = React.useState<RemoteStatus['host'] | undefined>(undefined)
     const [hostName, setHostName] = React.useState('')
     const [hostDeviceId, setHostDeviceId] = React.useState('')
+    const [clientDeviceId, setClientDeviceId] = React.useState('')
     const [notice, setNotice] = React.useState<LocalizedMessage | undefined>(undefined)
     const [error, setError] = React.useState<string | undefined>(undefined)
     const [settingsView, setSettingsView] = React.useState<PluginSettingsView | undefined>(undefined)
@@ -147,6 +148,7 @@ export function createRemotePluginOptions(React: ClientReact) {
       setHostStatus(status?.host)
       setHostName(status?.deviceName ?? '')
       setHostDeviceId(status?.host?.deviceId ?? '')
+      setClientDeviceId(status?.deviceId ?? '')
     }
 
     React.useEffect(() => {
@@ -160,6 +162,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setHostStatus(status.host)
         setHostName(status.deviceName ?? '')
         setHostDeviceId(status.host?.deviceId ?? '')
+        setClientDeviceId(status.deviceId ?? '')
         // Either account entry point rotates these identities on sign-out.
         // Refresh the read-only settings snapshot on that change without
         // fetching settings for ordinary connection/statistics updates.
@@ -542,6 +545,7 @@ export function createRemotePluginOptions(React: ClientReact) {
           setHostStatus(status.host)
           setHostName(status.deviceName ?? '')
           setHostDeviceId(status.host?.deviceId ?? '')
+          setClientDeviceId(status.deviceId ?? '')
         }
         setSignInOpen(false)
         setNotice({ key: 'resetIdentitySuccess' })
@@ -568,6 +572,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setHostStatus(status?.host)
         setHostName(status?.deviceName ?? '')
         setHostDeviceId(status?.host?.deviceId ?? '')
+        setClientDeviceId(status?.deviceId ?? '')
         setNotice({ key: 'retryStartupSuccess' })
       } catch (reason) {
         setError(messageOf(reason, t))
@@ -637,7 +642,7 @@ export function createRemotePluginOptions(React: ClientReact) {
     // The account's full device roster for 设备管理; shared by both settings-panel branches
     // (managed and legacy) so rename/remove and the "this device" marking behave identically.
     const deviceManagementSection = React.createElement(DeviceManagement, {
-      control: props.control, t, busy, localDeviceId: hostStatus?.deviceId,
+      control: props.control, t, busy, localDeviceIds: [hostStatus?.deviceId, clientDeviceId].filter(id => !!id),
     })
 
     if (settingsView?.config.managedAgents?.enabled === true) return React.createElement('div', {

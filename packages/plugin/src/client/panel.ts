@@ -3,6 +3,7 @@ import type { Translate } from '../client-locale.js'
 import type { StatusFeed } from '../status-stream.js'
 import { createBrowserLogin } from './browser-login.js'
 import { createDeviceManagement } from './device-management.js'
+import { isPhone } from './device-roster.js'
 import { compareVersions } from '../version-compare.js'
 
 type Call = <T>(endpoint: string, payload?: unknown) => Promise<T>
@@ -170,10 +171,10 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
           h('section', { className: 'xaCard' }, h('h2', null, host.name), state(false), h('p', null, l('请确认远程电脑已开机并登录 Xagent。', 'Check that the computer is on and signed in to Xagent.')), retry(devices.reload)))))
   }
   /** The Host's "notify my phone" setting. The phone roster comes from the same account-device
-   *  endpoint as the management card, filtered to phones (role client); the switch and event
-   *  toggles come from the notification-preference endpoints. A save failure keeps the edited
-   *  values in the form so nothing the user picked is lost. */
-  function PhoneNotificationSettings({ control, t, localDeviceId, rosterVersion = 0 }: { control: Call; t: Translate; localDeviceId?: string; rosterVersion?: number }) {
+   *  endpoint as the management card, filtered to phones; the switch and event toggles come from
+   *  the notification-preference endpoints. A save failure keeps the edited values in the form so
+   *  nothing the user picked is lost. */
+  function PhoneNotificationSettings({ control, t, rosterVersion = 0 }: { control: Call; t: Translate; rosterVersion?: number }) {
     type Phone = { deviceId: string; name: string; platform: string; online: boolean }
     interface Preference { enabled: boolean; events: { approval: boolean; question: boolean; done: boolean; failed: boolean }; devices: { deviceId: string; platform: string; pushReady?: boolean }[] }
     const [preference, setPreference] = React.useState<Preference | undefined>(undefined)
@@ -190,9 +191,9 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
       ]).then(([pref, devices]) => {
         setPreference(pref)
         setDraft(pref)
-        setPhones(devices.filter(d => d.role === 'client' && d.deviceId !== localDeviceId))
+        setPhones(devices.filter(d => isPhone(d.platform)))
       }).catch(e => setLoadError(reason(e)))
-    }, [control, localDeviceId])
+    }, [control])
     React.useEffect(() => { load() }, [load])
     const [refreshing, setRefreshing] = React.useState(false)
     // Re-read the phones alone, so edits not saved yet in this card are kept. A ticked phone that
@@ -200,12 +201,12 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
     const refreshRoster = React.useCallback(async (): Promise<string | undefined> => {
       try {
         const devices = await control<(Phone & { role?: string })[]>('host.account.device.list')
-        const roster = devices.filter(d => d.role === 'client' && d.deviceId !== localDeviceId)
+        const roster = devices.filter(d => isPhone(d.platform))
         setPhones(roster)
         setDraft(prev => prev && { ...prev, devices: prev.devices.filter(d => roster.some(p => p.deviceId === d.deviceId)) })
         return undefined
       } catch (e) { return reason(e) }
-    }, [control, localDeviceId])
+    }, [control])
     // A device removed or renamed in the management card changes the roster.
     const loadedRosterVersion = React.useRef(rosterVersion)
     React.useEffect(() => {
@@ -233,7 +234,7 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
     const set = (patch: Partial<Preference> | ((prev: Preference) => Partial<Preference>)) => setDraft(prev => prev && { ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) })
     const togglePhone = (deviceId: string) => set((prev: Preference) => {
       const current = prev.devices.map(d => d.deviceId)
-      return { devices: current.includes(deviceId) ? prev.devices.filter(d => d.deviceId !== deviceId) : [...prev.devices, { deviceId, platform: (phones.find(p => p.deviceId === deviceId)?.platform === 'android' ? 'android' : 'ios') as 'ios' | 'android' }] }
+      return { devices: current.includes(deviceId) ? prev.devices.filter(d => d.deviceId !== deviceId) : [...prev.devices, { deviceId, platform: (phones.find(p => p.deviceId === deviceId)?.platform === 'dsh-app-android' ? 'android' : 'ios') as 'ios' | 'android' }] }
     })
     const save = async () => {
       if (!draft || saving) return
@@ -357,8 +358,8 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
           clients.length ? clients.map(d => h('div', { className: 'xaClient', key: d.deviceId }, icon(/android|ios|iphone|ipad/i.test(d.platform ?? '')), h('span', null, d.name), state(true, d.mode ?? t('connected')))) :
           h('p', null, l('在手机上登录同一账号，选择「' + name + '」即可连接。', 'Sign in on your phone and select ' + name + ' to connect.')),
           !status.host?.pairingHostOnly && button(l('连接其他电脑 →', 'Connect to another computer →'), () => { void enterDevices() }, busy, 'xaLink')),
-        h(DeviceManagement, { control: call, t, busy, localDeviceId: status.host?.deviceId ?? status.deviceId, onDevicesChanged: () => setRosterVersion(v => v + 1) }),
-        h(PhoneNotificationSettings, { control: call, t, localDeviceId: status.host?.deviceId ?? status.deviceId, rosterVersion }),
+        h(DeviceManagement, { control: call, t, busy, localDeviceIds: [status.host?.deviceId, status.deviceId].filter(id => !!id), onDevicesChanged: () => setRosterVersion(v => v + 1) }),
+        h(PhoneNotificationSettings, { control: call, t, rosterVersion }),
         updateButton !== null && h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('插件更新', 'Plugin update')), updateButton)),
         h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('账号', 'Account')), account?.account ?? status.host?.account ?? t('connected')), button(l('退出登录', 'Sign out'), () => void invoke('settings.logout'), busy)),
         status.mode === 'remote' && button(l('退出旧版远程模式', 'Leave remote desktop mode'), () => { void call('mode.set', { mode: 'local' }).then(() => window.location.reload(), e => setError(reason(e))) }),

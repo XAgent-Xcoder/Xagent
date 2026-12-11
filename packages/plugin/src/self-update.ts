@@ -41,12 +41,12 @@ export type SelfUpdatePhase =
  * running bundle sits at `<profile>/node_modules/xagent/packages/plugin/dist/index.js`.
  * Any other layout (npm pack, manual copy, dsh-TUI, or a wrong package name) returns `undefined`
  * so the caller falls back to the manual GitHub-Release path instead of guessing a root.
- * macOS/Linux only: the separators are `/`. On Windows `fileURLToPath` yields `\\`, the suffix and
- * anchor checks fail, and self-update is not wired — fail-closed, matching the known Windows gap.
+ * The layout is the same on every platform; only the separator differs, so `\` is read as `/`.
  */
 export function profileRoot(bundleFile: string): string | undefined {
-  if (!bundleFile.endsWith('/packages/plugin/dist/index.js')) return undefined
-  const segments = bundleFile.split('/')
+  const file = bundleFile.replaceAll('\\', '/')
+  if (!file.endsWith('/packages/plugin/dist/index.js')) return undefined
+  const segments = file.split('/')
   if (segments[segments.length - 5] !== 'xagent' || segments[segments.length - 6] !== 'node_modules') return undefined
   return segments.slice(0, segments.length - 6).join('/')
 }
@@ -227,6 +227,26 @@ export interface HostPnpmInvocation {
 /** The pnpm command the host's plugin-manager resolves through PATH; override in tests. */
 export const PNPY_COMMAND = 'pnpm'
 
+/**
+ * How the package manager is started. On Windows a `pnpm` found through PATH is a `.cmd` shim,
+ * which a direct spawn cannot start, so it is handed to the command interpreter; each argument is
+ * quoted for it and the caller passes the result verbatim (`windowsVerbatimArguments`), so cmd.exe
+ * receives the same line Node itself builds for `shell: true`. The invocation a packaged host
+ * supplies is an executable with script arguments and is started directly on every platform.
+ */
+export function packageManagerSpawn(
+  command: string,
+  args: readonly string[],
+  options: { platform: NodeJS.Platform; hostSupplied: boolean },
+): { command: string; args: string[] } {
+  if (options.platform !== 'win32' || options.hostSupplied) return { command, args: [...args] }
+  const quote = (argument: string): string => /[\s&()%^!|<>"']/.test(argument) ? `"${argument.replaceAll('"', '\\"')}"` : argument
+  return {
+    command: process.env.ComSpec ?? 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${[command, ...args].map(quote).join(' ')}"`],
+  }
+}
+
 const execFileAsync = promisify(execFile)
 const SENSITIVE_ENV_PATTERN = /KEY|PASSWORD|SECRET|TOKEN/i
 const LOG_TAIL_BYTES = 4000
@@ -280,8 +300,12 @@ export function createProductionSelfUpdateDeps(
     const started = new Date().toISOString()
     log(cwd, `\n[${started}] $ ${[command, ...argv].join(' ')}\n`)
     try {
-      await execFileAsync(command, argv, {
+      const spawn = packageManagerSpawn(command, argv, { platform: process.platform, hostSupplied: host !== undefined })
+      await execFileAsync(spawn.command, spawn.args, {
         cwd, timeout, encoding: 'utf8',
+        // The interpreter line is quoted by `packageManagerSpawn`; the arguments must reach
+        // cmd.exe exactly as written, or the quotes it depends on are escaped away.
+        windowsVerbatimArguments: process.platform === 'win32' && host === undefined,
         ...(host === undefined
           // The Desktop process is an Electron binary; run it as plain Node so pnpm resolves and its
           // git/tar child processes behave like a terminal install.
