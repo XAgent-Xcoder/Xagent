@@ -1794,6 +1794,23 @@ Minimum version required to store current data is: ` + bestVersion + `.
     };
   }
 
+  // packages/plugin/src/client/device-roster.ts
+  function isPhone(platform) {
+    return platform.toLowerCase().startsWith("dsh-app");
+  }
+  function groupAccountDevices(devices, localDeviceIds) {
+    let localIds = new Set(localDeviceIds), groups = /* @__PURE__ */ new Map();
+    for (let device of devices) {
+      let local = localIds.has(device.deviceId), key = local ? "local" : isPhone(device.platform) ? `phone:${device.deviceId}` : `computer:${device.platform}:${device.name}`, group = groups.get(key);
+      if (group === void 0) {
+        groups.set(key, { key, name: device.name, platform: device.platform, online: device.online, ...device.lastSeenAt === void 0 ? {} : { lastSeenAt: device.lastSeenAt }, local, deviceIds: [device.deviceId] });
+        continue;
+      }
+      local && device.role === "host" && (group.name = device.name), group.online = group.online || device.online, device.lastSeenAt !== void 0 && (group.lastSeenAt === void 0 || device.lastSeenAt > group.lastSeenAt) && (group.lastSeenAt = device.lastSeenAt), group.deviceIds.push(device.deviceId);
+    }
+    return [...groups.values()];
+  }
+
   // packages/plugin/src/client/presentation.ts
   var defaultPreferredTransports = ["lan", "p2p", "turn", "relay"];
   function normalizedPreferredTransports(value) {
@@ -1916,7 +1933,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
   }
   function formatPlatform(value) {
     let normalized = value.toLowerCase();
-    return normalized === "darwin" || normalized === "macos" ? "macOS" : normalized === "win32" || normalized === "windows" ? "Windows" : normalized === "linux" ? "Linux" : normalized === "android" ? "Android" : value;
+    return normalized === "darwin" || normalized === "macos" ? "macOS" : normalized === "win32" || normalized === "windows" ? "Windows" : normalized === "linux" ? "Linux" : normalized === "android" || normalized === "dsh-app-android" ? "Android" : normalized === "ios" || normalized === "dsh-app-ios" ? "iOS" : value;
   }
   function connectedClientModeLabel(mode, t) {
     return t(mode === "LAN" ? "remoteNetworkLan" : mode === "P2P" ? "remoteNetworkP2p" : mode === "TURN" ? "remoteNetworkTurn" : mode === "Relay" ? "remoteNetworkRelay" : "connected");
@@ -1928,12 +1945,15 @@ Minimum version required to store current data is: ` + bestVersion + `.
   // packages/plugin/src/client/device-management.ts
   function createDeviceManagement(React) {
     return function(props) {
-      let [devices, setDevices] = React.useState(void 0), [error, setError] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), [pendingAction, setPendingAction] = React.useState(void 0), [actionError, setActionError] = React.useState(void 0), [refreshing, setRefreshing] = React.useState(!1), load = React.useCallback(async () => {
+      let [devices, setDevices] = React.useState(void 0), [error, setError] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), [pendingAction, setPendingAction] = React.useState(void 0), [actionError, setActionError] = React.useState(void 0), [refreshing, setRefreshing] = React.useState(!1), describe = (reason2) => {
+        let code = typeof reason2 == "object" && reason2 !== null && "code" in reason2 ? reason2.code : void 0;
+        return typeof code == "string" ? connectionErrorMessage(code, props.t) : messageOf(reason2, props.t);
+      }, load = React.useCallback(async () => {
         setRefreshing(!0);
         try {
           setDevices(await props.control("host.account.device.list")), setError(void 0);
         } catch (reason2) {
-          setDevices(void 0), setError(reason2 instanceof Error ? reason2.message : void 0);
+          setDevices(void 0), setError(describe(reason2));
         } finally {
           setRefreshing(!1);
         }
@@ -1950,25 +1970,30 @@ Minimum version required to store current data is: ` + bestVersion + `.
           window.removeEventListener("focus", refresh), document.removeEventListener("visibilitychange", onVisible);
         };
       }, [load]);
-      let nameCounts = /* @__PURE__ */ new Map();
-      for (let device of devices ?? []) nameCounts.set(device.name, (nameCounts.get(device.name) ?? 0) + 1);
-      let displayName = (device) => (nameCounts.get(device.name) ?? 0) > 1 ? `${device.name}\uFF08\u2026${device.deviceId.slice(-4)}\uFF09` : device.name, runAction = async (action) => {
-        setRenaming(action.deviceId), setActionError(void 0);
+      let groups = groupAccountDevices(devices ?? [], props.localDeviceIds ?? []), nameCounts = /* @__PURE__ */ new Map();
+      for (let group of groups) nameCounts.set(group.name, (nameCounts.get(group.name) ?? 0) + 1);
+      let displayName = (group) => (nameCounts.get(group.name) ?? 0) > 1 ? `${group.name}\uFF08\u2026${group.deviceIds[0].slice(-4)}\uFF09` : group.name, runAction = async (action) => {
+        setRenaming(action.key), setActionError(void 0);
+        let remaining = [...action.deviceIds];
         try {
-          action.kind === "rename" ? await props.control("host.account.device.rename", { deviceId: action.deviceId, name: action.name }) : await props.control("host.account.device.remove", { deviceId: action.deviceId }), setPendingAction(void 0), await load(), await props.onDevicesChanged?.();
+          for (; remaining.length > 0; ) {
+            let deviceId = remaining[0];
+            action.kind === "rename" ? await props.control("host.account.device.rename", { deviceId, name: action.name }) : await props.control("host.account.device.remove", { deviceId }), remaining.shift();
+          }
+          setPendingAction(void 0), await load(), await props.onDevicesChanged?.();
         } catch (reason2) {
-          setPendingAction(action), setActionError(props.t("deviceActionFailed", { error: reason2 instanceof Error ? reason2.message : String(reason2) }));
+          setPendingAction({ ...action, deviceIds: remaining }), setActionError(props.t("deviceActionFailed", { error: describe(reason2) }));
         } finally {
           setRenaming(void 0);
         }
-      }, renameDevice = (device) => {
-        let name = window.prompt(props.t("renameDevicePrompt", { name: displayName(device) }), device.name);
-        if (name === null || name.trim() === "" || name === device.name) return;
-        let action = { kind: "rename", deviceId: device.deviceId, name: name.trim() };
+      }, renameDevice = (group) => {
+        let name = window.prompt(props.t("renameDevicePrompt", { name: displayName(group) }), group.name);
+        if (name === null || name.trim() === "" || name === group.name) return;
+        let action = { kind: "rename", key: group.key, deviceIds: [...group.deviceIds], name: name.trim() };
         setPendingAction(action), runAction(action);
-      }, removeDevice = (device) => {
-        if (!window.confirm(props.t("removeDeviceConfirm", { name: displayName(device) }))) return;
-        let action = { kind: "remove", deviceId: device.deviceId };
+      }, removeDevice = (group) => {
+        if (!window.confirm(props.t("removeDeviceConfirm", { name: displayName(group) }))) return;
+        let action = { kind: "remove", key: group.key, deviceIds: [...group.deviceIds] };
         setPendingAction(action), runAction(action);
       };
       return React.createElement(
@@ -1983,34 +2008,34 @@ Minimum version required to store current data is: ` + bestVersion + `.
         React.createElement(
           "ul",
           { className: "xcodexRemoteDeviceList" },
-          (devices ?? []).map((device) => {
-            let isLocal = device.deviceId === props.localDeviceId, identity = React.createElement(
+          groups.map((group) => {
+            let identity = React.createElement(
               "div",
               { className: "xcodexRemoteDeviceIdentity" },
-              React.createElement("span", { className: `xcodexRemoteDeviceDot${device.online ? " isOnline" : ""}` }, ""),
-              React.createElement("strong", null, displayName(device)),
-              isLocal ? React.createElement("em", null, props.t("thisDevice")) : null,
+              React.createElement("span", { className: `xcodexRemoteDeviceDot${group.online ? " isOnline" : ""}` }, ""),
+              React.createElement("strong", null, displayName(group)),
+              group.local ? React.createElement("em", null, props.t("thisDevice")) : null,
               React.createElement(
                 "small",
                 null,
-                `${formatPlatform(device.platform)} \xB7 ${device.online ? props.t("online") : props.t("offline")}` + (device.lastSeenAt !== void 0 && !device.online ? ` \xB7 ${props.t("lastActive", { time: formatLocalTime(device.lastSeenAt) })}` : "")
+                `${formatPlatform(group.platform)} \xB7 ${group.online ? props.t("online") : props.t("offline")}` + (group.lastSeenAt !== void 0 && !group.online ? ` \xB7 ${props.t("lastActive", { time: formatLocalTime(group.lastSeenAt) })}` : "")
               )
-            ), pending = pendingAction?.deviceId === device.deviceId ? pendingAction : void 0, inFlight = pending !== void 0 && renaming === device.deviceId, failed = pending !== void 0 && renaming !== device.deviceId, actions = isLocal ? null : React.createElement(
+            ), pending = pendingAction?.key === group.key ? pendingAction : void 0, inFlight = pending !== void 0 && renaming === group.key, failed = pending !== void 0 && renaming !== group.key, actions = group.local ? null : React.createElement(
               "div",
               { className: "xcodexRemoteDeviceActions" },
               inFlight ? [
                 React.createElement("button", { key: "rename", type: "button", disabled: !0 }, props.t("rename")),
                 React.createElement("button", { key: "remove", type: "button", disabled: !0, className: "isDanger" }, props.t("removeDevice"))
               ] : failed ? React.createElement("button", { type: "button", disabled: props.busy, onClick: () => void runAction(pending) }, props.t("deviceActionRetry")) : [
-                React.createElement("button", { key: "rename", type: "button", disabled: props.busy || renaming === device.deviceId, onClick: () => renameDevice(device) }, props.t("rename")),
-                React.createElement("button", { key: "remove", type: "button", disabled: props.busy || renaming === device.deviceId, className: "isDanger", onClick: () => removeDevice(device) }, props.t("removeDevice"))
+                React.createElement("button", { key: "rename", type: "button", disabled: props.busy || renaming === group.key, onClick: () => renameDevice(group) }, props.t("rename")),
+                React.createElement("button", { key: "remove", type: "button", disabled: props.busy || renaming === group.key, className: "isDanger", onClick: () => removeDevice(group) }, props.t("removeDevice"))
               ]
-            ), rowError = failed && actionError !== void 0 ? React.createElement("li", { key: `error-${device.deviceId}`, className: "xcodexRemoteError", role: "alert", style: { padding: "8px 14px", margin: 0 } }, actionError) : null;
-            return [React.createElement("li", { key: device.deviceId, className: "xcodexRemoteDeviceRow" }, identity, actions), rowError];
+            ), rowError = failed && actionError !== void 0 ? React.createElement("li", { key: `error-${group.key}`, className: "xcodexRemoteError", role: "alert", style: { padding: "8px 14px", margin: 0 } }, actionError) : null;
+            return [React.createElement("li", { key: group.key, className: "xcodexRemoteDeviceRow" }, identity, actions), rowError];
           }).flat(),
           devices === void 0 && error === void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, props.t("deviceListLoading")) : null,
           error !== void 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty", role: "alert" }, error) : null,
-          devices !== void 0 && error === void 0 && devices.length === 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, props.t("noDevices")) : null
+          devices !== void 0 && error === void 0 && groups.length === 0 ? React.createElement("li", { className: "xcodexRemoteDeviceEmpty" }, props.t("noDevices")) : null
         )
       );
     };
@@ -2258,27 +2283,27 @@ Minimum version required to store current data is: ` + bestVersion + `.
         )
       );
     }
-    function PhoneNotificationSettings({ control, t: t2, localDeviceId, rosterVersion = 0 }) {
+    function PhoneNotificationSettings({ control, t: t2, rosterVersion = 0 }) {
       let [preference, setPreference] = React.useState(void 0), [phones, setPhones] = React.useState([]), [loadError, setLoadError] = React.useState(""), [draft, setDraft] = React.useState(void 0), [saveError, setSaveError] = React.useState(""), [saving, setSaving] = React.useState(!1), load = React.useCallback(() => {
         setLoadError(""), setSaveError(""), Promise.all([
           control("host.notification.preferences.get"),
           control("host.account.device.list")
         ]).then(([pref, devices]) => {
-          setPreference(pref), setDraft(pref), setPhones(devices.filter((d) => d.role === "client" && d.deviceId !== localDeviceId));
+          setPreference(pref), setDraft(pref), setPhones(devices.filter((d) => isPhone(d.platform)));
         }).catch((e) => setLoadError(reason(e)));
-      }, [control, localDeviceId]);
+      }, [control]);
       React.useEffect(() => {
         load();
       }, [load]);
       let [refreshing, setRefreshing] = React.useState(!1), refreshRoster = React.useCallback(async () => {
         try {
-          let roster = (await control("host.account.device.list")).filter((d) => d.role === "client" && d.deviceId !== localDeviceId);
+          let roster = (await control("host.account.device.list")).filter((d) => isPhone(d.platform));
           setPhones(roster), setDraft((prev) => prev && { ...prev, devices: prev.devices.filter((d) => roster.some((p) => p.deviceId === d.deviceId)) });
           return;
         } catch (e) {
           return reason(e);
         }
-      }, [control, localDeviceId]), loadedRosterVersion = React.useRef(rosterVersion);
+      }, [control]), loadedRosterVersion = React.useRef(rosterVersion);
       React.useEffect(() => {
         loadedRosterVersion.current !== rosterVersion && (loadedRosterVersion.current = rosterVersion, refreshRoster());
       }, [rosterVersion, refreshRoster]), React.useEffect(() => {
@@ -2301,7 +2326,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
             setRefreshing(!1);
           }
         }
-      }, set = (patch) => setDraft((prev) => prev && { ...prev, ...typeof patch == "function" ? patch(prev) : patch }), togglePhone = (deviceId) => set((prev) => ({ devices: prev.devices.map((d) => d.deviceId).includes(deviceId) ? prev.devices.filter((d) => d.deviceId !== deviceId) : [...prev.devices, { deviceId, platform: phones.find((p) => p.deviceId === deviceId)?.platform === "android" ? "android" : "ios" }] })), save = async () => {
+      }, set = (patch) => setDraft((prev) => prev && { ...prev, ...typeof patch == "function" ? patch(prev) : patch }), togglePhone = (deviceId) => set((prev) => ({ devices: prev.devices.map((d) => d.deviceId).includes(deviceId) ? prev.devices.filter((d) => d.deviceId !== deviceId) : [...prev.devices, { deviceId, platform: phones.find((p) => p.deviceId === deviceId)?.platform === "dsh-app-android" ? "android" : "ios" }] })), save = async () => {
         if (!(!draft || saving)) {
           setSaving(!0), setSaveError("");
           try {
@@ -2467,8 +2492,8 @@ Minimum version required to store current data is: ` + bestVersion + `.
               enterDevices();
             }, busy, "xaLink")
           ),
-          h(DeviceManagement, { control: call, t, busy, localDeviceId: status.host?.deviceId ?? status.deviceId, onDevicesChanged: () => setRosterVersion((v) => v + 1) }),
-          h(PhoneNotificationSettings, { control: call, t, localDeviceId: status.host?.deviceId ?? status.deviceId, rosterVersion }),
+          h(DeviceManagement, { control: call, t, busy, localDeviceIds: [status.host?.deviceId, status.deviceId].filter((id) => !!id), onDevicesChanged: () => setRosterVersion((v) => v + 1) }),
+          h(PhoneNotificationSettings, { control: call, t, rosterVersion }),
           updateButton !== null && h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u63D2\u4EF6\u66F4\u65B0", "Plugin update")), updateButton)),
           h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u8D26\u53F7", "Account")), account?.account ?? status.host?.account ?? t("connected")), button(l("\u9000\u51FA\u767B\u5F55", "Sign out"), () => void invoke("settings.logout"), busy)),
           status.mode === "remote" && button(l("\u9000\u51FA\u65E7\u7248\u8FDC\u7A0B\u6A21\u5F0F", "Leave remote desktop mode"), () => {
@@ -4080,7 +4105,7 @@ If a code was sent, recover the original submission without changing it.`,
         subscribeStatus,
         getStatusSnapshot,
         getStatusSnapshot
-      ), [open, setOpen] = React.useState(props.view === "page"), [serverUrl, setServerUrl] = React.useState(""), [savingServer, setSavingServer] = React.useState(!1), [editingServer, setEditingServer] = React.useState(!1), serverDraftEdited = React.useRef(!1), [remoteToolsBusy, setRemoteToolsBusy] = React.useState(!1), [remoteToolsEnabled, setRemoteToolsEnabled] = React.useState(!0), [associations, setAssociations] = React.useState({}), [loaded, setLoaded] = React.useState(!1), [writable, setWritable] = React.useState(!1), [busy, setBusy] = React.useState(!1), [terminalEnabled, setTerminalEnabled] = React.useState(!1), [debugBusy, setDebugBusy] = React.useState(!1), [debugLogging, setDebugLogging] = React.useState(!1), [resetBusy, setResetBusy] = React.useState(!1), [retryStartupBusy, setRetryStartupBusy] = React.useState(!1), [terminalBusy, setTerminalBusy] = React.useState(!1), [acpBackends, setAcpBackends] = React.useState([]), [acpAvailability, setAcpAvailability] = React.useState({}), [acpChecking, setAcpChecking] = React.useState({}), [acpInstalling, setAcpInstalling] = React.useState({}), [acpCheckResults, setAcpCheckResults] = React.useState({}), [reconnectBusy, setReconnectBusy] = React.useState(!1), [hostStatus, setHostStatus] = React.useState(void 0), [hostName, setHostName] = React.useState(""), [hostDeviceId, setHostDeviceId] = React.useState(""), [notice, setNotice] = React.useState(void 0), [error, setError] = React.useState(void 0), [settingsView, setSettingsView] = React.useState(void 0), [signInOpen, setSignInOpen] = React.useState(!1), [loginEmail, setLoginEmail] = React.useState(""), [loginPassword, setLoginPassword] = React.useState(""), [loginMethod, setLoginMethod] = React.useState("password"), [oauthProviders, setOAuthProviders] = React.useState([]), [providersLoading, setProvidersLoading] = React.useState(!1), [providersFailed, setProvidersFailed] = React.useState(!1), [pairingServerUrl, setPairingServerUrl] = React.useState(void 0), [qrSession, setQrSession] = React.useState(void 0), [qrImage, setQrImage] = React.useState(void 0), [qrExpired, setQrExpired] = React.useState(!1), [qrFailed, setQrFailed] = React.useState(!1), [qrBusy, setQrBusy] = React.useState(!1), [qrCompleted, setQrCompleted] = React.useState(!1), [providerReload, setProviderReload] = React.useState(0), [completionReload, setCompletionReload] = React.useState(0), qrFlowRun = React.useRef(0), providerRequestRun = React.useRef(0), loginMethodManuallySelected = React.useRef(!1), associationReadRun = React.useRef(0), association = associations.client ?? associations.host;
+      ), [open, setOpen] = React.useState(props.view === "page"), [serverUrl, setServerUrl] = React.useState(""), [savingServer, setSavingServer] = React.useState(!1), [editingServer, setEditingServer] = React.useState(!1), serverDraftEdited = React.useRef(!1), [remoteToolsBusy, setRemoteToolsBusy] = React.useState(!1), [remoteToolsEnabled, setRemoteToolsEnabled] = React.useState(!0), [associations, setAssociations] = React.useState({}), [loaded, setLoaded] = React.useState(!1), [writable, setWritable] = React.useState(!1), [busy, setBusy] = React.useState(!1), [terminalEnabled, setTerminalEnabled] = React.useState(!1), [debugBusy, setDebugBusy] = React.useState(!1), [debugLogging, setDebugLogging] = React.useState(!1), [resetBusy, setResetBusy] = React.useState(!1), [retryStartupBusy, setRetryStartupBusy] = React.useState(!1), [terminalBusy, setTerminalBusy] = React.useState(!1), [acpBackends, setAcpBackends] = React.useState([]), [acpAvailability, setAcpAvailability] = React.useState({}), [acpChecking, setAcpChecking] = React.useState({}), [acpInstalling, setAcpInstalling] = React.useState({}), [acpCheckResults, setAcpCheckResults] = React.useState({}), [reconnectBusy, setReconnectBusy] = React.useState(!1), [hostStatus, setHostStatus] = React.useState(void 0), [hostName, setHostName] = React.useState(""), [hostDeviceId, setHostDeviceId] = React.useState(""), [clientDeviceId, setClientDeviceId] = React.useState(""), [notice, setNotice] = React.useState(void 0), [error, setError] = React.useState(void 0), [settingsView, setSettingsView] = React.useState(void 0), [signInOpen, setSignInOpen] = React.useState(!1), [loginEmail, setLoginEmail] = React.useState(""), [loginPassword, setLoginPassword] = React.useState(""), [loginMethod, setLoginMethod] = React.useState("password"), [oauthProviders, setOAuthProviders] = React.useState([]), [providersLoading, setProvidersLoading] = React.useState(!1), [providersFailed, setProvidersFailed] = React.useState(!1), [pairingServerUrl, setPairingServerUrl] = React.useState(void 0), [qrSession, setQrSession] = React.useState(void 0), [qrImage, setQrImage] = React.useState(void 0), [qrExpired, setQrExpired] = React.useState(!1), [qrFailed, setQrFailed] = React.useState(!1), [qrBusy, setQrBusy] = React.useState(!1), [qrCompleted, setQrCompleted] = React.useState(!1), [providerReload, setProviderReload] = React.useState(0), [completionReload, setCompletionReload] = React.useState(0), qrFlowRun = React.useRef(0), providerRequestRun = React.useRef(0), loginMethodManuallySelected = React.useRef(!1), associationReadRun = React.useRef(0), association = associations.client ?? associations.host;
       React.useEffect(() => {
         association !== void 0 && setSignInOpen(!1);
       }, [association]);
@@ -4098,13 +4123,13 @@ If a code was sent, recover the original submission without changing it.`,
           props.control("status").catch(() => {
           })
         ]);
-        applyView(view, run === associationReadRun.current), setHostStatus(status?.host), setHostName(status?.deviceName ?? ""), setHostDeviceId(status?.host?.deviceId ?? "");
+        applyView(view, run === associationReadRun.current), setHostStatus(status?.host), setHostName(status?.deviceName ?? ""), setHostDeviceId(status?.host?.deviceId ?? ""), setClientDeviceId(status?.deviceId ?? "");
       };
       React.useEffect(() => {
         load().catch((reason2) => setError(messageOf(reason2, t)));
       }, []), React.useEffect(() => {
         let active = !0, authorizationKey, unsubscribe = props.statusFeed.subscribe((status) => {
-          setHostStatus(status.host), setHostName(status.deviceName ?? ""), setHostDeviceId(status.host?.deviceId ?? "");
+          setHostStatus(status.host), setHostName(status.deviceName ?? ""), setHostDeviceId(status.host?.deviceId ?? ""), setClientDeviceId(status.deviceId ?? "");
           let key = JSON.stringify([
             status.serverUrl,
             status.deviceId,
@@ -4368,7 +4393,7 @@ If a code was sent, recover the original submission without changing it.`,
         try {
           let view = await props.control("settings.identity.reset", {}), status = await props.control("status").catch(() => {
           });
-          applyView(view, run === associationReadRun.current), status !== void 0 && (setHostStatus(status.host), setHostName(status.deviceName ?? ""), setHostDeviceId(status.host?.deviceId ?? "")), setSignInOpen(!1), setNotice({ key: "resetIdentitySuccess" });
+          applyView(view, run === associationReadRun.current), status !== void 0 && (setHostStatus(status.host), setHostName(status.deviceName ?? ""), setHostDeviceId(status.host?.deviceId ?? ""), setClientDeviceId(status.deviceId ?? "")), setSignInOpen(!1), setNotice({ key: "resetIdentitySuccess" });
         } catch (reason2) {
           setError(messageOf(reason2, t));
         } finally {
@@ -4381,7 +4406,7 @@ If a code was sent, recover the original submission without changing it.`,
         try {
           let view = await props.control("settings.startup.retry", {}), status = await props.control("status").catch(() => {
           });
-          applyView(view, run === associationReadRun.current), setHostStatus(status?.host), setHostName(status?.deviceName ?? ""), setHostDeviceId(status?.host?.deviceId ?? ""), setNotice({ key: "retryStartupSuccess" });
+          applyView(view, run === associationReadRun.current), setHostStatus(status?.host), setHostName(status?.deviceName ?? ""), setHostDeviceId(status?.host?.deviceId ?? ""), setClientDeviceId(status?.deviceId ?? ""), setNotice({ key: "retryStartupSuccess" });
         } catch (reason2) {
           setError(messageOf(reason2, t)), load().catch(() => {
           });
@@ -4480,7 +4505,7 @@ If a code was sent, recover the original submission without changing it.`,
         control: props.control,
         t,
         busy,
-        localDeviceId: hostStatus?.deviceId
+        localDeviceIds: [hostStatus?.deviceId, clientDeviceId].filter((id) => !!id)
       });
       if (settingsView?.config.managedAgents?.enabled === !0) return React.createElement(
         "div",
@@ -5806,7 +5831,7 @@ If a code was sent, recover the original submission without changing it.`,
                       onClick: () => void logoutRemote()
                     }, t("exitRemoteAccount"))
                   ),
-                  React.createElement(DeviceManagement, { control: props.control, t, busy, localDeviceId: status?.host?.deviceId })
+                  React.createElement(DeviceManagement, { control: props.control, t, busy, localDeviceIds: [status?.host?.deviceId, status?.deviceId].filter((id) => !!id) })
                 ) : null : React.createElement(
                   "section",
                   { className: "xcodexRemoteBrowser", "aria-label": t("chooseDirectory") },

@@ -20,7 +20,7 @@ import { PLUGIN_VERSION } from '../src/version.js'
 const BUNDLE = '/Users/joseph/.dsh/profiles/desktop/node_modules/xagent/packages/plugin/dist/index.js'
 const quiet = () => ({ debug() {}, info() {}, warn() {}, error() {} }) as unknown as SafeLogger
 const sha = (payload: string | Buffer) => createHash('sha256').update(payload).digest('hex')
-const NEW = '0.7.1-xagent.15'
+const NEW = '0.7.1-xagent.16'
 
 describe('self-update core', () => {
   it('derives the profile root from the GitHub-link bundle location', () => {

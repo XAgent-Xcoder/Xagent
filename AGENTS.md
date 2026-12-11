@@ -1,6 +1,6 @@
 ## Xagent 新仓库（2026-11-21，当前约定）
 
-本仓库 origin 为 https://github.com/XAgent-Xcoder/Xagent.git，默认分支 main。用户指定初始提交说明为 `first commit`，后续提交中文，使用 ljx149 凭据。插件包名和命令为 xagent，当前版本 0.7.1-xagent.14。保留 vip.xcodex.remote Component ID、xcodex-remote 内部命名空间和既有存储目录以保持数据兼容。后面的旧仓库/分支记录是历史背景，不作为本仓库的推送目标。生产机所有测试/构建仍遵循 scripts/check-with-budget.py。发布流程约定（2026-12-07 用户指定）：修改完成默认只提交代码，用户明确说"打包发布"才升版/重建 bundle/打 tag/发 Release。
+本仓库 origin 为 https://github.com/XAgent-Xcoder/Xagent.git，默认分支 main。用户指定初始提交说明为 `first commit`，后续提交中文，使用 ljx149 凭据。插件包名和命令为 xagent，当前版本 0.7.1-xagent.15。保留 vip.xcodex.remote Component ID、xcodex-remote 内部命名空间和既有存储目录以保持数据兼容。后面的旧仓库/分支记录是历史背景，不作为本仓库的推送目标。生产机所有测试/构建仍遵循 scripts/check-with-budget.py。发布流程约定（2026-12-07 用户指定）：修改完成默认只提交代码，用户明确说"打包发布"才升版/重建 bundle/打 tag/发 Release。
 
 ## 项目任务管理（当前约定）
 

@@ -125935,7 +125935,7 @@ import { spawn as spawn5 } from "node:child_process";
 import { Buffer as Buffer2 } from "node:buffer";
 
 // packages/plugin/src/version.ts
-var PLUGIN_VERSION = "0.7.1-xagent.14";
+var PLUGIN_VERSION = "0.7.1-xagent.15";
 
 // packages/plugin/src/acp/adapters/cursor-process.ts
 var ACP_REQUEST_TIMEOUT_MS = 6e4;
@@ -163681,8 +163681,9 @@ import { existsSync as existsSync8 } from "node:fs";
 import { execFile as execFile4 } from "node:child_process";
 import { promisify as promisify5 } from "node:util";
 function profileRoot(bundleFile) {
-  if (!bundleFile.endsWith("/packages/plugin/dist/index.js")) return void 0;
-  const segments = bundleFile.split("/");
+  const file3 = bundleFile.replaceAll("\\", "/");
+  if (!file3.endsWith("/packages/plugin/dist/index.js")) return void 0;
+  const segments = file3.split("/");
   if (segments[segments.length - 5] !== "xagent" || segments[segments.length - 6] !== "node_modules") return void 0;
   return segments.slice(0, segments.length - 6).join("/");
 }
@@ -163825,6 +163826,14 @@ function selfUpdateFailureCode(error123) {
   return typeof failure6.message === "string" && failure6.message !== "" ? failure6.message.slice(0, 120) : "UNKNOWN";
 }
 var PNPY_COMMAND = "pnpm";
+function packageManagerSpawn(command, args, options) {
+  if (options.platform !== "win32" || options.hostSupplied) return { command, args: [...args] };
+  const quote = (argument) => /[\s&()%^!|<>"']/.test(argument) ? `"${argument.replaceAll('"', '\\"')}"` : argument;
+  return {
+    command: process.env.ComSpec ?? "cmd.exe",
+    args: ["/d", "/s", "/c", `"${[command, ...args].map(quote).join(" ")}"`]
+  };
+}
 var execFileAsync3 = promisify5(execFile4);
 var SENSITIVE_ENV_PATTERN = /KEY|PASSWORD|SECRET|TOKEN/i;
 var LOG_TAIL_BYTES = 4e3;
@@ -163853,10 +163862,14 @@ function createProductionSelfUpdateDeps(options = { bundleFile: "" }) {
 [${started}] $ ${[command, ...argv].join(" ")}
 `);
     try {
-      await execFileAsync3(command, argv, {
+      const spawn11 = packageManagerSpawn(command, argv, { platform: process.platform, hostSupplied: host !== void 0 });
+      await execFileAsync3(spawn11.command, spawn11.args, {
         cwd: cwd2,
         timeout,
         encoding: "utf8",
+        // The interpreter line is quoted by `packageManagerSpawn`; the arguments must reach
+        // cmd.exe exactly as written, or the quotes it depends on are escaped away.
+        windowsVerbatimArguments: process.platform === "win32" && host === void 0,
         ...host === void 0 ? { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } } : { env: { ...hostEnv(), ...host.env } }
       });
       log40(cwd2, `[${(/* @__PURE__ */ new Date()).toISOString()}] done
