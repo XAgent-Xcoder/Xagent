@@ -63,6 +63,8 @@ export interface RemoteStatus {
   selfUpdate?: {
     phase: 'idle' | 'downloading' | 'verifying' | 'installing' | 'awaiting_restart' | 'active' | 'failed'
     version: string | undefined
+    /** Why the last attempt failed; present in the failed phase. */
+    failure?: string
   }
   hostAuthorizationAvailable: boolean
   host?: {

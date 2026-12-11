@@ -120,8 +120,12 @@ export class PluginControlRuntime {
   setSelfUpdate(controller: SelfUpdateController | undefined): void { this.selfUpdate = controller }
 
   /** The phase merged into status; absent when no self-update controller exists. */
-  private selfUpdatePhase(): { phase: string; version: string | undefined } | undefined {
-    return this.selfUpdate === undefined ? undefined : { phase: this.selfUpdate.phase, version: this.selfUpdate.version }
+  private selfUpdatePhase(): { phase: string; version: string | undefined; failure?: string } | undefined {
+    if (this.selfUpdate === undefined) return undefined
+    return {
+      phase: this.selfUpdate.phase, version: this.selfUpdate.version,
+      ...(this.selfUpdate.failure === undefined ? {} : { failure: this.selfUpdate.failure }),
+    }
   }
 
   register(connection: HostConnectionHandle, webServer?: HostWebServerLike): () => Promise<void> {
@@ -862,7 +866,7 @@ function record(value: unknown): Record<string, unknown> {
 function ok(value: unknown): ControlResult<unknown> { return { ok: true, value } }
 
 /** Attach the update-check snapshot and, when present, the self-update phase to a status result. */
-function withUpdate(result: ControlResult<unknown>, update: PluginUpdateSnapshot | undefined, selfUpdate?: { phase: string; version: string | undefined }): ControlResult<unknown> {
+function withUpdate(result: ControlResult<unknown>, update: PluginUpdateSnapshot | undefined, selfUpdate?: { phase: string; version: string | undefined; failure?: string }): ControlResult<unknown> {
   if (!result.ok || !isRecord(result.value)) return result
   const merged: Record<string, unknown> = { ...result.value }
   if (update !== undefined) merged.update = update

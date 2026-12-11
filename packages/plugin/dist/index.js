@@ -158218,7 +158218,12 @@ var PluginControlRuntime = class {
   }
   /** The phase merged into status; absent when no self-update controller exists. */
   selfUpdatePhase() {
-    return this.selfUpdate === void 0 ? void 0 : { phase: this.selfUpdate.phase, version: this.selfUpdate.version };
+    if (this.selfUpdate === void 0) return void 0;
+    return {
+      phase: this.selfUpdate.phase,
+      version: this.selfUpdate.version,
+      ...this.selfUpdate.failure === void 0 ? {} : { failure: this.selfUpdate.failure }
+    };
   }
   register(connection, webServer) {
     const statusStream = new ControlStatusStream(() => this.streamStatus());
@@ -163669,9 +163674,9 @@ var PluginUpdateChecker = class {
 };
 
 // packages/plugin/src/self-update.ts
-import { join as join20 } from "node:path";
+import { dirname as dirname9, join as join20 } from "node:path";
 import { createHash as createHash11 } from "node:crypto";
-import { mkdir as mkdir5, readFile as readFile4, writeFile as writeFile3, unlink as unlink3 } from "node:fs/promises";
+import { appendFile, mkdir as mkdir5, readFile as readFile4, writeFile as writeFile3, unlink as unlink3 } from "node:fs/promises";
 import { existsSync as existsSync8 } from "node:fs";
 import { execFile as execFile4 } from "node:child_process";
 import { promisify as promisify5 } from "node:util";
@@ -163699,6 +163704,8 @@ var MARKER_NAME = "just-updated.json";
 var SelfUpdateController = class {
   phase = "idle";
   version;
+  /** Why the last attempt failed (`selfUpdateFailureCode`); cleared when another attempt starts. */
+  failure;
   /** The version installed before this update, retained for a rollback while awaiting a restart. */
   previousVersion;
   deps;
@@ -163730,7 +163737,7 @@ var SelfUpdateController = class {
    * @returns true when the process transitioned to `active`.
    */
   async resumeAfterRestart() {
-    const root2 = (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile);
+    const root2 = await (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile);
     if (root2 === void 0) return false;
     const marker = join20(this.workDir(root2), MARKER_NAME);
     if (!existsSync8(marker)) return false;
@@ -163766,16 +163773,19 @@ var SelfUpdateController = class {
   /** Drop a finished or failed state so a newer version can be applied. */
   reset() {
     this.previousVersion = void 0;
+    this.failure = void 0;
     this.transition("idle");
   }
   async run(version3) {
-    const root2 = (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile);
+    const root2 = await (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile);
     if (root2 === void 0) {
+      this.failure = "INSTALL_ROOT_UNRESOLVED";
       this.transition("failed");
       throw new Error("INSTALL_ROOT_UNRESOLVED");
     }
     const base = this.deps.baseUrl ?? "https://github.com/XAgent-Xcoder/Xagent/releases/download";
     const tgzName = `xagent-${version3}.tgz`;
+    this.failure = void 0;
     const workDir = this.workDir(root2);
     await mkdir5(workDir, { recursive: true });
     const tgz = join20(workDir, tgzName);
@@ -163793,27 +163803,77 @@ var SelfUpdateController = class {
       await writeFile3(join20(workDir, MARKER_NAME), JSON.stringify({ version: version3 }));
       this.transition("awaiting_restart");
     } catch (error123) {
-      this.deps.logger?.debug("self-update install failed", { code: error123 instanceof Error ? error123.message : "UNKNOWN" });
-      await this.deps.rollback?.(root2, this.previousVersion);
+      const code = selfUpdateFailureCode(error123);
+      this.failure = code;
+      this.deps.logger?.warn("self-update install failed", { code });
+      try {
+        await this.deps.rollback?.(root2, this.previousVersion);
+      } catch (rollbackError) {
+        this.failure = `${code}+ROLLBACK_FAILED`;
+        this.deps.logger?.warn("self-update rollback failed", { code: selfUpdateFailureCode(rollbackError) });
+      }
       this.transition("failed");
       throw error123;
     }
   }
 };
+function selfUpdateFailureCode(error123) {
+  const failure6 = error123 ?? {};
+  if (failure6.killed === true || failure6.code === "ETIMEDOUT") return "PNPM_TIMEOUT";
+  if (typeof failure6.code === "string") return `PNPM_SPAWN_${failure6.code}`;
+  if (typeof failure6.code === "number") return `PNPM_EXIT_${failure6.code}`;
+  return typeof failure6.message === "string" && failure6.message !== "" ? failure6.message.slice(0, 120) : "UNKNOWN";
+}
 var PNPY_COMMAND = "pnpm";
 var execFileAsync3 = promisify5(execFile4);
+var SENSITIVE_ENV_PATTERN = /KEY|PASSWORD|SECRET|TOKEN/i;
+var LOG_TAIL_BYTES = 4e3;
 function createProductionSelfUpdateDeps(options = { bundleFile: "" }) {
   const fetchImpl = options.fetchImplementation ?? fetch;
   const pnpm = options.pnpmCommand ?? PNPY_COMMAND;
   const timeout = options.pnpmTimeoutMs ?? 18e4;
-  const runPnpm = (args, cwd2) => execFileAsync3(pnpm, args, {
-    cwd: cwd2,
-    timeout,
-    encoding: "utf8",
-    // The Desktop process is an Electron binary; run it as plain Node so pnpm resolves and its
-    // git/tar child processes behave like a terminal install.
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
-  });
+  let notStarted = false;
+  let logWrites = Promise.resolve();
+  const log40 = (root2, line) => {
+    const path = join20(root2, ".xagent-update", "self-update.log");
+    logWrites = logWrites.then(async () => {
+      try {
+        await mkdir5(dirname9(path), { recursive: true, mode: 448 });
+        await appendFile(path, line, { mode: 384 });
+      } catch {
+      }
+    });
+  };
+  const runPnpm = async (args, cwd2) => {
+    const host = options.packageManager;
+    const command = host?.command ?? pnpm;
+    const argv = [...host?.args ?? [], ...args];
+    const started = (/* @__PURE__ */ new Date()).toISOString();
+    log40(cwd2, `
+[${started}] $ ${[command, ...argv].join(" ")}
+`);
+    try {
+      await execFileAsync3(command, argv, {
+        cwd: cwd2,
+        timeout,
+        encoding: "utf8",
+        ...host === void 0 ? { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } } : { env: { ...hostEnv(), ...host.env } }
+      });
+      log40(cwd2, `[${(/* @__PURE__ */ new Date()).toISOString()}] done
+`);
+    } catch (error123) {
+      const failure6 = error123 ?? {};
+      notStarted = typeof failure6.code === "string" && failure6.code !== "ETIMEDOUT";
+      const output3 = `${String(failure6.stdout ?? "")}
+${String(failure6.stderr ?? "")}`.trim();
+      log40(cwd2, `[${(/* @__PURE__ */ new Date()).toISOString()}] failed (${selfUpdateFailureCode(error123)})
+${output3.slice(-LOG_TAIL_BYTES)}
+`);
+      throw error123;
+    } finally {
+      await logWrites;
+    }
+  };
   let snapshot2;
   return {
     bundleFile: options.bundleFile,
@@ -163843,9 +163903,20 @@ function createProductionSelfUpdateDeps(options = { bundleFile: "" }) {
       const { packageJson, lockfile } = snapshot2;
       await writeFile3(join20(root2, "package.json"), packageJson);
       if (lockfile !== void 0) await writeFile3(join20(root2, "pnpm-lock.yaml"), lockfile);
+      if (notStarted) {
+        notStarted = false;
+        return;
+      }
       await runPnpm(["install", "--ignore-scripts"], root2);
     }
   };
+}
+function hostEnv() {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== void 0 && !SENSITIVE_ENV_PATTERN.test(key) && !key.toUpperCase().startsWith("DSH_")) env[key] = value;
+  }
+  return env;
 }
 
 // packages/plugin/src/tui-event-source.ts
@@ -164639,7 +164710,11 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
   if (controlRuntime !== void 0) updateChecker.start();
   const bundleFile = fileURLToPath3(import.meta.url);
   if (controlRuntime !== void 0 && profileRoot(bundleFile) !== void 0) {
-    const selfUpdate = new SelfUpdateController(createProductionSelfUpdateDeps({ bundleFile }));
+    const profileContext = ctx.get("profileContext", false);
+    const selfUpdate = new SelfUpdateController(createProductionSelfUpdateDeps({
+      bundleFile,
+      ...profileContext?.packageManager === void 0 ? {} : { packageManager: profileContext.packageManager }
+    }));
     controlRuntime.setSelfUpdate(selfUpdate);
     void selfUpdate.resumeAfterRestart().catch(() => void 0);
   }

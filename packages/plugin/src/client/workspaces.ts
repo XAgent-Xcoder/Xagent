@@ -1411,7 +1411,8 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                       }
                       // Controller present: three steady states.
                       if (selfUpdatePhase === 'failed') {
-                        return React.createElement('button', { className: 'xcodexRemoteAccountUpdate isFailed', type: 'button', disabled: selfUpdateBusy, onClick: () => void handleUpdateButtonClick(), title: t('selfUpdateFailed') }, t('selfUpdateFailed'))
+                        const reason = status?.selfUpdate?.failure
+                        return React.createElement('button', { className: 'xcodexRemoteAccountUpdate isFailed', type: 'button', disabled: selfUpdateBusy, onClick: () => void handleUpdateButtonClick(), title: reason === undefined ? t('selfUpdateFailed') : `${t('selfUpdateFailed')} (${reason})` }, reason === undefined ? t('selfUpdateFailed') : `${t('selfUpdateFailed')} (${reason})`)
                       }
                       if (localUpdateAvailable) {
                         return React.createElement('button', { className: 'xcodexRemoteAccountUpdate', type: 'button', disabled: selfUpdateBusy, onClick: () => void handleUpdateButtonClick(), title: t('updateCheckTitle', { label: t('selfUpdateButton') }) }, t('selfUpdateButton'))

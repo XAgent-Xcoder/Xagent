@@ -45,7 +45,7 @@ import { createPluginRouteDispatcher, type PluginRouteConnectionLike } from './p
 import { installRemoteDiscoveryTools } from './remote-tools.js'
 import { runHmrSafe, type HmrContextLike } from './hmr-safe-settings.js'
 import { PluginUpdateChecker } from './update-check.js'
-import { SelfUpdateController, createProductionSelfUpdateDeps, profileRoot } from './self-update.js'
+import { SelfUpdateController, createProductionSelfUpdateDeps, profileRoot, type HostPnpmInvocation } from './self-update.js'
 import { assertRemoteEventSource } from './tui-event-source.js'
 import {
   createOwnerPeerFactory,
@@ -487,7 +487,12 @@ async function activate(
   // the manual GitHub-Release fallback and never offers an in-plugin update that can't verify.
   const bundleFile = fileURLToPath(import.meta.url)
   if (controlRuntime !== undefined && profileRoot(bundleFile) !== undefined) {
-    const selfUpdate = new SelfUpdateController(createProductionSelfUpdateDeps({ bundleFile }))
+    // Desktop installs plugins with the bundled package manager it records in its profile context,
+    // not with a `pnpm` on the GUI process's PATH.
+    const profileContext = ctx.get('profileContext', false) as { packageManager?: HostPnpmInvocation } | undefined
+    const selfUpdate = new SelfUpdateController(createProductionSelfUpdateDeps({
+      bundleFile, ...(profileContext?.packageManager === undefined ? {} : { packageManager: profileContext.packageManager }),
+    }))
     controlRuntime.setSelfUpdate(selfUpdate)
     // A restarted process is the just-updated version when a finished update left its marker.
     // Confirming it transitions the controller to `active`, surfacing the UI's 已生效 state and

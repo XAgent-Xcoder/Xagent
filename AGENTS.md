@@ -26,6 +26,8 @@
 
 验证：`self-update.test.ts` 9 tests 通过（profile 根定位与布局拒绝、SHA256SUMS 解析、摘要校验、相位机成功/回滚/校验失败/在飞拒绝/待重启后拒绝、隔离 temp 树）。`update-check.test.ts` 6 tests 通过（新增 start 立即查 + 每小时 + 幂等）。bundle 在干净副本 Node 24.18.0 重建（本机无 24.9.0；24.18.0 已字节复现 HEAD 提交 dist，新增 7.4KB 即 self-update 代码），verify-dsh-plugin 通过。**待真机验收**：宿主真实 pnpm v11.28.5 store 下 `pnpm add -w file:tgz` 端到端同步三处记录、重启后新版确认自己、校验失败旧版仍可用、仓库链接与 tgz 两种安装来源、新版无法加载时从插件外恢复——这些是 pnpm 在宿主真实 store/版本下的行为，沙盒 pnpm 版本差异挡住的端到端安装属真机验收范围。
 
+2026-12-11 用户真机反馈 0.11 自更新到 0.12 永久停留「安装中」。两处修复：`run()` 的 `catch` 里回滚会再跑一次刚失败的同一个 pnpm，回滚再抛异常时 `transition('failed')` 执行不到，相位永久停在 installing，重试再重复一遍——现在回滚失败也落 failed，并把原因写进 `failure`（`PNPM_SPAWN_ENOENT` / `PNPM_TIMEOUT` / `PNPM_EXIT_n` / `+ROLLBACK_FAILED`），随 status 下发，失败按钮直接显示原因代码。安装命令改为优先使用宿主 `profileContext.packageManager`（DSH 打包桌面版用它自带的包管理器安装插件，不是 GUI 进程 PATH 上的 `pnpm`；环境按宿主做法剔除密钥类和 `DSH_` 变量），宿主未提供时才退回 PATH `pnpm`。包管理器根本没能启动时回滚只还原记录、不再重跑。每次命令和输出末尾追加到 `<profile>/.xagent-update/self-update.log`。`self-update.test.ts` 17 tests、全量 818 tests 通过，bundle 已在 Node 24.9.0 干净副本重建。Mac 最初失败的命令未取得真机日志，是否为 PATH 上无 pnpm 属推断；修复后的真机安装仍待验收，发布前用户需手工更新到含修复的版本。
+
 ## 2026-11-20 模型发现与原生新建修复
 
 当前恢复版 .8 在 .7 上修复 Codex 串行/重复目录读取和原生 session/create 误复用 managed blank。只移除 native create 的 managed sessionId 提示，不放宽 owner gate；其他 session 方法仍按注册表归属。模型缓存限单连接 30 秒，不跨账号/工作区/配置。验证与后续真机项目见 docs/design/model-discovery-native-create-fix.md。

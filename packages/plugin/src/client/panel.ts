@@ -296,7 +296,10 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
       if (selfUpdatePhase === 'awaiting_restart') return button(l('重启后生效', 'Restart to apply'), () => undefined, true, 'xaLink')
       if (selfUpdatePhase === 'active') return button(l('已更新', 'Updated'), () => undefined, true, 'xaLink')
       if (status?.selfUpdate === undefined) return localUpdateAvailable ? h('a', { className: 'xaLink', href: 'https://github.com/XAgent-Xcoder/Xagent/releases', target: '_blank', rel: 'noreferrer' }, l('有新版本', 'Update available')) : null
-      if (selfUpdatePhase === 'failed') return button(l('更新失败', 'Update failed'), () => void onUpdateClick(), updateBusy)
+      if (selfUpdatePhase === 'failed') {
+        const reason = status?.selfUpdate?.failure
+        return button(l('更新失败', 'Update failed') + (reason === undefined ? '' : ` (${reason})`), () => void onUpdateClick(), updateBusy)
+      }
       if (localUpdateAvailable) return button(l('更新', 'Update'), () => void onUpdateClick(), updateBusy)
       return button(updateInfo !== undefined ? l('已是最新版', 'Up to date') : l('检查更新', 'Check for updates'), () => void onUpdateClick(), updateBusy)
     })()

@@ -1,6 +1,6 @@
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, writeFile, unlink } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -80,7 +80,7 @@ export interface SelfUpdateDeps {
   /** Restore the previous install when `install` threw; the controller then lands in failed. */
   rollback?: (profileRoot: string, previousVersion: string | undefined) => Promise<void>
   /** Resolve the profile root from the running bundle; defaults to the GitHub-link layout. */
-  profileRootResolver?: (bundleFile: string) => string | undefined
+  profileRootResolver?: (bundleFile: string) => Promise<string | undefined> | string | undefined
   /** GitHub Releases download base; overridden by tests, never logged. */
   baseUrl?: string
   logger?: SafeLogger
@@ -93,6 +93,8 @@ const MARKER_NAME = 'just-updated.json'
 export class SelfUpdateController {
   phase: SelfUpdatePhase = 'idle'
   version: string | undefined
+  /** Why the last attempt failed (`selfUpdateFailureCode`); cleared when another attempt starts. */
+  failure: string | undefined
   /** The version installed before this update, retained for a rollback while awaiting a restart. */
   previousVersion: string | undefined
 
@@ -124,7 +126,7 @@ export class SelfUpdateController {
    * @returns true when the process transitioned to `active`.
    */
   async resumeAfterRestart(): Promise<boolean> {
-    const root = (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile)
+    const root = await (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile)
     if (root === undefined) return false
     const marker = join(this.workDir(root), MARKER_NAME)
     if (!existsSync(marker)) return false
@@ -153,14 +155,16 @@ export class SelfUpdateController {
   /** Drop a finished or failed state so a newer version can be applied. */
   reset(): void {
     this.previousVersion = undefined
+    this.failure = undefined
     this.transition('idle')
   }
 
   private async run(version: string): Promise<void> {
-    const root = (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile)
-    if (root === undefined) { this.transition('failed'); throw new Error('INSTALL_ROOT_UNRESOLVED') }
+    const root = await (this.deps.profileRootResolver ?? profileRoot)(this.deps.bundleFile)
+    if (root === undefined) { this.failure = 'INSTALL_ROOT_UNRESOLVED'; this.transition('failed'); throw new Error('INSTALL_ROOT_UNRESOLVED') }
     const base = this.deps.baseUrl ?? 'https://github.com/XAgent-Xcoder/Xagent/releases/download'
     const tgzName = `xagent-${version}.tgz`
+    this.failure = undefined
     // `.xagent-update` is a PERMANENT install artifact, not scratch: `pnpm add file:<tgz>` records
     // this directory in the committed `package.json`/`pnpm-lock.yaml`, so a later plain
     // `pnpm install` resolves the manifest through it. Nothing may prune it. The marker that lets
@@ -183,18 +187,49 @@ export class SelfUpdateController {
       await writeFile(join(workDir, MARKER_NAME), JSON.stringify({ version }))
       this.transition('awaiting_restart')
     } catch (error) {
-      this.deps.logger?.debug('self-update install failed', { code: error instanceof Error ? error.message : 'UNKNOWN' })
-      await this.deps.rollback?.(root, this.previousVersion)
+      const code = selfUpdateFailureCode(error)
+      this.failure = code
+      this.deps.logger?.warn('self-update install failed', { code })
+      // The rollback runs the same package manager that just failed, so it can throw too. The
+      // phase must still leave `installing`: a retry is refused for as long as it stays there.
+      try {
+        await this.deps.rollback?.(root, this.previousVersion)
+      } catch (rollbackError) {
+        this.failure = `${code}+ROLLBACK_FAILED`
+        this.deps.logger?.warn('self-update rollback failed', { code: selfUpdateFailureCode(rollbackError) })
+      }
       this.transition('failed')
       throw error
     }
   }
 }
 
+/** A stable reason for a failed attempt; a package-manager error names how it failed. */
+export function selfUpdateFailureCode(error: unknown): string {
+  const failure = (error ?? {}) as { code?: unknown; killed?: unknown; message?: unknown }
+  if (failure.killed === true || failure.code === 'ETIMEDOUT') return 'PNPM_TIMEOUT'
+  if (typeof failure.code === 'string') return `PNPM_SPAWN_${failure.code}`
+  if (typeof failure.code === 'number') return `PNPM_EXIT_${failure.code}`
+  return typeof failure.message === 'string' && failure.message !== '' ? failure.message.slice(0, 120) : 'UNKNOWN'
+}
+
+/**
+ * The package manager a packaged Desktop host supplies for its own profile, read from the host's
+ * `profileContext`. Desktop installs plugins through this bundled runtime rather than a `pnpm` on
+ * `PATH`, which a GUI process may not have; it is absent when the host was started from a terminal.
+ */
+export interface HostPnpmInvocation {
+  readonly command: string
+  readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+}
+
 /** The pnpm command the host's plugin-manager resolves through PATH; override in tests. */
 export const PNPY_COMMAND = 'pnpm'
 
 const execFileAsync = promisify(execFile)
+const SENSITIVE_ENV_PATTERN = /KEY|PASSWORD|SECRET|TOKEN/i
+const LOG_TAIL_BYTES = 4000
 
 /**
  * Production deps: fetch the release tgz and `SHA256SUMS.txt`, then sync the profile's dependency
@@ -208,7 +243,11 @@ const execFileAsync = promisify(execFile)
  * `pnpm install` would rebuild that same broken artifact, not the previous version. `install`
  * therefore snapshots both records first; `rollback` restores them and only then re-runs
  * `pnpm install`, so the profile returns to the last working spec. The SHA256-mismatch path never
- * reaches `install`, so the snapshot is untouched there.
+ * reaches `install`, so the snapshot is untouched there. A package manager that could not be
+ * started changed nothing in `node_modules`, so the rollback stops after restoring the records.
+ *
+ * Each package-manager run is appended to `<profile>/.xagent-update/self-update.log` with the last
+ * part of its output: a failure is otherwise visible only as a phase.
  */
 export function createProductionSelfUpdateDeps(
   options: {
@@ -216,17 +255,51 @@ export function createProductionSelfUpdateDeps(
     fetchImplementation?: typeof fetch
     pnpmCommand?: string
     pnpmTimeoutMs?: number
+    /** The host's bundled package manager; used instead of the `PATH` `pnpm` when present. */
+    packageManager?: HostPnpmInvocation
   } = { bundleFile: '' },
 ): SelfUpdateDeps {
   const fetchImpl = options.fetchImplementation ?? fetch
   const pnpm = options.pnpmCommand ?? PNPY_COMMAND
   const timeout = options.pnpmTimeoutMs ?? 180_000
-  const runPnpm = (args: string[], cwd: string) => execFileAsync(pnpm, args, {
-    cwd, timeout, encoding: 'utf8',
-    // The Desktop process is an Electron binary; run it as plain Node so pnpm resolves and its
-    // git/tar child processes behave like a terminal install.
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-  })
+  let notStarted = false
+  let logWrites: Promise<void> = Promise.resolve()
+  const log = (root: string, line: string): void => {
+    const path = join(root, '.xagent-update', 'self-update.log')
+    logWrites = logWrites.then(async () => {
+      try {
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+        await appendFile(path, line, { mode: 0o600 })
+      } catch { /* a log that cannot be written must not fail the update */ }
+    })
+  }
+  const runPnpm = async (args: string[], cwd: string): Promise<void> => {
+    const host = options.packageManager
+    const command = host?.command ?? pnpm
+    const argv = [...host?.args ?? [], ...args]
+    const started = new Date().toISOString()
+    log(cwd, `\n[${started}] $ ${[command, ...argv].join(' ')}\n`)
+    try {
+      await execFileAsync(command, argv, {
+        cwd, timeout, encoding: 'utf8',
+        ...(host === undefined
+          // The Desktop process is an Electron binary; run it as plain Node so pnpm resolves and its
+          // git/tar child processes behave like a terminal install.
+          ? { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }
+          // The same scrubbing the host applies to its own package operations: launch-only and
+          // secret variables stay out, the bundled runtime's environment comes last.
+          : { env: { ...hostEnv(), ...host.env } }),
+      })
+      log(cwd, `[${new Date().toISOString()}] done\n`)
+    } catch (error) {
+      const failure = (error ?? {}) as { code?: unknown; stdout?: unknown; stderr?: unknown }
+      // A package manager that never started carries a string errno; one that exited carries a status.
+      notStarted = typeof failure.code === 'string' && failure.code !== 'ETIMEDOUT'
+      const output = `${String(failure.stdout ?? '')}\n${String(failure.stderr ?? '')}`.trim()
+      log(cwd, `[${new Date().toISOString()}] failed (${selfUpdateFailureCode(error)})\n${output.slice(-LOG_TAIL_BYTES)}\n`)
+      throw error
+    } finally { await logWrites }
+  }
   // Snapshot captured by `install`, restored by `rollback`; undefined until the first install runs.
   let snapshot: { packageJson: Buffer; lockfile: Buffer | undefined } | undefined
 
@@ -255,8 +328,20 @@ export function createProductionSelfUpdateDeps(
       const { packageJson, lockfile } = snapshot
       await writeFile(join(root, 'package.json'), packageJson)
       if (lockfile !== undefined) await writeFile(join(root, 'pnpm-lock.yaml'), lockfile)
-      // Records restored; re-materialize node_modules from the previous spec.
+      // Records restored; re-materialize node_modules from the previous spec. A package manager
+      // that could not be started never touched node_modules, and running it again can only fail
+      // the same way.
+      if (notStarted) { notStarted = false; return }
       await runPnpm(['install', '--ignore-scripts'], root)
     },
   }
+}
+
+/** The host's environment for package operations: launch-only and secret variables left out. */
+function hostEnv(): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !SENSITIVE_ENV_PATTERN.test(key) && !key.toUpperCase().startsWith('DSH_')) env[key] = value
+  }
+  return env
 }

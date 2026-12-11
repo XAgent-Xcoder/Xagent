@@ -131,6 +131,22 @@ describe('self-update core', () => {
       expect(observer.at(-1)).toBe('failed')
     })
 
+    it('lands in failed even when the rollback itself throws, so the phase never stays installing', async () => {
+      let attempts = 0
+      const { c, observer } = make({
+        install: async () => { attempts++; if (attempts === 1) throw new Error('spawn pnpm ENOENT') },
+        rollback: async () => { if (attempts === 1) throw new Error('spawn pnpm ENOENT') },
+      })
+      await c.install(NEW).catch(() => undefined)
+      expect(c.phase).toBe('failed')
+      expect(c.failure).toBe('spawn pnpm ENOENT+ROLLBACK_FAILED')
+      expect(observer.at(-1)).toBe('failed')
+      // The failed state is retryable, and a retry that succeeds clears the reason.
+      await c.install(NEW)
+      expect(c.phase).toBe('awaiting_restart')
+      expect(c.failure).toBeUndefined()
+    })
+
     it('failed is retryable without a reset (the previous version is still intact)', async () => {
       let attempts = 0
       const install = vi.fn(async () => { attempts++; if (attempts === 1) throw new Error('pnpm failed') })
@@ -271,6 +287,69 @@ describe('self-update core', () => {
       expect(existsSync(join(root, 'restored-from.json'))).toBe(false) // no pnpm install ran
       const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
       expect(manifest.dependencies.xagent).toBe('github:XAgent-Xcoder/Xagent')
+    })
+
+    const fakeFetch = (async (url: unknown) => {
+      const u = String(url)
+      if (u.endsWith('SHA256SUMS.txt')) return new Response(`${sha('payload')}  xagent-${NEW}.tgz\n`)
+      return new Response('payload')
+    }) as unknown as typeof fetch
+    const profileTree = async (): Promise<string> => {
+      const root = join(tmpdir(), `xagent-rb-${process.pid}-${Math.random().toString(36).slice(2)}`)
+      await mkdir(root, { recursive: true })
+      await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'dsh-profile-desktop', dependencies: { xagent: 'github:XAgent-Xcoder/Xagent' } }))
+      return root
+    }
+
+    it('reports a package manager that cannot be started, without running it again for the rollback', async () => {
+      const root = await profileTree()
+      const deps = createProductionSelfUpdateDeps({
+        bundleFile: join(root, 'node_modules/xagent/packages/plugin/dist/index.js'),
+        pnpmCommand: join(root, 'no-such-pnpm'),
+        fetchImplementation: fakeFetch,
+        pnpmTimeoutMs: 5000,
+      })
+      const c = new SelfUpdateController({ ...deps, profileRootResolver: () => root, logger: quiet() })
+      await c.install(NEW).catch(() => undefined)
+      expect(c.phase).toBe('failed')
+      expect(c.failure).toBe('PNPM_SPAWN_ENOENT')
+      const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+      expect(manifest.dependencies.xagent).toBe('github:XAgent-Xcoder/Xagent')
+      // The failed command and its reason are on disk, where a failed phase can be read back.
+      const log = await readFile(join(root, '.xagent-update', 'self-update.log'), 'utf8')
+      expect(log).toContain('no-such-pnpm add -w')
+      expect(log).toContain('failed (PNPM_SPAWN_ENOENT)')
+    })
+
+    it('runs the package manager the host supplies, with its leading arguments and environment', async () => {
+      const root = await profileTree()
+      const script = join(root, 'fake-pnpm.sh')
+      await writeFile(script, [
+        '#!/bin/sh',
+        'printf \'%s\\n\' "$@" > pnpm-args.txt',
+        'printf \'%s\\n\' "$XAGENT_HOST_PM" "$DSH_SELFUPDATE_PROBE" "$HOME" > pnpm-env.txt',
+        'exit 0',
+      ].join('\n'))
+      await chmod(script, 0o755)
+      process.env.DSH_SELFUPDATE_PROBE = 'launch-only'
+      try {
+        const deps = createProductionSelfUpdateDeps({
+          bundleFile: join(root, 'node_modules/xagent/packages/plugin/dist/index.js'),
+          packageManager: { command: script, args: ['--from-host'], env: { XAGENT_HOST_PM: 'bundled' } },
+          fetchImplementation: fakeFetch,
+        })
+        const c = new SelfUpdateController({ ...deps, profileRootResolver: () => root, logger: quiet() })
+        await c.install(NEW)
+        expect(c.phase).toBe('awaiting_restart')
+      } finally { delete process.env.DSH_SELFUPDATE_PROBE }
+      const args = (await readFile(join(root, 'pnpm-args.txt'), 'utf8')).split('\n')
+      expect(args.slice(0, 3)).toEqual(['--from-host', 'add', '-w'])
+      expect(args.slice(3)).toEqual([`file:${join(root, '.xagent-update', `xagent-${NEW}.tgz`)}`, '--ignore-scripts', ''])
+      const env = (await readFile(join(root, 'pnpm-env.txt'), 'utf8')).split('\n')
+      expect(env[0]).toBe('bundled')
+      expect(env[1]).toBe('') // launch-only DSH variables stay out
+      expect(env[2]).toBe(process.env.HOME)
+      expect(await readFile(join(root, '.xagent-update', 'self-update.log'), 'utf8')).toContain('done')
     })
   })
 })

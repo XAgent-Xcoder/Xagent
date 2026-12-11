@@ -2377,10 +2377,20 @@ Minimum version required to store current data is: ` + bestVersion + `.
             setUpdateBusy(!1);
           }
         }
-      }, updateButton = selfUpdatePhase === "downloading" || selfUpdatePhase === "verifying" || selfUpdatePhase === "installing" ? button(l("\u5B89\u88C5\u4E2D\u2026", "Installing\u2026"), () => {
-      }, !0, "xaLink") : selfUpdatePhase === "awaiting_restart" ? button(l("\u91CD\u542F\u540E\u751F\u6548", "Restart to apply"), () => {
-      }, !0, "xaLink") : selfUpdatePhase === "active" ? button(l("\u5DF2\u66F4\u65B0", "Updated"), () => {
-      }, !0, "xaLink") : status?.selfUpdate === void 0 ? localUpdateAvailable ? h("a", { className: "xaLink", href: "https://github.com/XAgent-Xcoder/Xagent/releases", target: "_blank", rel: "noreferrer" }, l("\u6709\u65B0\u7248\u672C", "Update available")) : null : selfUpdatePhase === "failed" ? button(l("\u66F4\u65B0\u5931\u8D25", "Update failed"), () => void onUpdateClick(), updateBusy) : localUpdateAvailable ? button(l("\u66F4\u65B0", "Update"), () => void onUpdateClick(), updateBusy) : button(updateInfo !== void 0 ? l("\u5DF2\u662F\u6700\u65B0\u7248", "Up to date") : l("\u68C0\u67E5\u66F4\u65B0", "Check for updates"), () => void onUpdateClick(), updateBusy);
+      }, updateButton = (() => {
+        if (selfUpdatePhase === "downloading" || selfUpdatePhase === "verifying" || selfUpdatePhase === "installing") return button(l("\u5B89\u88C5\u4E2D\u2026", "Installing\u2026"), () => {
+        }, !0, "xaLink");
+        if (selfUpdatePhase === "awaiting_restart") return button(l("\u91CD\u542F\u540E\u751F\u6548", "Restart to apply"), () => {
+        }, !0, "xaLink");
+        if (selfUpdatePhase === "active") return button(l("\u5DF2\u66F4\u65B0", "Updated"), () => {
+        }, !0, "xaLink");
+        if (status?.selfUpdate === void 0) return localUpdateAvailable ? h("a", { className: "xaLink", href: "https://github.com/XAgent-Xcoder/Xagent/releases", target: "_blank", rel: "noreferrer" }, l("\u6709\u65B0\u7248\u672C", "Update available")) : null;
+        if (selfUpdatePhase === "failed") {
+          let reason2 = status?.selfUpdate?.failure;
+          return button(l("\u66F4\u65B0\u5931\u8D25", "Update failed") + (reason2 === void 0 ? "" : ` (${reason2})`), () => void onUpdateClick(), updateBusy);
+        }
+        return localUpdateAvailable ? button(l("\u66F4\u65B0", "Update"), () => void onUpdateClick(), updateBusy) : button(updateInfo !== void 0 ? l("\u5DF2\u662F\u6700\u65B0\u7248", "Up to date") : l("\u68C0\u67E5\u66F4\u65B0", "Check for updates"), () => void onUpdateClick(), updateBusy);
+      })();
       return h("main", { className: "xaPanel" }, h(
         "div",
         { className: "xaContent" },
@@ -5714,8 +5724,10 @@ If a code was sent, recover the original submission without changing it.`,
                           rel: "noreferrer",
                           title: updateNotice
                         }, t("updateAvailableShort", { version: updateInfo?.latestVersion ?? "" })) : null;
-                      if (selfUpdatePhase === "failed")
-                        return React.createElement("button", { className: "xcodexRemoteAccountUpdate isFailed", type: "button", disabled: selfUpdateBusy, onClick: () => void handleUpdateButtonClick(), title: t("selfUpdateFailed") }, t("selfUpdateFailed"));
+                      if (selfUpdatePhase === "failed") {
+                        let reason2 = status?.selfUpdate?.failure;
+                        return React.createElement("button", { className: "xcodexRemoteAccountUpdate isFailed", type: "button", disabled: selfUpdateBusy, onClick: () => void handleUpdateButtonClick(), title: reason2 === void 0 ? t("selfUpdateFailed") : `${t("selfUpdateFailed")} (${reason2})` }, reason2 === void 0 ? t("selfUpdateFailed") : `${t("selfUpdateFailed")} (${reason2})`);
+                      }
                       if (localUpdateAvailable)
                         return React.createElement("button", { className: "xcodexRemoteAccountUpdate", type: "button", disabled: selfUpdateBusy, onClick: () => void handleUpdateButtonClick(), title: t("updateCheckTitle", { label: t("selfUpdateButton") }) }, t("selfUpdateButton"));
                       let checked = updateInfo !== void 0;
