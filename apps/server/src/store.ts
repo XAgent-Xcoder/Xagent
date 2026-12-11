@@ -29,7 +29,7 @@ type HostNotificationPreference = z.infer<typeof hostNotificationPreferenceSchem
 export const PLAIN_ALERT_EVENTS_DEFAULT: { approval: boolean; question: boolean; done: boolean; failed: boolean } = { approval: true, question: true, done: true, failed: true }
 const liveActivityPermissionSchema = z.object({ hostDeviceId: z.string(), devices: z.array(z.string().min(1)) })
 const liveActivityBindingSchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), iosDeviceId: z.string(), activityId: z.string(), pushToken: z.string(), environment: z.string(), revision: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pendingToken: z.string().optional(), permanentRevision: z.number().int().nonnegative().safe().optional(), permanentReason: z.string().max(64).optional(), nextRetryAt: z.number().int().nonnegative().safe().optional(), retryCount: z.number().int().nonnegative().safe().optional(), terminalEndRevision: z.number().int().nonnegative().safe().optional(), endDueAt: z.number().int().nonnegative().safe().optional(), terminalState: liveActivityRecordSchema.optional(), pushInFlight: z.boolean().optional() })
-const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex']), grant: z.string().optional() })
+const userSchema = z.object({ account: z.string(), provider: z.enum(['legacy', 'xcodex', 'wechat']), grant: z.string().optional() })
 const androidFcmDeviceSchema = z.object({ ownerId: z.string(), deviceId: z.string(), fcmToken: z.string(), prefs: z.object({ enabled: z.boolean(), live: z.boolean(), approval: z.boolean(), question: z.boolean(), done: z.boolean(), failed: z.boolean() }).default({ enabled: true, live: true, approval: true, question: true, done: true, failed: true }), updatedAt: z.number() })
 const androidRunDeliverySchema = z.object({ hostDeviceId: z.string(), runRef: z.string(), deviceId: z.string(), deliveredRevision: z.number().int().nonnegative().safe(), occurredAt: z.number().int().nonnegative().safe(), pendingRevision: z.number().int().nonnegative().safe().optional(), pushInFlight: z.boolean().optional(), retryCount: z.number().int().nonnegative().safe().optional(), nextRetryAt: z.number().int().nonnegative().safe().optional(), permanentFailedRevision: z.number().int().nonnegative().safe().optional(), lastSeenState: z.string().max(32).optional() })
 const iosApnsDeviceSchema = z.object({ ownerId: z.string(), deviceId: z.string(), apnsToken: z.string().min(1).max(4096), environment: z.string().min(1).max(64), prefs: z.object({ enabled: z.boolean(), live: z.boolean(), approval: z.boolean(), question: z.boolean(), done: z.boolean(), failed: z.boolean() }).default({ enabled: true, live: true, approval: true, question: true, done: true, failed: true }), updatedAt: z.number() })
@@ -148,6 +148,13 @@ export class Store {
     const previous = this.state.users[id]
     if (!previous && Object.keys(this.state.users).length >= 4096) throw new ApiError('RATE_LIMITED', 429)
     this.state.users[id] = { account, provider: 'xcodex', grant }
+    try { this.save() } catch (e) { if (previous) this.state.users[id] = previous; else delete this.state.users[id]; throw e }
+  }
+  setWechatUser(id: string, account: string) {
+    if (!id.startsWith('wechat:')) throw new ApiError('AUTH_INVALID', 401)
+    const previous = this.state.users[id]
+    if (!previous && Object.keys(this.state.users).length >= 4096) throw new ApiError('RATE_LIMITED', 429)
+    this.state.users[id] = { account, provider: 'wechat' }
     try { this.save() } catch (e) { if (previous) this.state.users[id] = previous; else delete this.state.users[id]; throw e }
   }
   invalidateUser(id: string) {

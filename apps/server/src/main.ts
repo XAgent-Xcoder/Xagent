@@ -9,6 +9,7 @@ import {
 } from './server.js'
 import { parseLogLevel } from './logger.js'
 import { parseIceConfig } from './ice.js'
+import { parseWechatConfig } from './wechat-auth.js'
 
 const port = Number(process.env.DSH_SERVER_PORT ?? '8080')
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid DSH_SERVER_PORT.')
@@ -78,6 +79,7 @@ const app = createRemoteServer({
   maxFramesPerSec,
   logLevel,
   ice: parseIceConfig(process.env),
+  ...(parseWechatConfig(process.env) === undefined ? {} : { wechat: parseWechatConfig(process.env) }),
   ...(apns === undefined ? {} : { liveActivityApns: apns }),
   ...(fcm === undefined ? {} : { liveActivityFcm: fcm }),
 })

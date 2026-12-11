@@ -8,6 +8,8 @@ import { ManagedAgentBackend } from '../src/managed-agent-backend.js'
 import { ManagedAgentRuntime } from '../src/managed-agents/runtime.js'
 import { ManagedAgentRegistry } from '../src/managed-agents/registry.js'
 import type { ManagedAgentAdapter, ManagedAgentEmit } from '../src/managed-agents/types.js'
+import { PluginControlRuntime } from '../src/control-runtime.js'
+import { resolveConfig } from '../src/config.js'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
@@ -158,5 +160,26 @@ describe('managedAgent/orchestration RPC', () => {
     expect((await f.call('managedAgent/orchestration/get', { runId: 'cancelme' })).run.status).toBe('cancelled')
     expect(f.worktrees()).not.toContain('xagent/cancelme/a')
     expect(f.branches()).not.toContain('xagent/cancelme/a')
+  })
+
+  it('forwards managedAgent.orchestration.* through PluginControlRuntime', async () => {
+    const f = fixture()
+    const control = new PluginControlRuntime(resolveConfig({ managedAgents: { enabled: true } }), mkdtempSync(join(tmpdir(), 'orch-ctl-')), undefined, undefined, undefined)
+    control.setManagedAgents(f.backend)
+    let handler: ((endpoint: string, payload: unknown, signal: AbortSignal) => Promise<{ ok: boolean; value?: unknown }>) | undefined
+    control.register({ rpc: { handle: (_ch: string, next: (endpoint: string, payload: unknown, signal: AbortSignal) => Promise<{ ok: boolean; value?: unknown }>) => { handler = next; return async () => undefined } } } as Parameters<PluginControlRuntime['register']>[0])
+    const signal = new AbortController().signal
+
+    const created = await handler!('managedAgent.orchestration.create', { workspaceId: 'a', id: 'ctl-run', tasks: [f.task('a', { gate: { title: 'G', question: 'Q' } })] }, signal)
+    expect(created.ok).toBe(true)
+    const listed = await handler!('managedAgent.orchestration.list', {}, signal)
+    expect(listed.ok).toBe(true)
+    expect((listed as { ok: true; value: { items: Array<{ id: string }> } }).value.items.map(item => item.id)).toContain('ctl-run')
+    const got = await handler!('managedAgent.orchestration.get', { runId: 'ctl-run' }, signal)
+    expect(got.ok).toBe(true)
+    const gated = await handler!('managedAgent.orchestration.gate', { runId: 'ctl-run', taskId: 'a', approve: false }, signal)
+    expect(gated.ok).toBe(true)
+    const cancelled = await handler!('managedAgent.orchestration.cancel', { runId: 'ctl-run' }, signal)
+    expect(cancelled.ok).toBe(true)
   })
 })

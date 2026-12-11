@@ -81504,10 +81504,10 @@ var ManagedLaunchRegistry = class {
   }
   profiles = /* @__PURE__ */ new Map([["host", { id: "host", label: "Computer configuration" }]]);
   options(agent) {
-    return [...this.profiles.values()].filter((profile2) => profile2.id === "host" || (agent === "codex" ? profile2.codexHome : profile2.claudeConfigDir)).map(({ id: id9, label }) => ({ id: id9, label }));
+    return [...this.profiles.values()].filter((profile2) => profile2.id === "host" || (agent === "codex" ? Boolean(profile2.codexHome) : agent === "claude" ? Boolean(profile2.claudeConfigDir) : false)).map(({ id: id9, label }) => ({ id: id9, label }));
   }
   resolve(input5) {
-    if (!["claude", "codex"].includes(input5.agent) || !isAbsolute(input5.workspacePath)) throw new Error("Invalid launch context.");
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(input5.agent) || !isAbsolute(input5.workspacePath)) throw new Error("Invalid launch context.");
     const profile2 = this.profiles.get(input5.selection?.profileId ?? "host");
     if (!profile2 || !this.options(input5.agent).some((item) => item.id === profile2.id)) throw new Error("Launch profile is unavailable.");
     const plan = new ManagedLaunchPlan(profile2, input5.agent, input5.workspacePath, this.spawnForSession?.({ sessionId: input5.sessionId, agent: input5.agent }) ?? this.nativeSpawn);
@@ -81521,7 +81521,8 @@ var ManagedLaunchPlan = class {
     this.agent = agent;
     this.cwd = cwd2;
     this.nativeSpawn = nativeSpawn;
-    this.ownerFingerprint = createHash("sha256").update(JSON.stringify({ profileId: profile2.id, agent, cwd: cwd2, home: agent === "codex" ? profile2.codexHome : profile2.claudeConfigDir })).digest("hex");
+    const home = agent === "codex" ? profile2.codexHome : agent === "claude" ? profile2.claudeConfigDir : void 0;
+    this.ownerFingerprint = createHash("sha256").update(JSON.stringify({ profileId: profile2.id, agent, cwd: cwd2, home })).digest("hex");
   }
   ownerFingerprint;
   exits = [];
@@ -81533,8 +81534,13 @@ var ManagedLaunchPlan = class {
     const pathSegments = [inherited.PATH, effectiveBase.PATH].flatMap((value) => value?.split(delimiter2) ?? []);
     if (pathSegments.length) env.PATH = [...new Set(pathSegments.filter(Boolean))].join(delimiter2);
     if (this.profile.id !== "host") {
-      for (const key of this.agent === "codex" ? ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_HOME"] : ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"]) delete env[key];
-      env[this.agent === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"] = this.agent === "codex" ? this.profile.codexHome : this.profile.claudeConfigDir;
+      if (this.agent === "codex") {
+        for (const key of ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_HOME"]) delete env[key];
+        env.CODEX_HOME = this.profile.codexHome;
+      } else if (this.agent === "claude") {
+        for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"]) delete env[key];
+        env.CLAUDE_CONFIG_DIR = this.profile.claudeConfigDir;
+      }
     }
     return env;
   }
@@ -123818,9 +123824,6 @@ var AgentAcpClient = class {
     if (backend === "antigravity" && !this.capabilities.includes("agent.acp.antigravity.model-load.v1")) {
       await this.call("session/load", { sessionId, backend }, signal);
     }
-    if (backend === "qoder" && !this.capabilities.includes("agent.acp.qoder.model-load.v1")) {
-      await this.call("session/load", { sessionId, backend }, signal);
-    }
     const result = await this.call("dsh/selectModel", {
       sessionId,
       backend,
@@ -123842,11 +123845,11 @@ var AgentAcpClient = class {
     const result = await this.call("dsh/workspaceList", {
       ...backend === void 0 ? {} : { backend }
     }, signal).catch((error123) => {
-      if (backend === "pi" || backend === "claude" || backend === "hermes" || backend === "qoder")
+      if (backend === "pi" || backend === "claude" || backend === "hermes")
         throw error123;
       return [];
     });
-    if ((backend === "pi" || backend === "claude" || backend === "hermes" || backend === "qoder") && !Array.isArray(result)) {
+    if ((backend === "pi" || backend === "claude" || backend === "hermes") && !Array.isArray(result)) {
       throw new RemoteGatewayError("INVALID_RESPONSE", "ACP workspace catalog is invalid.");
     }
     return Array.isArray(result) ? result : [];
@@ -123857,11 +123860,11 @@ var AgentAcpClient = class {
       ...backend === void 0 ? {} : { backend },
       ...limit === void 0 ? {} : { limit }
     }, signal).catch((error123) => {
-      if (backend === "pi" || backend === "claude" || backend === "hermes" || backend === "qoder")
+      if (backend === "pi" || backend === "claude" || backend === "hermes")
         throw error123;
       return { items: [] };
     });
-    if ((backend === "pi" || backend === "claude" || backend === "hermes" || backend === "qoder") && (!isRecord4(result) || !Array.isArray(result.items))) {
+    if ((backend === "pi" || backend === "claude" || backend === "hermes") && (!isRecord4(result) || !Array.isArray(result.items))) {
       throw new RemoteGatewayError("INVALID_RESPONSE", "ACP session catalog is invalid.");
     }
     return isRecord4(result) && Array.isArray(result.items) ? result.items : [];
@@ -123871,11 +123874,11 @@ var AgentAcpClient = class {
       sessionId,
       ...backend === void 0 ? {} : { backend }
     }, signal).catch((error123) => {
-      if (backend === "pi" || backend === "claude" || backend === "opencode" || backend === "hermes" || backend === "qoder")
+      if (backend === "pi" || backend === "claude" || backend === "opencode" || backend === "hermes")
         throw error123;
       return { events: [] };
     });
-    if ((backend === "pi" || backend === "claude" || backend === "opencode" || backend === "hermes" || backend === "qoder") && (!isRecord4(result) || !Array.isArray(result.events))) {
+    if ((backend === "pi" || backend === "claude" || backend === "opencode" || backend === "hermes") && (!isRecord4(result) || !Array.isArray(result.events))) {
       throw new RemoteGatewayError("INVALID_RESPONSE", "ACP session history is invalid.");
     }
     return isRecord4(result) && Array.isArray(result.events) ? result.events : [];
@@ -126435,7 +126438,7 @@ import { spawn as spawn5 } from "node:child_process";
 import { Buffer as Buffer2 } from "node:buffer";
 
 // packages/plugin/src/version.ts
-var PLUGIN_VERSION = "0.7.1-xagent.15";
+var PLUGIN_VERSION = "0.7.1-xagent.16";
 
 // packages/plugin/src/acp/adapters/cursor-process.ts
 var ACP_REQUEST_TIMEOUT_MS = 6e4;
@@ -158865,12 +158868,13 @@ var PluginControlRuntime = class {
   async handle(endpoint, payload, signal) {
     try {
       if (endpoint !== "settings.server.set" && endpoint !== "settings.identity.reset" && endpoint !== "settings.startup.retry") await this.serverSwitchFlight;
-      if (endpoint === "managedAgent.agents" || endpoint === "managedAgent.create" || endpoint === "managedAgent.catalog" || endpoint === "managedAgent.chatState" || endpoint === "managedAgent.answerQuestion" || endpoint === "managedAgent.resumeQueue" || endpoint === "managedAgent.models" || endpoint === "managedAgent.selectModel" || endpoint === "managedAgent.trackLiveActivity") {
+      if (endpoint === "managedAgent.agents" || endpoint === "managedAgent.create" || endpoint === "managedAgent.catalog" || endpoint === "managedAgent.chatState" || endpoint === "managedAgent.answerQuestion" || endpoint === "managedAgent.resumeQueue" || endpoint === "managedAgent.models" || endpoint === "managedAgent.selectModel" || endpoint === "managedAgent.trackLiveActivity" || endpoint === "managedAgent.orchestration.create" || endpoint === "managedAgent.orchestration.list" || endpoint === "managedAgent.orchestration.get" || endpoint === "managedAgent.orchestration.gate" || endpoint === "managedAgent.orchestration.cancel") {
         if (!this.managedAgents) throw new ClientModeError("METHOD_NOT_ALLOWED", "Managed Agents are not enabled.");
         if (this.logoutFlight || this.serverSwitchFlight) throw new ClientModeError("CONNECTION_FAILED", "Account change in progress.", true);
         signal.throwIfAborted();
         if (endpoint === "managedAgent.catalog") return ok4({ items: (await this.managedAgents.catalog(signal)).map(({ sessionId, agentId }) => ({ sessionId, agentId })) });
-        return ok4(await this.managedAgents.invoke({ namespace: "managedAgent", method: endpoint.split(".")[1], args: record14(payload), signal }));
+        const method = endpoint.slice("managedAgent.".length).replace(/\./g, "/");
+        return ok4(await this.managedAgents.invoke({ namespace: "managedAgent", method, args: record14(payload), signal }));
       }
       if (endpoint === "update.check") {
         if (this.updates?.check === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "Update checking is unavailable.");

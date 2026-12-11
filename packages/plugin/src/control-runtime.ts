@@ -154,12 +154,14 @@ export class PluginControlRuntime {
       // A request arriving during replacement must use the new Server runtime.
       if (endpoint !== 'settings.server.set' && endpoint !== 'settings.identity.reset'
         && endpoint !== 'settings.startup.retry') await this.serverSwitchFlight
-      if (endpoint === 'managedAgent.agents' || endpoint === 'managedAgent.create' || endpoint === 'managedAgent.catalog' || endpoint === 'managedAgent.chatState' || endpoint === 'managedAgent.answerQuestion' || endpoint === 'managedAgent.resumeQueue' || endpoint === 'managedAgent.models' || endpoint === 'managedAgent.selectModel' || endpoint === 'managedAgent.trackLiveActivity') {
+      if (endpoint === 'managedAgent.agents' || endpoint === 'managedAgent.create' || endpoint === 'managedAgent.catalog' || endpoint === 'managedAgent.chatState' || endpoint === 'managedAgent.answerQuestion' || endpoint === 'managedAgent.resumeQueue' || endpoint === 'managedAgent.models' || endpoint === 'managedAgent.selectModel' || endpoint === 'managedAgent.trackLiveActivity'
+        || endpoint === 'managedAgent.orchestration.create' || endpoint === 'managedAgent.orchestration.list' || endpoint === 'managedAgent.orchestration.get' || endpoint === 'managedAgent.orchestration.gate' || endpoint === 'managedAgent.orchestration.cancel') {
         if (!this.managedAgents) throw new ClientModeError('METHOD_NOT_ALLOWED', 'Managed Agents are not enabled.')
         if (this.logoutFlight || this.serverSwitchFlight) throw new ClientModeError('CONNECTION_FAILED', 'Account change in progress.', true)
         signal.throwIfAborted()
         if (endpoint === 'managedAgent.catalog') return ok({ items: (await this.managedAgents.catalog(signal)).map(({ sessionId, agentId }) => ({ sessionId, agentId })) })
-        return ok(await this.managedAgents.invoke({ namespace: 'managedAgent', method: endpoint.split('.')[1]!, args: record(payload), signal }))
+        const method = endpoint.slice('managedAgent.'.length).replace(/\./g, '/')
+        return ok(await this.managedAgents.invoke({ namespace: 'managedAgent', method, args: record(payload), signal }))
       }
       if (endpoint === 'update.check') {
         // Manual check-for-newer: trigger one GitHub Releases lookup and return the fresh

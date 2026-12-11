@@ -10,6 +10,7 @@ import { ApiError, Store, equal, hash, secret } from './store.js'
 import { createApnsAlertSender, createApnsSender, type ApnsConfig } from './apns.js'
 import { createFcmSender, FcmTokenCache } from './fcm.js'
 import { IdentitySessions, XcodexProvider, type IdentityProvider } from './xcodex-auth.js'
+import { WechatOpenProvider, type WechatAuthConfig, type WechatProvider } from './wechat-auth.js'
 import { DeviceLogins, ExchangeValidationError } from './device-login.js'
 import { Gateway } from './gateway.js'
 import { buildIceServers, parseIceConfig, type IceConfig } from './ice.js'
@@ -49,6 +50,8 @@ export interface Config {
   xcodexOrigin?: string
   xcodexSupabaseOrigin?: string
   identityProvider?: IdentityProvider
+  wechat?: WechatAuthConfig
+  wechatProvider?: WechatProvider
   deviceLoginRedirectUris?: readonly string[]
   allowLegacyLogin?: boolean
   ice?: IceConfig
@@ -254,6 +257,7 @@ export function createRemoteServer(config: Config) {
   const assets = readAssets()
   const logger = new Logger('server', config.logLevel ?? 'info')
   const provider = config.identityProvider ?? new XcodexProvider(config.xcodexOrigin ?? 'https://xcodex.vip', config.xcodexSupabaseOrigin ?? 'https://ahsurstleqvxlfxmawor.supabase.co', fetch, logger.child('identity'))
+  const wechat: WechatProvider | undefined = config.wechatProvider ?? (config.wechat ? new WechatOpenProvider(config.wechat, fetch, logger.child('wechat')) : undefined)
   const identities = config.authMode === 'xcodex' ? new IdentitySessions(store, provider, config.xcodexCredentialKey ?? '') : undefined
   if (!identities && store.users().some(([, u]) => u.provider === 'xcodex')) throw new Error('External identities require xcodex mode; restore the pre-migration backup to roll back')
   const deviceLogins = new DeviceLogins(store, url.origin, config.deviceLoginRedirectUris)
@@ -311,6 +315,11 @@ export function createRemoteServer(config: Config) {
   const oauthFlows = new Map<string, { verifier: string; expires: number; deviceLogin?: string }>()
   const callbackPath = '/api/v1/auth/supabase/callback'
   function flowCookie(value: string, age: number) { return `dsh_oauth=${value}; Path=${callbackPath}; HttpOnly; SameSite=Lax; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}` }
+  const wechatFlows = new Map<string, { expires: number; deviceLogin?: string; qrKey?: string }>()
+  const qrSessions = new Map<string, { provider: 'wechat'; expires: number; status: 'pending' | 'complete'; token?: string }>()
+  const wechatCallbackPath = '/api/v1/auth/wechat/callback'
+  const qrOpenPrefix = '/api/v1/auth/oauth/qr/open/'
+  function wechatFlowCookie(value: string, age: number) { return `dsh_wechat_oauth=${value}; Path=${wechatCallbackPath}; HttpOnly; SameSite=Lax; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}` }
   function issueSession(userId: string) {
     for (const [key, session] of sessions) if (session.expires <= Date.now()) sessions.delete(key)
     if (sessions.size >= 256) throw new ApiError('RATE_LIMITED', 429)
@@ -364,7 +373,7 @@ export function createRemoteServer(config: Config) {
     const spaRoute = method === 'GET' && !staticAsset && !path.startsWith('/api/') && !path.startsWith('/ws/') && !['/health', '/healthz', '/ready', '/ios/latest.json'].includes(path)
     // A cross-site OAuth redirect chain stays cross-site through the final document.
     // Public HTML/assets contain no account data; protected APIs retain both checks.
-    const publicGet = method === 'GET' && (spaRoute || staticAsset || path === callbackPath || path === '/ios/latest.json')
+    const publicGet = method === 'GET' && (spaRoute || staticAsset || path === callbackPath || path === wechatCallbackPath || path.startsWith(qrOpenPrefix) || path === '/ios/latest.json')
     if (!publicGet && req.headers.origin && req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
     if (!publicGet && req.headers['sec-fetch-site'] === 'cross-site') throw new ApiError('AUTH_INVALID', 403)
     if (method === 'GET' && path === '/ios/latest.json') {
@@ -410,6 +419,58 @@ export function createRemoteServer(config: Config) {
       }
       res.writeHead(303, { Location: destination }); res.end(); return
     }
+    if (method === 'GET' && path === wechatCallbackPath) {
+      rate(`wechat-callback:${clientAddress(req, trustedProxyIps)}`, 30)
+      const state = requestUrl.searchParams.get('state') ?? ''
+      const browserState = /(?:^|;\s*)dsh_wechat_oauth=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1] ?? ''
+      const flow = wechatFlows.get(hash(state))
+      let destination = '/app/remote'
+      try {
+        if (!wechat || !state || !equal(state, browserState) || !flow || flow.expires <= Date.now()) throw new ApiError('AUTH_FLOW_EXPIRED', 401)
+        wechatFlows.delete(hash(state))
+        const code = requestUrl.searchParams.get('code')
+        if (requestUrl.searchParams.has('error') || !code || code.length > 4096) throw new ApiError('AUTH_CANCELLED', 401)
+        if (flow.deviceLogin) deviceLogins.browser(flow.deviceLogin)
+        const identity = await wechat.exchangeCode(code)
+        store.setWechatUser(identity.id, identity.account)
+        const session = issueSession(identity.id)
+        if (flow.qrKey) {
+          const qr = qrSessions.get(flow.qrKey)
+          if (qr && qr.expires > Date.now() && qr.status === 'pending') {
+            qr.status = 'complete'
+            qr.token = session.token
+          }
+          res.setHeader('Set-Cookie', [cookie(session.token, 8 * 3600), wechatFlowCookie('', 0)])
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>微信登录成功 - Xagent</title><style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f7f8fa;color:#111}main{background:#fff;padding:32px;border-radius:16px;box-shadow:0 8px 30px rgba(0,0,0,.06);text-align:center;max-width:360px}h1{font-size:20px;margin:0 0 10px;color:#07C160}p{font-size:14px;color:#555;margin:0 0 20px}a{display:inline-block;padding:8px 18px;border-radius:8px;background:#111;color:#fff;text-decoration:none;font-size:14px}</style></head><body><main><h1>微信登录成功</h1><p>授权已完成，请返回 Xagent 客户端继续使用。</p><a href="/app/remote">前往网页控制台</a></main></body></html>')
+          return
+        }
+        if (flow.deviceLogin) destination = '/app/login#device_login=' + encodeURIComponent(flow.deviceLogin)
+        res.setHeader('Set-Cookie', [cookie(session.token, 8 * 3600), wechatFlowCookie('', 0)])
+      } catch (error) {
+        const code = error instanceof ApiError ? error.code : 'AUTH_SERVICE_UNAVAILABLE'
+        destination = '/app/login?auth_error=' + encodeURIComponent(code) + (flow?.deviceLogin ? '#device_login=' + encodeURIComponent(flow.deviceLogin) : '')
+        res.setHeader('Set-Cookie', wechatFlowCookie('', 0))
+      }
+      res.writeHead(303, { Location: destination }); res.end(); return
+    }
+    if (method === 'GET' && path.startsWith(qrOpenPrefix)) {
+      rate(`wechat-qr-open:${clientAddress(req, trustedProxyIps)}`, 30)
+      let qrId = ''
+      try { qrId = decodeURIComponent(path.slice(qrOpenPrefix.length)) } catch { qrId = '' }
+      const qrKey = hash(qrId)
+      const qr = qrSessions.get(qrKey)
+      if (!wechat || !qrId || !qr || qr.expires <= Date.now() || qr.status !== 'pending') {
+        if (qr && qr.expires <= Date.now()) qrSessions.delete(qrKey)
+        res.writeHead(303, { Location: '/app/login?auth_error=AUTH_FLOW_EXPIRED' }); res.end(); return
+      }
+      for (const [key, entry] of wechatFlows) if (entry.expires <= Date.now()) wechatFlows.delete(key)
+      if (wechatFlows.size >= 256) throw new ApiError('RATE_LIMITED', 429)
+      const state = secret()
+      wechatFlows.set(hash(state), { expires: Math.min(qr.expires, Date.now() + 300_000), qrKey })
+      res.setHeader('Set-Cookie', wechatFlowCookie(state, 300))
+      res.writeHead(302, { Location: wechat.authorizeUrl(state, url.origin + wechatCallbackPath) }); res.end(); return
+    }
     if (method === 'GET' && (spaRoute || staticAsset)) {
       const name = staticAsset ? path.slice(1) : 'index.html'
       const asset = assets.get(name)
@@ -439,7 +500,62 @@ export function createRemoteServer(config: Config) {
       json(res, 200, result); return
     }
     if (method === 'GET' && path === '/api/v1/auth/methods') {
-      json(res, 200, { mode: identities ? 'supabase' : 'local', google: !!identities && !!provider.oauthUrl, emailCode: !!identities && !!provider.sendOtp }); return
+      json(res, 200, { mode: identities ? 'supabase' : 'local', google: !!identities && !!provider.oauthUrl, emailCode: !!identities && !!provider.sendOtp, wechat: Boolean(wechat) }); return
+    }
+    if (method === 'POST' && path === '/api/v1/auth/wechat/start') {
+      if (!wechat) throw new ApiError('METHOD_NOT_FOUND', 404)
+      // Browser-only BFF endpoint: reject login CSRF, including requests with no Origin.
+      if (req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
+      rate(`login:${client}`, 20)
+      for (const [key, flow] of wechatFlows) if (flow.expires <= Date.now()) wechatFlows.delete(key)
+      if (wechatFlows.size >= 256) throw new ApiError('RATE_LIMITED', 429)
+      const { deviceLogin } = z.object({ deviceLogin: z.string().optional() }).parse(await body(req))
+      if (deviceLogin) deviceLogins.browser(deviceLogin)
+      const state = secret()
+      const destination = wechat.authorizeUrl(state, url.origin + wechatCallbackPath)
+      wechatFlows.set(hash(state), { expires: Date.now() + 600000, deviceLogin })
+      res.setHeader('Set-Cookie', wechatFlowCookie(state, 600))
+      json(res, 200, { url: destination }); return
+    }
+    if (method === 'GET' && path === '/api/v1/auth/oauth/providers') {
+      const items = wechat ? [{
+        id: 'wechat',
+        displayName: '微信',
+        startUrl: '/api/v1/auth/wechat/start',
+        qrStartUrl: '/api/v1/auth/oauth/qr/start?provider=wechat',
+      }] : []
+      json(res, 200, { items }); return
+    }
+    if (method === 'POST' && path === '/api/v1/auth/oauth/qr/start') {
+      const providerId = requestUrl.searchParams.get('provider') ?? ''
+      if (!wechat || providerId !== 'wechat') throw new ApiError('METHOD_NOT_FOUND', 404)
+      rate(`oauth-qr-start:${client}`, 20)
+      for (const [key, entry] of qrSessions) if (entry.expires <= Date.now()) qrSessions.delete(key)
+      if (qrSessions.size >= 256) throw new ApiError('RATE_LIMITED', 429)
+      const qrId = secret()
+      qrSessions.set(hash(qrId), { provider: 'wechat', expires: Date.now() + 300_000, status: 'pending' })
+      json(res, 200, {
+        qrId,
+        provider: 'wechat',
+        scanUrl: `${url.origin}${qrOpenPrefix}${encodeURIComponent(qrId)}`,
+        expiresIn: 300,
+      }); return
+    }
+    if (method === 'GET' && path.startsWith('/api/v1/auth/oauth/qr/') && !path.startsWith(qrOpenPrefix)) {
+      let qrId = ''
+      try { qrId = decodeURIComponent(path.slice('/api/v1/auth/oauth/qr/'.length)) } catch { qrId = '' }
+      const qrKey = hash(qrId)
+      const entry = qrId ? qrSessions.get(qrKey) : undefined
+      if (!entry || entry.expires <= Date.now()) {
+        if (entry) qrSessions.delete(qrKey)
+        json(res, 200, { status: 'expired' }); return
+      }
+      if (entry.status === 'complete' && entry.token) {
+        const issued = entry.token
+        qrSessions.delete(qrKey)
+        json(res, 200, { status: 'complete', token: issued }); return
+      }
+      json(res, 200, { status: 'pending' }); return
     }
     if (method === 'POST' && path.startsWith('/api/v1/auth/supabase/')) {
       if (!identities) throw new ApiError('METHOD_NOT_FOUND', 404)

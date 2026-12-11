@@ -593,7 +593,7 @@ window.__ModuleLoader__.load({
         workspaces: ctx.workspaces,
         chinese: ctx.locale.getLocale().active === 'zh',
         call: async (endpoint, request) => {
-          return control(endpoint.replace('managedAgent/', 'managedAgent.'), request)
+          return control(endpoint.startsWith('managedAgent/') ? `managedAgent.${endpoint.slice('managedAgent/'.length).replace(/\//g, '.')}` : endpoint, request)
         },
         open: sessionId => {
           const navigation = ctx.get<UiWorkspaceClientServiceLike>('uiWorkspace')

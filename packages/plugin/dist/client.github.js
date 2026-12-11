@@ -7083,7 +7083,7 @@ If a code was sent, recover the original submission without changing it.`,
           sessions: ctx.sessions,
           workspaces: ctx.workspaces,
           chinese: ctx.locale.getLocale().active === "zh",
-          call: async (endpoint, request) => control(endpoint.replace("managedAgent/", "managedAgent."), request),
+          call: async (endpoint, request) => control(endpoint.startsWith("managedAgent/") ? `managedAgent.${endpoint.slice(13).replace(/\//g, ".")}` : endpoint, request),
           open: (sessionId) => {
             let navigation = ctx.get("uiWorkspace");
             if (!navigation) throw new Error("Native conversation navigation is unavailable");

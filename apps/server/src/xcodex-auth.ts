@@ -257,7 +257,7 @@ export class IdentitySessions {
   }
   requireCached(id: string) {
     this.lastUsed.set(id, Date.now())
-    if (this.store.user(id).provider === 'legacy') return
+    if (this.store.user(id).provider !== 'xcodex') return
     const c = this.cache.get(id)
     if (c && c.until > Date.now()) { if (c.error) throw c.error; return }
     void this.ensure(id).catch(() => {})
@@ -265,7 +265,7 @@ export class IdentitySessions {
   }
   ensure(id: string, force = false, active = true): Promise<void> {
     if (active) this.lastUsed.set(id, Date.now())
-    if (this.store.user(id).provider === 'legacy') return Promise.resolve()
+    if (this.store.user(id).provider !== 'xcodex') return Promise.resolve()
     const c = this.cache.get(id)
     if (!force && c && c.until > Date.now()) return c.error ? Promise.reject(c.error) : Promise.resolve()
     const existing = this.pending.get(id)

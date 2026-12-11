@@ -19,10 +19,11 @@ export class ManagedLaunchRegistry {
     void refreshLoginShellEnvironment()
   }
   options(agent: string): Array<{ id: string; label: string }> {
-    return [...this.profiles.values()].filter(profile => profile.id === 'host' || (agent === 'codex' ? profile.codexHome : profile.claudeConfigDir)).map(({ id, label }) => ({ id, label }))
+    return [...this.profiles.values()].filter(profile => profile.id === 'host'
+      || (agent === 'codex' ? Boolean(profile.codexHome) : agent === 'claude' ? Boolean(profile.claudeConfigDir) : false)).map(({ id, label }) => ({ id, label }))
   }
   resolve(input: { sessionId: string; agent: string; workspacePath: string; selection?: ManagedLaunchSelection; previousFingerprint?: string }): ManagedLaunchPlan {
-    if (!['claude', 'codex'].includes(input.agent) || !isAbsolute(input.workspacePath)) throw new Error('Invalid launch context.')
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(input.agent) || !isAbsolute(input.workspacePath)) throw new Error('Invalid launch context.')
     const profile = this.profiles.get(input.selection?.profileId ?? 'host')
     if (!profile || !this.options(input.agent).some(item => item.id === profile.id)) throw new Error('Launch profile is unavailable.')
     const plan = new ManagedLaunchPlan(profile, input.agent, input.workspacePath, this.spawnForSession?.({ sessionId: input.sessionId, agent: input.agent }) ?? this.nativeSpawn)
@@ -34,7 +35,8 @@ export class ManagedLaunchPlan {
   readonly ownerFingerprint: string
   private exits: Promise<void>[] = []
   constructor(private readonly profile: ManagedLaunchProfile, private readonly agent: string, readonly cwd: string, private readonly nativeSpawn: ManagedNativeSpawn) {
-    this.ownerFingerprint = createHash('sha256').update(JSON.stringify({ profileId: profile.id, agent, cwd, home: agent === 'codex' ? profile.codexHome : profile.claudeConfigDir })).digest('hex')
+    const home = agent === 'codex' ? profile.codexHome : agent === 'claude' ? profile.claudeConfigDir : undefined
+    this.ownerFingerprint = createHash('sha256').update(JSON.stringify({ profileId: profile.id, agent, cwd, home })).digest('hex')
   }
   environment(base?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     // Host profile inherits the login shell's exports (proxy endpoint/auth, PATH) that a GUI process.env lacks.
@@ -47,8 +49,13 @@ export class ManagedLaunchPlan {
     const pathSegments = [inherited.PATH, effectiveBase.PATH].flatMap(value => value?.split(delimiter) ?? [])
     if (pathSegments.length) env.PATH = [...new Set(pathSegments.filter(Boolean))].join(delimiter)
     if (this.profile.id !== 'host') {
-      for (const key of this.agent === 'codex' ? ['OPENAI_API_KEY','OPENAI_BASE_URL','CODEX_API_KEY','CODEX_HOME'] : ['ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','ANTHROPIC_BASE_URL','CLAUDE_CODE_OAUTH_TOKEN','CLAUDE_CONFIG_DIR']) delete env[key]
-      env[this.agent === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'] = this.agent === 'codex' ? this.profile.codexHome : this.profile.claudeConfigDir
+      if (this.agent === 'codex') {
+        for (const key of ['OPENAI_API_KEY','OPENAI_BASE_URL','CODEX_API_KEY','CODEX_HOME']) delete env[key]
+        env.CODEX_HOME = this.profile.codexHome
+      } else if (this.agent === 'claude') {
+        for (const key of ['ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','ANTHROPIC_BASE_URL','CLAUDE_CODE_OAUTH_TOKEN','CLAUDE_CONFIG_DIR']) delete env[key]
+        env.CLAUDE_CONFIG_DIR = this.profile.claudeConfigDir
+      }
     }
     return env
   }
