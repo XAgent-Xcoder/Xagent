@@ -21,7 +21,9 @@ export function createDeviceManagement(React: ClientReact) {
     const [renaming, setRenaming] = React.useState<string | undefined>(undefined)
     const [pendingAction, setPendingAction] = React.useState<{ kind: 'rename' | 'remove'; deviceId: string; name?: string } | undefined>(undefined)
     const [actionError, setActionError] = React.useState<string | undefined>(undefined)
+    const [refreshing, setRefreshing] = React.useState(false)
     const load = React.useCallback(async (): Promise<void> => {
+      setRefreshing(true)
       try {
         setDevices(await props.control<AccountDevice[]>('host.account.device.list'))
         setError(undefined)
@@ -31,9 +33,18 @@ export function createDeviceManagement(React: ClientReact) {
         // Server rejected the request.
         setDevices(undefined)
         setError(reason instanceof Error ? reason.message : undefined)
-      }
+      } finally { setRefreshing(false) }
     }, [props.control])
     React.useEffect(() => { void load() }, [load])
+    // A phone that signed out, was removed elsewhere, or joined the account changes the roster
+    // while this page is open; re-read it when the user comes back to the window.
+    React.useEffect(() => {
+      const refresh = (): void => { void load() }
+      const onVisible = (): void => { if (document.visibilityState === 'visible') refresh() }
+      window.addEventListener('focus', refresh)
+      document.addEventListener('visibilitychange', onVisible)
+      return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', onVisible) }
+    }, [load])
     // Devices sharing a display name are told apart by the last four characters of the device ID.
     // A name used by only one device keeps its plain label, so the suffix never appears without a reason.
     const nameCounts = new Map<string, number>()
@@ -73,7 +84,8 @@ export function createDeviceManagement(React: ClientReact) {
       void runAction(action)
     }
     return React.createElement('section', { className: 'xcodexRemoteDeviceManagement', 'aria-label': props.t('deviceManagement') },
-      React.createElement('h3', null, props.t('deviceManagement')),
+      React.createElement('h3', null, props.t('deviceManagement'),
+        React.createElement('button', { type: 'button', className: 'xcodexRemoteDeviceRefresh', disabled: refreshing, onClick: () => void load() }, props.t('refreshDevices'))),
       React.createElement('ul', { className: 'xcodexRemoteDeviceList' },
         (devices ?? []).map(device => {
           const isLocal = device.deviceId === props.localDeviceId

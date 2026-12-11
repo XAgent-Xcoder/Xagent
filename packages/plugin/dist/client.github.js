@@ -1928,15 +1928,27 @@ Minimum version required to store current data is: ` + bestVersion + `.
   // packages/plugin/src/client/device-management.ts
   function createDeviceManagement(React) {
     return function(props) {
-      let [devices, setDevices] = React.useState(void 0), [error, setError] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), [pendingAction, setPendingAction] = React.useState(void 0), [actionError, setActionError] = React.useState(void 0), load = React.useCallback(async () => {
+      let [devices, setDevices] = React.useState(void 0), [error, setError] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), [pendingAction, setPendingAction] = React.useState(void 0), [actionError, setActionError] = React.useState(void 0), [refreshing, setRefreshing] = React.useState(!1), load = React.useCallback(async () => {
+        setRefreshing(!0);
         try {
           setDevices(await props.control("host.account.device.list")), setError(void 0);
         } catch (reason2) {
           setDevices(void 0), setError(reason2 instanceof Error ? reason2.message : void 0);
+        } finally {
+          setRefreshing(!1);
         }
       }, [props.control]);
       React.useEffect(() => {
         load();
+      }, [load]), React.useEffect(() => {
+        let refresh = () => {
+          load();
+        }, onVisible = () => {
+          document.visibilityState === "visible" && refresh();
+        };
+        return window.addEventListener("focus", refresh), document.addEventListener("visibilitychange", onVisible), () => {
+          window.removeEventListener("focus", refresh), document.removeEventListener("visibilitychange", onVisible);
+        };
       }, [load]);
       let nameCounts = /* @__PURE__ */ new Map();
       for (let device of devices ?? []) nameCounts.set(device.name, (nameCounts.get(device.name) ?? 0) + 1);
@@ -1962,7 +1974,12 @@ Minimum version required to store current data is: ` + bestVersion + `.
       return React.createElement(
         "section",
         { className: "xcodexRemoteDeviceManagement", "aria-label": props.t("deviceManagement") },
-        React.createElement("h3", null, props.t("deviceManagement")),
+        React.createElement(
+          "h3",
+          null,
+          props.t("deviceManagement"),
+          React.createElement("button", { type: "button", className: "xcodexRemoteDeviceRefresh", disabled: refreshing, onClick: () => void load() }, props.t("refreshDevices"))
+        ),
         React.createElement(
           "ul",
           { className: "xcodexRemoteDeviceList" },
@@ -2253,15 +2270,38 @@ Minimum version required to store current data is: ` + bestVersion + `.
       React.useEffect(() => {
         load();
       }, [load]);
-      let loadedRosterVersion = React.useRef(rosterVersion);
-      React.useEffect(() => {
-        loadedRosterVersion.current !== rosterVersion && (loadedRosterVersion.current = rosterVersion, control("host.account.device.list").then((devices) => {
-          let roster = devices.filter((d) => d.role === "client" && d.deviceId !== localDeviceId);
+      let [refreshing, setRefreshing] = React.useState(!1), refreshRoster = React.useCallback(async () => {
+        try {
+          let roster = (await control("host.account.device.list")).filter((d) => d.role === "client" && d.deviceId !== localDeviceId);
           setPhones(roster), setDraft((prev) => prev && { ...prev, devices: prev.devices.filter((d) => roster.some((p) => p.deviceId === d.deviceId)) });
-        }).catch(() => {
-        }));
-      }, [rosterVersion, control, localDeviceId]);
-      let set = (patch) => setDraft((prev) => prev && { ...prev, ...typeof patch == "function" ? patch(prev) : patch }), togglePhone = (deviceId) => set((prev) => ({ devices: prev.devices.map((d) => d.deviceId).includes(deviceId) ? prev.devices.filter((d) => d.deviceId !== deviceId) : [...prev.devices, { deviceId, platform: phones.find((p) => p.deviceId === deviceId)?.platform === "android" ? "android" : "ios" }] })), save = async () => {
+          return;
+        } catch (e) {
+          return reason(e);
+        }
+      }, [control, localDeviceId]), loadedRosterVersion = React.useRef(rosterVersion);
+      React.useEffect(() => {
+        loadedRosterVersion.current !== rosterVersion && (loadedRosterVersion.current = rosterVersion, refreshRoster());
+      }, [rosterVersion, refreshRoster]), React.useEffect(() => {
+        let refresh = () => {
+          refreshRoster();
+        }, onVisible = () => {
+          document.visibilityState === "visible" && refresh();
+        };
+        return window.addEventListener("focus", refresh), document.addEventListener("visibilitychange", onVisible), () => {
+          window.removeEventListener("focus", refresh), document.removeEventListener("visibilitychange", onVisible);
+        };
+      }, [refreshRoster]);
+      let refreshPhones = async () => {
+        if (!(saving || refreshing)) {
+          setRefreshing(!0), setSaveError("");
+          try {
+            let failure = await refreshRoster();
+            failure !== void 0 && setSaveError(failure);
+          } finally {
+            setRefreshing(!1);
+          }
+        }
+      }, set = (patch) => setDraft((prev) => prev && { ...prev, ...typeof patch == "function" ? patch(prev) : patch }), togglePhone = (deviceId) => set((prev) => ({ devices: prev.devices.map((d) => d.deviceId).includes(deviceId) ? prev.devices.filter((d) => d.deviceId !== deviceId) : [...prev.devices, { deviceId, platform: phones.find((p) => p.deviceId === deviceId)?.platform === "android" ? "android" : "ios" }] })), save = async () => {
         if (!(!draft || saving)) {
           setSaving(!0), setSaveError("");
           try {
@@ -2309,7 +2349,12 @@ Minimum version required to store current data is: ` + bestVersion + `.
           phones.length ? h(
             React.Fragment,
             null,
-            h("p", null, t2("phoneNotificationsChoose")),
+            h(
+              "div",
+              { className: "xaPhoneListHead" },
+              h("p", null, t2("phoneNotificationsChoose")),
+              button(t2("refreshDevices"), () => void refreshPhones(), refreshing || saving, "xaLink xaSmallButton")
+            ),
             h("ul", { className: "xaPhoneList" }, phones.map((phone) => h(
               "li",
               { key: phone.deviceId },
@@ -2874,6 +2919,7 @@ If a code was sent, recover the original submission without changing it.`,
     rename: "Rename",
     removeDevice: "Remove",
     deviceManagement: "Device management",
+    refreshDevices: "Refresh",
     deviceListLoading: "Loading devices\u2026",
     deviceListError: "Could not load the device list. Check the Server connection and retry.",
     noDevices: "No other devices on this account.",
@@ -3270,6 +3316,7 @@ If a code was sent, recover the original submission without changing it.`,
     rename: "\u91CD\u547D\u540D",
     removeDevice: "\u79FB\u9664",
     deviceManagement: "\u8BBE\u5907\u7BA1\u7406",
+    refreshDevices: "\u5237\u65B0",
     deviceListLoading: "\u52A0\u8F7D\u8BBE\u5907\u5217\u8868\u2026",
     deviceListError: "\u52A0\u8F7D\u8BBE\u5907\u5217\u8868\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u670D\u52A1\u5668\u8FDE\u63A5\u540E\u91CD\u8BD5\u3002",
     noDevices: "\u8BE5\u8D26\u53F7\u4E0B\u6CA1\u6709\u5176\u4ED6\u8BBE\u5907\u3002",
@@ -4752,6 +4799,7 @@ If a code was sent, recover the original submission without changing it.`,
 .xaPanel h1,.xaPanel h2,.xaPanel h3,.xaPanel p{margin:0}.xaPanel h1{font-size:27px;letter-spacing:-.035em;margin-bottom:8px}.xaPanel h2{font-size:18px}.xaPanel h3{font-size:14px}.xaPanel small,.xaPanel p{color:var(--xa-muted)}.xaPanel small{font-size:12px}.xaCard,.xaLogin,.xaComposer{min-width:0;border:1px solid var(--xa-edge);border-radius:12px;background:var(--xa-surface);padding:20px}.xaCard{display:grid;align-content:start;gap:16px}
 .xaRow,.xaClient,.xaSwitch,.xaPanel form{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.xaRow>button:last-child,.xaSwitch{margin-inline-start:auto}.xaPanel button,.xaPanel select,.xaPanel input,.xaPanel textarea{font:inherit;color:inherit}.xaPanel button,.xaPanel select{border:1px solid var(--xa-edge);border-radius:7px;background:var(--xa-surface);padding:7px 11px;cursor:pointer}.xaPanel button:hover:enabled{background:var(--dsw-alias-interactive-bg-hover)}.xaPanel button:disabled{opacity:.5;cursor:default}.xaPanel :focus-visible{outline:2px solid var(--xa-accent);outline-offset:2px}.xaPanel .xaBack,.xaPanel .xaLink{justify-self:start;background:transparent;border:0;padding-inline:0}.xaPanel .xaLink{color:var(--xa-accent)}.xaPanel .xaBack{color:var(--xa-muted)}
 .xaPhoneList{list-style:none;margin:0;padding:0;border:1px solid var(--xa-edge);border-radius:10px;overflow:hidden}.xaPhoneList li{padding:10px 14px;border-top:1px solid var(--xa-edge);background:var(--dsw-alias-bg-layer-1)}.xaPhoneList li:first-child{border-top:0}.xaCheck{display:flex;align-items:center;gap:10px}.xaCheck input{appearance:auto;width:16px;height:16px;flex:0 0 auto;margin:0}
+.xaPhoneListHead{display:flex;align-items:center;justify-content:space-between;gap:12px}.xaPhoneListHead p{margin:0}.xaSmallButton{font-size:12px}
 .xaSwitch input{appearance:none;width:34px;height:20px;position:relative;background:var(--xa-edge);border:0;border-radius:12px;cursor:pointer}.xaSwitch input:checked{background:var(--xa-accent)}.xaSwitch input:before{content:'';position:absolute;inset:3px auto 3px 3px;width:14px;border-radius:50%;background:var(--dsw-alias-label-primary,CanvasText)}.xaSwitch input:checked:before{background:var(--dsw-alias-label-primary-inverted,Canvas);transform:translateX(14px)}.xaState{display:flex;align-items:center;gap:6px;margin-top:3px}.xaState:before{content:'';width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-tertiary,GrayText)}.xaState[data-online=true]:before{background:var(--dsw-alias-state-success-primary,currentColor)}
 .xaLogin{align-self:center;display:grid;grid-template-columns:minmax(0,360px) 1fr;align-items:center;gap:36px;padding:clamp(20px,5cqw,60px)}.xaLogin h1{margin-bottom:20px}.xaLogin aside{display:grid;justify-items:center;gap:10px}.xaLogin aside svg{width:44px;height:44px}.xaLogin .xcodexRemoteClientLogin{display:grid}
 .xaSplit{display:grid;grid-template-columns:minmax(160px,1fr) minmax(0,2.4fr);gap:14px;align-items:start}.xaHosts{gap:5px;padding:10px}.xaHosts .xaRow{padding:4px}.xaHosts>button,.xaPanel .xaSession{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:12px;width:100%}.xaHosts>button[aria-pressed=true]{background:color-mix(in srgb,var(--xa-accent) 21%,transparent)}.xaTree header{padding-bottom:16px;border-bottom:1px solid var(--xa-edge)}.xaTree details{border-top:1px solid var(--xa-edge);padding-top:10px}.xaTree summary{cursor:pointer;font-weight:600;padding:6px}.xaTree summary small{float:right}.xaSession small{margin-left:auto;border-radius:5px;background:var(--xa-edge);padding:2px 6px}.xaSession [data-agent=codex]{color:var(--xa-accent)}.xaSession [data-agent^=claude]{color:var(--dsw-alias-state-warn-label,var(--xa-muted))}.xaSession span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.xaPanel .xaError{color:var(--dsw-alias-state-error-primary,CanvasText);overflow-wrap:anywhere}
@@ -4923,7 +4971,10 @@ If a code was sent, recover the original submission without changing it.`,
     .xagentAccountFacts dt { color: var(--dsw-alias-label-secondary); }
     .xagentAccountFacts dd { min-width: 0; margin: 0; }
     .xcodexRemoteDeviceManagement { margin: 20px 0 8px; padding: 16px 16px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); }
-    .xcodexRemoteDeviceManagement h3 { margin: 0 0 14px; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 600; }
+    .xcodexRemoteDeviceManagement h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 600; }
+    .xcodexRemoteDeviceManagement h3 .xcodexRemoteDeviceRefresh { border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 5px 12px; font-size: 12px; font-weight: 500; cursor: pointer; }
+    .xcodexRemoteDeviceManagement h3 .xcodexRemoteDeviceRefresh:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-tertiary); }
+    .xcodexRemoteDeviceManagement h3 .xcodexRemoteDeviceRefresh:disabled { cursor: default; opacity: 0.6; }
     .xcodexRemoteDeviceList { list-style: none; margin: 0; padding: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; overflow: hidden; background: var(--dsw-alias-bg-layer-1); }
     .xcodexRemoteDeviceRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--dsw-alias-border-l2); }
     .xcodexRemoteDeviceRow:first-child { border-top: 0; }

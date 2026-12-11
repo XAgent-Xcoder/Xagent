@@ -194,19 +194,42 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
       }).catch(e => setLoadError(reason(e)))
     }, [control, localDeviceId])
     React.useEffect(() => { load() }, [load])
-    // A device removed or renamed in the management card changes the roster; re-read the phones
-    // alone, so edits not saved yet in this card are kept.
+    const [refreshing, setRefreshing] = React.useState(false)
+    // Re-read the phones alone, so edits not saved yet in this card are kept. A ticked phone that
+    // is gone from the roster can no longer be saved. A failed read keeps the previous roster.
+    const refreshRoster = React.useCallback(async (): Promise<string | undefined> => {
+      try {
+        const devices = await control<(Phone & { role?: string })[]>('host.account.device.list')
+        const roster = devices.filter(d => d.role === 'client' && d.deviceId !== localDeviceId)
+        setPhones(roster)
+        setDraft(prev => prev && { ...prev, devices: prev.devices.filter(d => roster.some(p => p.deviceId === d.deviceId)) })
+        return undefined
+      } catch (e) { return reason(e) }
+    }, [control, localDeviceId])
+    // A device removed or renamed in the management card changes the roster.
     const loadedRosterVersion = React.useRef(rosterVersion)
     React.useEffect(() => {
       if (loadedRosterVersion.current === rosterVersion) return
       loadedRosterVersion.current = rosterVersion
-      control<(Phone & { role?: string })[]>('host.account.device.list').then(devices => {
-        const roster = devices.filter(d => d.role === 'client' && d.deviceId !== localDeviceId)
-        setPhones(roster)
-        // A ticked phone that is gone from the roster can no longer be saved.
-        setDraft(prev => prev && { ...prev, devices: prev.devices.filter(d => roster.some(p => p.deviceId === d.deviceId)) })
-      }).catch(() => undefined)
-    }, [rosterVersion, control, localDeviceId])
+      void refreshRoster()
+    }, [rosterVersion, refreshRoster])
+    // A phone that signed out, was removed elsewhere, or joined the account changes the roster
+    // while the panel is open; re-read it when the user comes back to the window.
+    React.useEffect(() => {
+      const refresh = (): void => { void refreshRoster() }
+      const onVisible = (): void => { if (document.visibilityState === 'visible') refresh() }
+      window.addEventListener('focus', refresh)
+      document.addEventListener('visibilitychange', onVisible)
+      return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', onVisible) }
+    }, [refreshRoster])
+    const refreshPhones = async () => {
+      if (saving || refreshing) return
+      setRefreshing(true); setSaveError('')
+      try {
+        const failure = await refreshRoster()
+        if (failure !== undefined) setSaveError(failure)
+      } finally { setRefreshing(false) }
+    }
     const set = (patch: Partial<Preference> | ((prev: Preference) => Partial<Preference>)) => setDraft(prev => prev && { ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) })
     const togglePhone = (deviceId: string) => set((prev: Preference) => {
       const current = prev.devices.map(d => d.deviceId)
@@ -241,7 +264,9 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
       h('p', null, t('phoneNotificationsHint')),
       draft.enabled ? h(React.Fragment, null,
         phones.length ? h(React.Fragment, null,
-          h('p', null, t('phoneNotificationsChoose')),
+          h('div', { className: 'xaPhoneListHead' },
+            h('p', null, t('phoneNotificationsChoose')),
+            button(t('refreshDevices'), () => void refreshPhones(), refreshing || saving, 'xaLink xaSmallButton')),
           h('ul', { className: 'xaPhoneList' }, phones.map(phone => h('li', { key: phone.deviceId },
             h('label', null,
               h('input', { type: 'checkbox', checked: draft.devices.some(d => d.deviceId === phone.deviceId), disabled: saving, onChange: () => togglePhone(phone.deviceId) }),
