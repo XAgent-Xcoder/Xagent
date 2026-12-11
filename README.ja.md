@@ -1,15 +1,29 @@
-# Xagent
+<p align="center">
+  <img src="icon.png" width="80" alt="Xagent">
+</p>
 
-DeepSeek Harness のワークスペースで Claude Code・Codex のセッションを管理し、スマートフォンやタブレットから作業用 PC の会話を続けられます。
+<h1 align="center">Xagent デスクトッププラグイン</h1>
 
-[中文](README.md) · [English](README.en.md)
+<p align="center"><strong>作業はパソコンで続行。対応が必要になったらスマートフォンに通知。</strong></p>
+
+<p align="center">
+  DeepSeek Harness のワークスペースで DSH、Claude Code、Codex を利用できます。<br>スマートフォンや別のパソコンから同じ会話を開けます。
+</p>
+
+<p align="center">
+  <a href="#インストール">インストール</a> · <a href="https://github.com/XAgent-Xcoder/Xagent-IOS">iOS クライアント</a> · <a href="https://github.com/XAgent-Xcoder/Xagent-Android">Android クライアント</a>
+</p>
+
+<p align="center">
+  <a href="README.md">简体中文</a> · <a href="README.en.md">English</a>
+</p>
 
 ## インストール
 
-現在のテスト版は `0.7.1-xagent.9` です。パッケージ名は `xagent` で、npm には未公開です。対応する `.tgz` を DSH のプラグイン管理からインストールするか、次のコマンドを使用してください。
+DSH のプラグイン管理に `https://github.com/XAgent-Xcoder/Xagent.git` を入力してインストールできます。バージョンを固定する場合は [GitHub Releases](https://github.com/XAgent-Xcoder/Xagent/releases) の配布ファイルを使用してください。パッケージ名は `xagent` で、npm には未公開です。対応する `.tgz` を DSH のプラグイン管理からインストールするか、次のコマンドを使用してください。
 
 ```sh
-dsh plugin --profile desktop add -w /path/to/xagent-0.7.1-xagent.9.tgz
+dsh plugin --profile desktop add -w /path/to/xagent-VERSION.tgz
 ```
 
 Web profile では `desktop` を `web` に変更してください。インストール後は DSH を再起動します。
@@ -19,6 +33,10 @@ Web profile では `desktop` を `web` に変更してください。インス�
 利用する Agent は PC にインストールして設定してください。旧 `@xcoder/xagent` パッケージとの同時有効化は避けてください。
 
 機能・設定・検証範囲は [会話機能の記録](docs/design/baseline-chat-restoration.md)、今後の作業は [TODO](docs/TODO.md) を参照してください。
+
+## コントリビューション
+
+ドキュメント、翻訳、テスト、不具合の修正、新機能など、プルリクエストを歓迎します。アイデアを相談したい場合は、Issue から始めることもできます。 [Pull Requests](https://github.com/XAgent-Xcoder/Xagent/pulls)
 
 ## 参考・ライセンス
 

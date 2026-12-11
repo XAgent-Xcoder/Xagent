@@ -1,45 +1,67 @@
-# Xagent
+<p align="center">
+  <img src="icon.png" width="80" alt="Xagent">
+</p>
 
-Manage Agent sessions inside DeepSeek Harness and continue conversations from a phone or tablet connected to your work computer.
+<h1 align="center">Xagent Desktop Plugin</h1>
 
-[中文](README.md) · [日本語](README.ja.md)
+<p align="center"><strong>Leave the task running on your computer. Your phone will let you know when it needs you.</strong></p>
 
-## Features
+<p align="center">
+  Use DSH, Claude Code, and Codex from a DeepSeek Harness workspace.<br>Continue the same conversation on your phone or another computer.
+</p>
 
-- Create Claude Code and Codex sessions in the current DSH workspace, alongside native DSH conversations.
-- Organize conversations by workspace, identify the Agent, rename titles and archive sessions.
-- Discover models from the computer's Agent and select supported reasoning settings.
-- View streaming replies and tool activity, queue messages during execution and answer Agent questions.
-- Sign in with an Xcodex account and manage devices over encrypted remote connections.
+<p align="center">
+  <a href="#get-started">Install and connect</a> · <a href="https://github.com/XAgent-Xcoder/Xagent-IOS">iOS client</a> · <a href="https://github.com/XAgent-Xcoder/Xagent-Android">Android client</a> · <a href="#development">Development</a>
+</p>
 
-Agents run on the computer using its local configuration. Mobile access requires a compatible client; see the documentation for feature coverage and validation limits.
+<p align="center">
+  <a href="README.md">简体中文</a> · <a href="README.ja.md">日本語</a>
+</p>
 
-## Installation
+## Start on your computer, continue on another device
 
-Current test version: `0.7.1-xagent.10`. The package is currently named `xagent` and has not been published to npm.
+- **Choose an agent.** Use native DSH sessions or start a managed Claude Code or Codex session in your DSH workspace. The tools run on the host computer with its own CLI and model configuration.
+- **Open the original conversation.** Select the same computer, workspace, and conversation from a mobile client or the Xagent plugin on another computer.
+- **Get notified when a task needs you.** Choose events and target devices in the desktop plugin. Approval, question, completion, and failure reminders are available when push delivery is configured. iOS can also show Live Activities. Android can show a system task card on supported devices.
 
-Download the versioned `.tgz` package and install it through DSH plugin management, or run:
+## Get started
+
+1. In DSH plugin management, install `https://github.com/XAgent-Xcoder/Xagent.git` and restart DSH.
+2. Open Xagent and sign in with your Xcodex account. The default service is [agent.xcodex.vip](https://agent.xcodex.vip). Install and configure the Claude Code or Codex CLI on the host before starting a managed session.
+3. Start a session in a DSH workspace. On another computer, select the host from the Xagent plugin. On mobile, sign in to the same account and select the host, workspace, and session.
+
+To pin a version, download its `.tgz` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/XAgent-Xcoder/Xagent/releases). Verify the checksum, then install the archive in DSH plugin management or use the CLI:
 
 ```sh
-dsh plugin --profile desktop add -w /path/to/xagent-0.7.1-xagent.10.tgz
+shasum -a 256 -c SHA256SUMS.txt
+dsh plugin --profile desktop add -w /path/to/xagent-VERSION.tgz
 ```
 
-For a Web profile, replace `desktop` with `web`. Restart DSH after installation.
+Use `web` for a Web profile and restart DSH after installation. The package is named `xagent`. Keep legacy packages disabled alongside it. See the [release and rollback guide](docs/plugin-release.md).
 
-Open the plugin page and sign in with your Xcodex account using email/password or Google. The default server is [agent.xcodex.vip](https://agent.xcodex.vip). Use the same account on mobile to discover the computer. Create Claude Code or Codex sessions from the Agent session entry in the current workspace.
+## How it works
 
-Install and configure the corresponding Agent on the computer first. Do not enable the old `@xcoder/xagent` package alongside this plugin.
+Agents run on the host computer with its workspace and CLI configuration. The [plugin gateway](packages/plugin/src/managed-agent-gateway.ts) routes native DSH and managed sessions. Clients use the host session ID to resume the conversation, receive streaming replies and tool activity, and respond to approvals or questions. Model selection and other operations depend on capabilities advertised by the host. [Mobile protocol contract](docs/managed-agent-mobile-contract.md)
 
-## Documentation
+The [remote service](apps/server/src/gateway.ts) handles device discovery, signaling, and relay. Client and host establish a Noise-encrypted session over the selected direct or relayed transport. Background notifications use a separate APNs or FCM delivery path when configured. [Architecture](docs/architecture.md) · [Network paths](docs/network.md) · [Encryption](docs/end-to-end-encryption.md)
 
-- [Session features and configuration](docs/design/baseline-chat-restoration.md)
-- [Current release fixes](docs/design/model-discovery-native-create-fix.md)
-- [Development workflow](docs/development-workflow.md)
-- [Pending work](docs/TODO.md)
-- [Documentation index](docs/README.md)
+## Development
 
-## References and licenses
+Use Node 24.9.0 and pnpm 9.15.4. Run the commands from the repository root:
 
-This project draws on the design and implementation of [ds-harness-remote](https://github.com/liguobao/ds-harness-remote).
+```sh
+pnpm install --frozen-lockfile
+NODE_ENV=production pnpm --workspace-concurrency=1 --filter '{packages/plugin}...' -r build
+node scripts/verify-dsh-plugin.mjs
+pnpm --dir packages/plugin check
+```
 
-Licensed under [MIT](LICENSE). Orca code used for Agent management retains its [third-party license](packages/plugin/ORCA-LICENSE); see the [implementation notes](packages/plugin/src/managed-agents/EXTRACTION.md) for provenance. Applicable copyright and license notices are retained.
+[Plugin source](packages/plugin/src/) · [Server source](apps/server/src/) · [Development workflow](docs/development-workflow.md) · [Release process](docs/plugin-release.md) · [Documentation index](docs/README.md)
+
+## Contributing
+
+Pull requests are welcome, including documentation, translations, tests, bug fixes and new features. Open an issue if you would like to discuss an idea first. [Pull Requests](https://github.com/XAgent-Xcoder/Xagent/pulls)
+
+## License
+
+[MIT](LICENSE). Xagent draws on [ds-harness-remote](https://github.com/liguobao/ds-harness-remote). Orca-derived Agent management code retains its [original license](packages/plugin/ORCA-LICENSE). See the [provenance notes](packages/plugin/src/managed-agents/EXTRACTION.md).

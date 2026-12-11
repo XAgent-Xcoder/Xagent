@@ -1,48 +1,129 @@
-# Xagent
+<p align="center">
+  <img src="icon.png" width="80" alt="Xagent">
+</p>
 
-在 DeepSeek Harness 中管理 Agent 会话，并通过手机或平板连接工作电脑，继续同一条对话。
+<h1 align="center">Xagent 桌面插件</h1>
 
-[English](README.en.md) · [日本語](README.ja.md)
+<p align="center"><strong>任务在电脑继续跑，需要你时手机会提醒。</strong></p>
 
-## 功能
+<p align="center">
+  在 DeepSeek Harness 工作区使用 DSH、Claude Code 和 Codex。<br>在手机或另一台电脑打开原会话，接着看进度、回答提问和处理审批。
+</p>
 
-- 在 DSH 当前工作区内创建和继续 Claude Code、Codex 会话，与原有 DSH 对话并列展示。
-- 按工作区组织会话，通过 Agent 标识区分对话，支持标题、重命名与归档。
-- 读取电脑端 Agent 提供的模型列表，按实际能力选择模型和推理强度。
-- 展示流式回复与工具调用，支持执行期间消息排队和 Agent 提问回答。
-- 使用 Xcodex 账号登录、管理设备，通过加密连接远程访问电脑。
+<p align="center">
+  <a href="#安装-dsh-插件">安装插件</a> · <a href="#第一次连接">连接设备</a> · <a href="https://github.com/XAgent-Xcoder/Xagent-IOS">iOS 客户端</a> · <a href="https://github.com/XAgent-Xcoder/Xagent-Android">Android 客户端</a> · <a href="#本地开发">本地开发</a>
+</p>
 
-Agent 在电脑上执行任务，沿用本机配置。移动端需使用兼容的客户端；各端功能与验证范围见项目文档。
+<p align="center">
+  <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a>
+</p>
 
-## 安装
+## 电脑上开始，换个设备继续
 
-在 DSH 插件管理中输入仓库地址 `https://github.com/XAgent-Xcoder/Xagent.git` 即可安装。需要安装指定版本时，从 [GitHub Releases](https://github.com/XAgent-Xcoder/Xagent/releases) 下载对应附件。
+### 在 DSH 工作区选用 Agent
 
-当前测试版本：`0.7.1-xagent.10`。插件包名为 `xagent`，尚未发布到 npm。
+打开日常工作的 DSH 工作区，可以继续原生 DSH 对话，也可以新建由 Xagent 插件托管的 Claude Code 或 Codex 会话。任务在工作电脑上执行，沿用该电脑的目录、CLI 和登录配置。模型目录由运行 Agent 的电脑提供。
 
-下载该版本的 `.tgz` 插件包，在 DSH 插件管理中安装，或使用桌面版命令：
+| Agent | 谁管理会话 | 从哪里开始 |
+| --- | --- | --- |
+| **DeepSeek Harness** | DSH 原生引擎 | 打开工作区里的原生对话，或走 DSH 的新建入口 |
+| **Claude Code** · **Codex** | Xagent 插件及相应 CLI | 在工作电脑配置 Agent，再从当前工作区的 Agent 会话入口创建 |
 
-```sh
-dsh plugin --profile desktop add -w /path/to/xagent-0.7.1-xagent.10.tgz
+### 在手机或另一台电脑打开原会话
+
+比如你在工作电脑开了一个 Codex 会话，出门后用手机选择那台电脑和原工作区，就能回到同一条会话继续看输出和发消息。在另一台电脑上，打开 DSH 内的 Xagent 插件，选择「连接其他电脑」，也可以从远程工作区列表打开原会话。模型、审批、提问和其他操作随对应 Agent 的能力提供。
+
+手机端是独立客户端。电脑端连接入口在 **DeepSeek Harness 的 Xagent 插件**里。
+
+### 需要你时再拿起手机
+
+在插件里选择要通知的手机和事件。离开电脑后，待审批、待回答、完成或失败时可以收到提醒，点通知回到原会话。iPhone 可在锁屏和灵动岛看进度，Android 可在支持的系统界面查看实时任务卡。后台提醒取决于客户端与服务端推送配置。
+
+## 目录
+
+- [安装 DSH 插件](#安装-dsh-插件) · [连接设备](#第一次连接)
+- [系统架构](#系统架构) · [从源码追一条链路](#从源码追一条链路)
+- [本地开发](#本地开发) · [文档、反馈与许可](#文档反馈与许可)
+
+## 安装 DSH 插件
+
+在工作电脑打开 **DSH → 插件管理**，输入以下仓库地址，安装后重启 DSH。
+
+```text
+https://github.com/XAgent-Xcoder/Xagent.git
 ```
 
-使用 Web profile 时将 `desktop` 替换为 `web`。安装完成后重启 DSH。
+要安装或回退到指定版本，从 [GitHub Releases](https://github.com/XAgent-Xcoder/Xagent/releases) 下载对应的 `xagent-<版本>.tgz` 和同次发布的 `SHA256SUMS.txt`。在下载目录校验后，用 DSH 插件管理安装，或在命令行运行：
 
-打开插件页面，选择「使用 Xcodex 账号登录」。默认服务为 [agent.xcodex.vip](https://agent.xcodex.vip)，支持邮箱密码和 Google 登录。手机使用同一账号发现电脑；在 DSH 当前工作区通过「Agent 会话」入口选择 Claude Code 或 Codex。
+```sh
+shasum -a 256 -c SHA256SUMS.txt
+dsh plugin --profile desktop add -w /path/to/xagent-VERSION.tgz
+```
 
-电脑需先安装并配置对应 Agent。不要同时启用旧的 `xcodex-remote` 或 `@xcoder/xagent` 包和当前插件。
+将路径换成实际文件路径。使用 DSH Web profile 时把 `desktop` 改为 `web`，安装后重启 DSH。升级已有安装时，核对当前 profile 实际加载的版本。仓库地址安装可能沿用锁定提交，指定版本以 Release 附件为准。 [安装、更新与回退流程](docs/plugin-release.md)
 
-## 文档
+## 第一次连接
 
-- [会话能力与配置](docs/design/baseline-chat-restoration.md)
-- [当前版本修复记录](docs/design/model-discovery-native-create-fix.md)
-- [插件发布流程](docs/plugin-release.md)
-- [开发流程](docs/development-workflow.md)
-- [待完成事项](docs/TODO.md)
-- [文档目录](docs/README.md)
+1. **工作电脑**。在 DSH 打开 Xagent 插件页，登录 Xcodex 账号。默认远程服务是 [agent.xcodex.vip](https://agent.xcodex.vip)。确认电脑在线，并准备一条已有工作区会话。
+2. **从手机连接**。安装 [Xagent for iOS](https://github.com/XAgent-Xcoder/Xagent-IOS) 或 [Xagent for Android](https://github.com/XAgent-Xcoder/Xagent-Android)，登录同一个账号，再选电脑、工作区和对话。
+3. **从另一台电脑连接**。在那台电脑的 DSH 安装并打开 Xagent 插件，登录同一账号。在「连接其他电脑」里选择在线设备，进入工作区后打开已有对话。
 
-## 参考与许可
+设备列表没有显示电脑时，先检查工作电脑上的 DSH 与 Xagent 插件是否仍在运行，以及账号是否一致。可以连接但缺少 Claude Code 或 Codex 时，检查工作电脑上的 CLI 配置和插件提供的 Agent 列表。
 
-本项目参考了 [ds-harness-remote](https://github.com/liguobao/ds-harness-remote) 的设计与实现。
+## 系统架构
 
-项目采用 [MIT 许可证](LICENSE)。Agent 管理部分使用的 Orca 代码及来源说明见 [第三方许可证](packages/plugin/ORCA-LICENSE) 和 [实现记录](packages/plugin/src/managed-agents/EXTRACTION.md)。保留相关版权及许可声明。
+本仓库维护 **DSH 插件、远程服务和共享协议**。工作电脑持有会话及进程。远程服务负责设备注册、信令和中继。桌面插件可以作为主机，也可以从另一台电脑浏览远程会话。
+
+```mermaid
+flowchart TB
+    client["客户端 · 手机或另一台电脑的 DSH 插件"]
+    host["工作电脑 · DSH + Xagent Host"]
+    service["Xagent 服务 · 设备 / 信令 / 中继"]
+    engines["原生 DSH / Claude Code / Codex"]
+    push["APNs / FCM"]
+    client <-->|设备发现与信令| service
+    host <-->|在线状态与信令| service
+    client <-->|Noise 加密会话 · 直连或中继| host
+    host <-->|运行与会话事件| engines
+    host -->|任务状态上报| service
+    service -->|后台投递| push
+    push -->|手机通知| client
+```
+
+### 同一会话如何被找到
+
+插件通过 `managedAgent/agents` 提供可用 Agent，通过 `managedAgent/create` 在指定工作区创建托管会话。原生 DSH 走自己的创建接口。网关按会话归属处理请求，把插件托管会话并入目录。客户端使用主机上的会话 ID 打开原对话，以 `session/follow` 接收快照和后续事件，并通过全局事件流接收审批和提问。 [托管会话契约](docs/managed-agent-mobile-contract.md)
+
+### 会话数据与后台状态走哪条路径
+
+远程连接先发现设备和交换信令，再在直连或中继通道上建立端到端 Noise 会话。后台提醒走另一条路径：Host 上报任务状态，服务端按设备和通知配置向移动系统投递。iOS 实时活动更新还需要为当前活动登记对应 token。 [网络与中继](docs/network.md) · [加密设计](docs/end-to-end-encryption.md) · [iOS 实时活动协议](docs/design/ios-live-activity-protocol.md)
+
+### 从源码追一条链路
+
+| 场景 | 实现入口 |
+| --- | --- |
+| DSH 加载插件，从插件页连接其他电脑 | [插件装配](packages/plugin/src/index.ts) · [设备、工作区与远程会话面板](packages/plugin/src/client/panel.ts) |
+| 在工作区创建 Claude Code 或 Codex 会话 | [托管网关](packages/plugin/src/managed-agent-gateway.ts) · [会话与模型后端](packages/plugin/src/managed-agent-backend.ts) · [Agent 运行时](packages/plugin/src/managed-agents/) |
+| 找到主机、协商连接与处理协议 | [服务端网关](apps/server/src/gateway.ts) · [协议类型](packages/protocol/) · [加密实现](packages/crypto/) |
+| 从电脑推送任务状态到手机 | [原生 DSH 状态采集](packages/plugin/src/native-live-activity.ts) · [APNs](apps/server/src/apns.ts) · [FCM](apps/server/src/fcm.ts) |
+
+## 本地开发
+
+插件发布流程固定使用 Node 24.9.0 和 pnpm 9.15.4。在仓库根目录安装锁定依赖、生成插件的 Host 与前端 bundle，并验证 DSH 安装包入口。
+
+```sh
+pnpm install --frozen-lockfile
+NODE_ENV=production pnpm --workspace-concurrency=1 --filter '{packages/plugin}...' -r build
+node scripts/verify-dsh-plugin.mjs
+pnpm --dir packages/plugin check
+```
+
+按变更选择[托管网关测试](packages/plugin/tests/managed-agent-gateway.test.ts)、[模型目录测试](packages/plugin/tests/managed-model-directory.test.ts)或[原生任务跟踪测试](packages/plugin/tests/live-activity-native.test.ts)。安装和升级在隔离的 DSH profile 实测，分别确认插件加载、Host 上线和原会话续接。部署与发布按各自流程办理。 [开发规范](docs/development-workflow.md) · [插件发布](docs/plugin-release.md) · [服务端部署](docs/server.md)
+
+## 文档、反馈与许可
+
+[架构详解](docs/architecture.md) · [协议](docs/protocol.md) · [文档目录](docs/README.md) · [开发待办](TODO.md) · [问题反馈](https://github.com/XAgent-Xcoder/Xagent/issues)
+
+欢迎提交 Pull Request，文档、翻译、测试、修复和功能改进都欢迎。想先讨论想法，也可以开 Issue。 [Pull Requests](https://github.com/XAgent-Xcoder/Xagent/pulls)
+
+Xagent 采用 [MIT 许可证](LICENSE)，参考了 [ds-harness-remote](https://github.com/liguobao/ds-harness-remote)。Agent 管理中复用的 Orca 代码保留[原许可证](packages/plugin/ORCA-LICENSE)，来源和移植范围见[实现记录](packages/plugin/src/managed-agents/EXTRACTION.md)。
