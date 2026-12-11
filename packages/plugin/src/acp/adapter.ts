@@ -4,7 +4,7 @@ import type { CursorAcpInbound, CursorAcpLike } from './adapters/cursor-process.
  * Backend adapter contract for the Host Agent ACP gateway (#65).
  * Public Remote methods stay backend-neutral; adapters own runtime mapping.
  */
-export type AcpBackendId = 'cursor' | 'antigravity' | 'opencode' | (string & {})
+export type AcpBackendId = 'cursor' | 'antigravity' | 'opencode' | 'qoder' | (string & {})
 
 export interface AcpBackendAdapter {
   readonly id: AcpBackendId

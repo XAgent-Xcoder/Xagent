@@ -489,7 +489,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         const view = await props.control<PluginSettingsView>('settings.acp.installOrConfigure', { backend })
         applyView(view)
         if (view.acpInstallResult?.action === 'download_required' && view.acpInstallResult.downloadUrl) {
-          const name = backend === 'cursor' ? 'Cursor' : backend === 'antigravity' ? 'Antigravity' : backend === 'hermes' ? 'Hermes' : backend
+          const name = backend === 'cursor' ? 'Cursor' : backend === 'antigravity' ? 'Antigravity' : backend === 'hermes' ? 'Hermes' : backend === 'qoder' ? 'Qoder' : backend
           setNotice({
             key: 'acpDownloadRequired',
             params: { backend: name, url: view.acpInstallResult.downloadUrl },
@@ -652,21 +652,21 @@ export function createRemotePluginOptions(React: ClientReact) {
             onClick: (event: Event) => event.stopPropagation(),
           }, t('acpDocumentation'))))),
       React.createElement('div', { className: 'xcodexRemoteAcpList' }, acpBackends.map(item => React.createElement('div', { key: item.id, className: 'xcodexRemoteAuthorizationSetting' },
-        React.createElement('div', null, React.createElement('strong', null, item.id === 'codex' ? 'CodeX' : item.id === 'cursor' ? 'Cursor' : item.id === 'antigravity' ? 'AGY' : item.id === 'claude' ? 'Claude' : item.id === 'pi' ? 'Pi' : item.id === 'opencode' ? 'OpenCode' : item.id === 'hermes' ? 'Hermes' : item.id), null),
+        React.createElement('div', null, React.createElement('strong', null, item.id === 'codex' ? 'CodeX' : item.id === 'cursor' ? 'Cursor' : item.id === 'antigravity' ? 'AGY' : item.id === 'claude' ? 'Claude' : item.id === 'pi' ? 'Pi' : item.id === 'opencode' ? 'OpenCode' : item.id === 'hermes' ? 'Hermes' : item.id === 'qoder' ? 'Qoder' : item.id), null),
         React.createElement('span', { className: 'xcodexRemoteAcpCheckCell' },
           // One entry per backend: while the command is unresolved this slot is
           // the fix (scan / install), once it resolves it turns back into the
           // read-only availability check. Keeping both visible at once made the
           // row read as two competing actions.
-          writable && !busy && acpAvailability[item.id] !== true && ['codex', 'cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes'].includes(item.id)
+          writable && !busy && acpAvailability[item.id] !== true && ['codex', 'cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes', 'qoder'].includes(item.id)
             ? React.createElement('a', {
               href: `#install-acp-${item.id}`,
               className: `xcodexRemoteAcpInstallLink${acpInstalling[item.id] ? ' isInstalling' : ''}`,
               onClick: (event: Event) => { event.preventDefault(); void installOrConfigureAcp(item.id) },
-            }, acpInstalling[item.id] ? t('installingAcp') : (['cursor', 'antigravity', 'hermes'].includes(item.id) ? t('configureAcp') : t('installAcp')))
+            }, acpInstalling[item.id] ? t('installingAcp') : (['cursor', 'antigravity', 'hermes', 'qoder'].includes(item.id) ? t('configureAcp') : t('installAcp')))
             : React.createElement('a', { href: `#check-acp-${item.id}`, className: `xcodexRemoteAcpCheckLink${acpChecking[item.id] ? ' isChecking' : acpCheckResults[item.id] === undefined ? '' : acpCheckResults[item.id] ? ' isPassed' : ' isFailed'}`, onClick: (event: Event) => { event.preventDefault(); void checkAcp(item.id) } },
               acpChecking[item.id] ? t('checkingAcp') : acpCheckResults[item.id] === undefined ? t('checkAcp') : t(acpCheckResults[item.id] ? 'acpCheckPassed' : 'acpCheckFailed'))),
-        ['codex', 'cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes'].includes(item.id) ? null : React.createElement('a', { href: `#remove-acp-${item.id}`, className: 'xcodexRemoteAcpRemoveLink', onClick: (event: Event) => { event.preventDefault(); void removeAcp(item.id) } }, t('removeAcp')),
+        ['codex', 'cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes', 'qoder'].includes(item.id) ? null : React.createElement('a', { href: `#remove-acp-${item.id}`, className: 'xcodexRemoteAcpRemoveLink', onClick: (event: Event) => { event.preventDefault(); void removeAcp(item.id) } }, t('removeAcp')),
         React.createElement('input', {
           type: 'checkbox', role: 'switch', checked: settingsView?.config.acp?.enabled === true && item.enabled && acpAvailability[item.id] === true, 'aria-label': item.id, disabled: busy || !writable || acpChecking[item.id] === true || acpAvailability[item.id] !== true,
           onChange: (event: Event) => void props.control<PluginSettingsView>('settings.acp.set', { backend: item.id, enabled: (event.target as HTMLInputElement).checked }).then(view => { applyView(view); setAcpBackends((view.config.acp?.backends ?? []).map(v => ({ id: v.id, enabled: v.enabled !== false }))) }).catch(reason => setError(messageOf(reason, t)))

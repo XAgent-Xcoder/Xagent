@@ -128,7 +128,8 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const [opencodeWorkspaces, setOpencodeWorkspaces] = React.useState<CursorWorkspaceView[]>([])
     const [claudeWorkspaces, setClaudeWorkspaces] = React.useState<CursorWorkspaceView[]>([])
     const [hermesWorkspaces, setHermesWorkspaces] = React.useState<CursorWorkspaceView[]>([])
-    const [workspaceBackend, setWorkspaceBackend] = React.useState<'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes'>('harness')
+    const [qoderWorkspaces, setQoderWorkspaces] = React.useState<CursorWorkspaceView[]>([])
+    const [workspaceBackend, setWorkspaceBackend] = React.useState<'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes' | 'qoder'>('harness')
     const [codexWorkspaceId, setCodexWorkspaceId] = React.useState<string | undefined>(undefined)
     const [cursorWorkspaceId, setCursorWorkspaceId] = React.useState<string | undefined>(undefined)
     const [antigravityWorkspaceId, setAntigravityWorkspaceId] = React.useState<string | undefined>(undefined)
@@ -136,6 +137,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const [opencodeWorkspaceId, setOpencodeWorkspaceId] = React.useState<string | undefined>(undefined)
     const [claudeWorkspaceId, setClaudeWorkspaceId] = React.useState<string | undefined>(undefined)
     const [hermesWorkspaceId, setHermesWorkspaceId] = React.useState<string | undefined>(undefined)
+    const [qoderWorkspaceId, setQoderWorkspaceId] = React.useState<string | undefined>(undefined)
     const [directory, setDirectory] = React.useState<RemoteDirectoryListing | undefined>(undefined)
     const [path, setPath] = React.useState('')
     const [addingWorkspace, setAddingWorkspace] = React.useState(false)
@@ -148,6 +150,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const [showAllOpencodeWorkspaces, setShowAllOpencodeWorkspaces] = React.useState(false)
     const [showAllClaudeWorkspaces, setShowAllClaudeWorkspaces] = React.useState(false)
     const [showAllHermesWorkspaces, setShowAllHermesWorkspaces] = React.useState(false)
+    const [showAllQoderWorkspaces, setShowAllQoderWorkspaces] = React.useState(false)
     const workspaceListId = 'xcodex-remote-workspace-list'
     const codexWorkspaceHeadingId = 'xcodex-remote-codex-workspace-heading'
     const codexWorkspaceListId = 'xcodex-remote-codex-workspace-list'
@@ -158,11 +161,13 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const opencodeWorkspaceHeadingId = 'xcodex-remote-opencode-workspace-heading'
     const claudeWorkspaceHeadingId = 'xcodex-remote-claude-workspace-heading'
     const hermesWorkspaceHeadingId = 'xcodex-remote-hermes-workspace-heading'
+    const qoderWorkspaceHeadingId = 'xcodex-remote-qoder-workspace-heading'
     const antigravityWorkspaceListId = 'xcodex-remote-antigravity-workspace-list'
     const piWorkspaceListId = 'xcodex-remote-pi-workspace-list'
     const opencodeWorkspaceListId = 'xcodex-remote-opencode-workspace-list'
     const claudeWorkspaceListId = 'xcodex-remote-claude-workspace-list'
     const hermesWorkspaceListId = 'xcodex-remote-hermes-workspace-list'
+    const qoderWorkspaceListId = 'xcodex-remote-qoder-workspace-list'
     const [busy, setBusy] = React.useState(false)
     // Remain undecided until local credentials or an explicit auth rejection
     // establish that login is required. Network failures are not sign-outs.
@@ -398,6 +403,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setOpencodeWorkspaces([])
       setClaudeWorkspaces([])
       setHermesWorkspaces([])
+      setQoderWorkspaces([])
       setShowAllWorkspaces(false)
       setShowAllCodexWorkspaces(false)
       setShowAllCursorWorkspaces(false)
@@ -406,6 +412,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setShowAllOpencodeWorkspaces(false)
       setShowAllClaudeWorkspaces(false)
       setShowAllHermesWorkspaces(false)
+      setShowAllQoderWorkspaces(false)
       try {
         const result = await runConnectHostProgress(
           status?.preferredTransports,
@@ -426,7 +433,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             // together keeps an unavailable or slow ACP backend from delaying
             // CodeX discovery and the picker transition.
             const [nextCodexWorkspaces, nextCursorWorkspaces, nextAntigravityWorkspaces,
-              nextPiWorkspaces, nextOpencodeWorkspaces, nextClaudeWorkspaces, nextHermesWorkspaces, nextStatus] = await Promise.all([
+              nextPiWorkspaces, nextOpencodeWorkspaces, nextClaudeWorkspaces, nextHermesWorkspaces, nextQoderWorkspaces, nextStatus] = await Promise.all([
               props.control<CodexWorkspaceView[]>('codex.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
               props.control<CursorWorkspaceView[]>('cursor.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
               props.control<CursorWorkspaceView[]>('antigravity.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
@@ -434,6 +441,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               props.control<CursorWorkspaceView[]>('opencode.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
               props.control<CursorWorkspaceView[]>('claude.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
               props.control<CursorWorkspaceView[]>('hermes.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
+              props.control<CursorWorkspaceView[]>('qoder.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
               props.control<RemoteStatus>('status').catch(() => undefined),
             ])
             if (nextStatus !== undefined) setStatus(nextStatus)
@@ -446,6 +454,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               opencodeWorkspaces: nextOpencodeWorkspaces,
               claudeWorkspaces: nextClaudeWorkspaces,
               hermesWorkspaces: nextHermesWorkspaces,
+              qoderWorkspaces: nextQoderWorkspaces,
               status: nextStatus,
             }
           },
@@ -459,6 +468,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
         setOpencodeWorkspaces(result.opencodeWorkspaces)
         setClaudeWorkspaces(result.claudeWorkspaces)
         setHermesWorkspaces(result.hermesWorkspaces)
+        setQoderWorkspaces(result.qoderWorkspaces)
         setWorkspaceBackend('harness')
         setCodexWorkspaceId(undefined)
         setCursorWorkspaceId(undefined)
@@ -467,6 +477,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
         setOpencodeWorkspaceId(undefined)
         setClaudeWorkspaceId(undefined)
         setHermesWorkspaceId(undefined)
+        setQoderWorkspaceId(undefined)
         setSelectedHost(host)
         setPath('')
         setAddingWorkspace(false)
@@ -498,6 +509,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
         setOpencodeWorkspaceId(undefined)
         setClaudeWorkspaceId(undefined)
         setHermesWorkspaceId(undefined)
+        setQoderWorkspaceId(undefined)
         setPath(listing.path)
       } catch (reason) {
         setError(connectionErrorMessageFor(reason, t))
@@ -506,7 +518,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       }
     }
 
-    const startAddingWorkspace = (backend: 'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes'): void => {
+    const startAddingWorkspace = (backend: 'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes' | 'qoder'): void => {
       setAddingWorkspace(true)
       setWorkspaceBackend(backend)
       setCodexWorkspaceId(undefined)
@@ -516,6 +528,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setOpencodeWorkspaceId(undefined)
       setClaudeWorkspaceId(undefined)
       setHermesWorkspaceId(undefined)
+      setQoderWorkspaceId(undefined)
       setShowAllWorkspaces(false)
       setShowAllCodexWorkspaces(false)
       setShowAllCursorWorkspaces(false)
@@ -524,6 +537,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setShowAllOpencodeWorkspaces(false)
       setShowAllClaudeWorkspaces(false)
       setShowAllHermesWorkspaces(false)
+      setShowAllQoderWorkspaces(false)
       setDirectory(undefined)
       setPath('')
       void browseDirectory()
@@ -539,6 +553,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setOpencodeWorkspaceId(undefined)
       setClaudeWorkspaceId(undefined)
       setHermesWorkspaceId(undefined)
+      setQoderWorkspaceId(undefined)
       setDirectory(undefined)
       setPath('')
     }
@@ -567,6 +582,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setOpencodeWorkspaces([])
           setClaudeWorkspaces([])
           setHermesWorkspaces([])
+          setQoderWorkspaces([])
           setShowAllWorkspaces(false)
           setShowAllCodexWorkspaces(false)
           setShowAllCursorWorkspaces(false)
@@ -575,6 +591,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setShowAllOpencodeWorkspaces(false)
           setShowAllClaudeWorkspaces(false)
           setShowAllHermesWorkspaces(false)
+          setShowAllQoderWorkspaces(false)
           setWorkspaceBackend('harness')
           setCodexWorkspaceId(undefined)
           setCursorWorkspaceId(undefined)
@@ -583,6 +600,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setOpencodeWorkspaceId(undefined)
           setClaudeWorkspaceId(undefined)
           setHermesWorkspaceId(undefined)
+          setQoderWorkspaceId(undefined)
           setPath('')
           setAddingWorkspace(false)
           setDirectory(undefined)
@@ -610,6 +628,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setOpencodeWorkspaces([])
           setClaudeWorkspaces([])
           setHermesWorkspaces([])
+          setQoderWorkspaces([])
           setShowAllWorkspaces(false)
           setShowAllCodexWorkspaces(false)
           setShowAllCursorWorkspaces(false)
@@ -618,6 +637,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setShowAllOpencodeWorkspaces(false)
           setShowAllClaudeWorkspaces(false)
           setShowAllHermesWorkspaces(false)
+          setShowAllQoderWorkspaces(false)
           setWorkspaceBackend('harness')
           setCodexWorkspaceId(undefined)
           setCursorWorkspaceId(undefined)
@@ -626,6 +646,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setOpencodeWorkspaceId(undefined)
           setClaudeWorkspaceId(undefined)
           setHermesWorkspaceId(undefined)
+          setQoderWorkspaceId(undefined)
           setPath('')
           setAddingWorkspace(false)
           setDirectory(undefined)
@@ -657,6 +678,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               setOpencodeWorkspaces([])
               setClaudeWorkspaces([])
               setHermesWorkspaces([])
+              setQoderWorkspaces([])
               setShowAllWorkspaces(false)
               setShowAllCodexWorkspaces(false)
               setShowAllCursorWorkspaces(false)
@@ -665,6 +687,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               setShowAllOpencodeWorkspaces(false)
               setShowAllClaudeWorkspaces(false)
               setShowAllHermesWorkspaces(false)
+              setShowAllQoderWorkspaces(false)
               setWorkspaceBackend('harness')
               setCodexWorkspaceId(undefined)
               setCursorWorkspaceId(undefined)
@@ -673,6 +696,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               setOpencodeWorkspaceId(undefined)
               setClaudeWorkspaceId(undefined)
               setHermesWorkspaceId(undefined)
+              setQoderWorkspaceId(undefined)
               setPath('')
               setAddingWorkspace(false)
               setDirectory(undefined)
@@ -694,6 +718,8 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                 .then(w => setClaudeWorkspaces(w)).catch(() => undefined)
               void props.control<CursorWorkspaceView[]>('hermes.workspaces.list', { targetDeviceId: nextSelectedHost.deviceId })
                 .then(w => setHermesWorkspaces(w)).catch(() => undefined)
+              void props.control<CursorWorkspaceView[]>('qoder.workspaces.list', { targetDeviceId: nextSelectedHost.deviceId })
+                .then(w => setQoderWorkspaces(w)).catch(() => undefined)
             }
           }
         } catch (reason) {
@@ -714,6 +740,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             setOpencodeWorkspaces([])
             setClaudeWorkspaces([])
             setHermesWorkspaces([])
+            setQoderWorkspaces([])
             setShowAllWorkspaces(false)
             setShowAllCodexWorkspaces(false)
             setShowAllCursorWorkspaces(false)
@@ -722,6 +749,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             setShowAllOpencodeWorkspaces(false)
             setShowAllClaudeWorkspaces(false)
             setShowAllHermesWorkspaces(false)
+            setShowAllQoderWorkspaces(false)
             setWorkspaceBackend('harness')
             setCodexWorkspaceId(undefined)
             setCursorWorkspaceId(undefined)
@@ -730,6 +758,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             setOpencodeWorkspaceId(undefined)
             setClaudeWorkspaceId(undefined)
             setHermesWorkspaceId(undefined)
+            setQoderWorkspaceId(undefined)
             setPath('')
             setAddingWorkspace(false)
             setDirectory(undefined)
@@ -756,6 +785,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setShowAllOpencodeWorkspaces(false)
       setShowAllClaudeWorkspaces(false)
       setShowAllHermesWorkspaces(false)
+      setShowAllQoderWorkspaces(false)
       setOpen(true)
       await refreshRemote()
     }
@@ -791,6 +821,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setOpencodeWorkspaces([])
       setClaudeWorkspaces([])
       setHermesWorkspaces([])
+      setQoderWorkspaces([])
       setShowAllWorkspaces(false)
       setShowAllCodexWorkspaces(false)
       setShowAllCursorWorkspaces(false)
@@ -799,6 +830,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setShowAllOpencodeWorkspaces(false)
       setShowAllClaudeWorkspaces(false)
       setShowAllHermesWorkspaces(false)
+      setShowAllQoderWorkspaces(false)
       setWorkspaceBackend('harness')
       setCodexWorkspaceId(undefined)
       setCursorWorkspaceId(undefined)
@@ -807,6 +839,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setOpencodeWorkspaceId(undefined)
       setClaudeWorkspaceId(undefined)
       setHermesWorkspaceId(undefined)
+      setQoderWorkspaceId(undefined)
       setDirectory(undefined)
       setPath('')
       setAddingWorkspace(false)
@@ -944,6 +977,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
         setOpencodeWorkspaces([])
         setClaudeWorkspaces([])
         setHermesWorkspaces([])
+        setQoderWorkspaces([])
         setDirectory(undefined)
         setPath('')
         setPassword('')
@@ -968,7 +1002,8 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       | { backend: 'pi'; path: string; workspaceId?: string }
       | { backend: 'opencode'; path: string; workspaceId?: string }
       | { backend: 'claude'; path: string; workspaceId?: string }
-      | { backend: 'hermes'; path: string; workspaceId?: string }): Promise<void> => {
+      | { backend: 'hermes'; path: string; workspaceId?: string }
+      | { backend: 'qoder'; path: string; workspaceId?: string }): Promise<void> => {
       const targetBackend = selection?.backend ?? workspaceBackend
       const targetPath = (selection?.path ?? path).trim()
       const targetCodexWorkspaceId = selection?.backend === 'codex'
@@ -992,6 +1027,9 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       const targetHermesWorkspaceId = selection?.backend === 'hermes'
         ? selection.workspaceId
         : selection === undefined ? hermesWorkspaceId : undefined
+      const targetQoderWorkspaceId = selection?.backend === 'qoder'
+        ? selection.workspaceId
+        : selection === undefined ? qoderWorkspaceId : undefined
       const createWorkspace = selection === undefined && addingWorkspace
       if (selectedHost === undefined
         || targetPath === ''
@@ -1015,7 +1053,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             ? (() => {
               const workspaceId = { cursor: targetCursorWorkspaceId, antigravity: targetAntigravityWorkspaceId,
                 pi: targetPiWorkspaceId, opencode: targetOpencodeWorkspaceId, claude: targetClaudeWorkspaceId,
-                hermes: targetHermesWorkspaceId }[targetBackend]
+                hermes: targetHermesWorkspaceId, qoder: targetQoderWorkspaceId }[targetBackend]
               return createWorkspace || workspaceId === undefined
                 ? props.control<RemoteStatus>(`${targetBackend}.workspace.create`, { targetDeviceId: selectedHost.deviceId, path: targetPath })
                 : props.control<RemoteStatus>(`${targetBackend}.workspace.open`, { targetDeviceId: selectedHost.deviceId, workspaceId })
@@ -1050,6 +1088,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const visibleOpencodeWorkspaces = showAllOpencodeWorkspaces ? opencodeWorkspaces : opencodeWorkspaces.slice(0, 3)
     const visibleClaudeWorkspaces = showAllClaudeWorkspaces ? claudeWorkspaces : claudeWorkspaces.slice(0, 3)
     const visibleHermesWorkspaces = showAllHermesWorkspaces ? hermesWorkspaces : hermesWorkspaces.slice(0, 3)
+    const visibleQoderWorkspaces = showAllQoderWorkspaces ? qoderWorkspaces : qoderWorkspaces.slice(0, 3)
     // Runtime features already validate both negotiated capabilities and
     // workspace readiness, including the existing CodeX legacy fallback.
     const codexAvailable = status?.remoteFeatures?.codex === true
@@ -1059,6 +1098,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const opencodeAvailable = status?.remoteFeatures?.opencode === true
     const claudeAvailable = status?.remoteFeatures?.claude === true
     const hermesAvailable = status?.remoteFeatures?.hermes === true
+    const qoderAvailable = status?.remoteFeatures?.qoder === true
     // The status payload crosses the loopback SSE wire; a malformed update
     // field reads as "no update info" rather than feeding render-time parsing.
     const rawUpdate = status?.update
@@ -1385,7 +1425,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                             ? 'addAntigravityWorkspace'
                             : workspaceBackend === 'pi'
                               ? 'addPiWorkspace'
-                              : workspaceBackend === 'claude' ? 'addClaudeWorkspace' : workspaceBackend === 'hermes' ? 'addHermesWorkspace'
+                              : workspaceBackend === 'claude' ? 'addClaudeWorkspace' : workspaceBackend === 'hermes' ? 'addHermesWorkspace' : workspaceBackend === 'qoder' ? 'addQoderWorkspace'
                               : workspaceBackend === 'opencode'
                                 ? 'addOpencodeWorkspace'
                                 : 'addRemoteWorkspace'
@@ -1530,6 +1570,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                               setOpencodeWorkspaceId(undefined)
                               setClaudeWorkspaceId(undefined)
                               setHermesWorkspaceId(undefined)
+                              setQoderWorkspaceId(undefined)
                               setPath(workspace.path)
                             },
                             onDoubleClick: () => void openWorkspace({
@@ -1583,6 +1624,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                               setOpencodeWorkspaceId(undefined)
                               setClaudeWorkspaceId(undefined)
                               setHermesWorkspaceId(undefined)
+                              setQoderWorkspaceId(undefined)
                               setCodexWorkspaceId(undefined)
                               setCursorWorkspaceId(undefined)
                               setPath(workspace.path)
@@ -1689,6 +1731,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                               setPiWorkspaceId(undefined)
                               setClaudeWorkspaceId(undefined)
                               setHermesWorkspaceId(undefined)
+                              setQoderWorkspaceId(undefined)
                               setAntigravityWorkspaceId(undefined)
                               setCodexWorkspaceId(undefined)
                               setCursorWorkspaceId(undefined)
@@ -1742,6 +1785,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                               setWorkspaceBackend('hermes')
                               setClaudeWorkspaceId(undefined)
                               setHermesWorkspaceId(workspace.workspaceId)
+                              setQoderWorkspaceId(undefined)
                               setPiWorkspaceId(undefined)
                               setOpencodeWorkspaceId(undefined)
                               setAntigravityWorkspaceId(undefined)
@@ -1764,6 +1808,62 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                           'aria-controls': hermesWorkspaceListId,
                           'aria-label': t('showAllHermesWorkspaces'),
                           onClick: () => setShowAllHermesWorkspaces(true),
+                        }, React.createElement('span', { 'aria-hidden': true }, '…'))),
+                      !qoderAvailable ? null : React.createElement('section', { className: 'xcodexRemoteCodexWorkspaceGroup' },
+                        React.createElement('div', {
+                          id: qoderWorkspaceHeadingId,
+                          className: 'xcodexRemoteWorkspaceSourceHeading',
+                        },
+                          React.createElement('span', { className: 'xcodexRemoteWorkspaceSourceText' }, React.createElement('strong', null, t('qoderVirtualWorkspace'))),
+                          React.createElement('button', {
+                            type: 'button',
+                            className: 'xcodexRemoteAddWorkspace',
+                            disabled: busy,
+                            title: t('addQoderWorkspace'),
+                            'aria-label': t('addQoderWorkspace'),
+                            onClick: () => startAddingWorkspace('qoder'),
+                          }, React.createElement('svg', {
+                            className: 'xcodexRemoteAddWorkspaceIcon', viewBox: '0 0 16 16', 'aria-hidden': true, focusable: false,
+                          }, React.createElement('path', { d: 'M8 3v10M3 8h10', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' })))),
+                        React.createElement('div', {
+                          id: qoderWorkspaceListId,
+                          className: 'xcodexRemoteDirectoryList xcodexRemoteCodexWorkspaceList',
+                          'aria-labelledby': qoderWorkspaceHeadingId,
+                        }, visibleQoderWorkspaces.length === 0
+                          ? React.createElement('p', null, t('noQoderWorkspaces'))
+                          : visibleQoderWorkspaces.map(workspace => React.createElement('button', {
+                            type: 'button',
+                            key: workspace.workspaceId,
+                            disabled: busy,
+                            className: workspaceBackend === 'qoder' && qoderWorkspaceId === workspace.workspaceId ? 'isSelected' : '',
+                            'aria-pressed': workspaceBackend === 'qoder' && qoderWorkspaceId === workspace.workspaceId,
+                            onClick: () => {
+                              setWorkspaceBackend('qoder')
+                              setClaudeWorkspaceId(undefined)
+                              setHermesWorkspaceId(undefined)
+                              setQoderWorkspaceId(workspace.workspaceId)
+                              setPiWorkspaceId(undefined)
+                              setOpencodeWorkspaceId(undefined)
+                              setAntigravityWorkspaceId(undefined)
+                              setCodexWorkspaceId(undefined)
+                              setCursorWorkspaceId(undefined)
+                              setPath(workspace.path)
+                            },
+                            onDoubleClick: () => void openWorkspace({
+                              backend: 'qoder',
+                              path: workspace.path,
+                              workspaceId: workspace.workspaceId,
+                            }),
+                          }, React.createElement('img', { className: 'xcodexRemoteWorkspaceIcon', src: deepSeekWorkspaceIcon, alt: '', 'aria-hidden': true }),
+                            React.createElement('span', null, workspace.title),
+                            React.createElement('small', null, `${workspace.path} · ${workspace.sessionCount}`)))),
+                        qoderWorkspaces.length <= 3 || showAllQoderWorkspaces ? null : React.createElement('button', {
+                          type: 'button',
+                          className: 'xcodexRemoteWorkspaceMore',
+                          disabled: busy,
+                          'aria-controls': qoderWorkspaceListId,
+                          'aria-label': t('showAllQoderWorkspaces'),
+                          onClick: () => setShowAllQoderWorkspaces(true),
                         }, React.createElement('span', { 'aria-hidden': true }, '…'))),
                       !claudeAvailable ? null : React.createElement('section', { className: 'xcodexRemoteCodexWorkspaceGroup' },
                         React.createElement('div', {
@@ -1797,6 +1897,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                               setWorkspaceBackend('claude')
                               setClaudeWorkspaceId(workspace.workspaceId)
                               setHermesWorkspaceId(undefined)
+                              setQoderWorkspaceId(undefined)
                               setPiWorkspaceId(undefined)
                               setOpencodeWorkspaceId(undefined)
                               setAntigravityWorkspaceId(undefined)
@@ -1831,7 +1932,8 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                         || !addingWorkspace && workspaceBackend === 'pi' && piWorkspaceId === undefined && path === ''
                         || !addingWorkspace && workspaceBackend === 'opencode' && opencodeWorkspaceId === undefined && path === ''
                         || !addingWorkspace && workspaceBackend === 'claude' && claudeWorkspaceId === undefined && path === ''
-                        || !addingWorkspace && workspaceBackend === 'hermes' && hermesWorkspaceId === undefined && path === '',
+                        || !addingWorkspace && workspaceBackend === 'hermes' && hermesWorkspaceId === undefined && path === ''
+                        || !addingWorkspace && workspaceBackend === 'qoder' && qoderWorkspaceId === undefined && path === '',
                       onClick: () => void openWorkspace(),
                     }, t(busy ? 'openingWorkspace' : addingWorkspace ? 'confirmAddWorkspace' : 'openWorkspace')))))),
           notice === undefined ? null : React.createElement('p', { className: 'xcodexRemoteNotice', role: 'status' }, notice),

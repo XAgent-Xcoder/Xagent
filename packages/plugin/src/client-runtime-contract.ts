@@ -30,6 +30,7 @@ export interface RemoteHostFeatures {
   opencode: boolean
   claude?: boolean
   hermes?: boolean
+  qoder?: boolean
   acpModelLoadsSession?: boolean
   workspaceTypes?: readonly RemoteWorkspaceTypeDescription[]
   pluginRoute: boolean
@@ -88,7 +89,7 @@ export interface RemoteWorkspaceView {
 export interface RemoteWorkspaceSelection {
   targetDeviceId: string
   workspaceId: string
-  backend?: 'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes'
+  backend?: 'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes' | 'qoder'
   sessionId?: string
 }
 

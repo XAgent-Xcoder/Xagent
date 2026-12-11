@@ -14,6 +14,7 @@ export function remoteHostFeatures(clientVersion?: string): RemoteHostFeatures {
     cursor: false,
     antigravity: false,
     opencode: false,
+    qoder: false,
     pluginRoute: false,
   }
 }
@@ -49,12 +50,13 @@ export async function probeRemoteHostFeatures(
   const claude = available('claude', 'agent.acp.claude.v1')
   const opencode = available('opencode', 'agent.acp.opencode.v1')
   const hermes = available('hermes', 'agent.acp.hermes.v1')
+  const qoder = available('qoder', 'agent.acp.qoder.v1')
   if (remoteV1 && remoteV3) {
     throw new ClientModeError('INVALID_MESSAGE', 'The remote Host advertised conflicting Harness Session formats.')
   }
   const sessionFormat = remoteV3 ? 3 as const : undefined
   const remoteGateway = remoteV3 || remoteV1
-  if (!remoteGateway && !codex && !cursor && !antigravity && !pi && !opencode && !claude && !hermes) {
+  if (!remoteGateway && !codex && !cursor && !antigravity && !pi && !opencode && !claude && !hermes && !qoder) {
     throw new ClientModeError('FEATURE_NOT_SUPPORTED', 'The remote Host exposes no supported Harness transport.')
   }
   return {
@@ -70,7 +72,8 @@ export async function probeRemoteHostFeatures(
     opencode,
     claude,
     ...(hermes ? { hermes: true } : {}),
-    ...(capabilities.has('agent.acp.antigravity.model-load.v1') ? { acpModelLoadsSession: true } : {}),
+    ...(qoder ? { qoder: true } : {}),
+    ...((capabilities.has('agent.acp.antigravity.model-load.v1') || capabilities.has('agent.acp.qoder.model-load.v1')) ? { acpModelLoadsSession: true } : {}),
     ...(workspaceTypes === undefined ? {} : { workspaceTypes }),
     pluginRoute: capabilities.has('plugin.route.v1'),
   }

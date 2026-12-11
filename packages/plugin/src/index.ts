@@ -296,7 +296,7 @@ async function activate(
     }
     const ownership = process.platform === 'linux' ? new ManagedProcessOwnership(join(`${defaultIdentityDirectory}-agent-sessions`, scopeKey, 'process-ownership'), { exclusiveHostLockHeld: true }) : undefined
     const launches = new ManagedLaunchRegistry({ profiles: config.managedAgents.profiles }, undefined, ownership ? input => ownership.forSession(input) : undefined)
-    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches), () => {
+    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches, config.managedAgents.agents ?? []), () => {
       const status = runtime?.hostStatus()
       if (!status?.authorized || !status.account || !status.deviceId || status.accountRequired) return undefined
       return { ownerId: createHash('sha256').update(`${config.serverUrl}:${status.account}`).digest('hex'), hostId: status.deviceId }

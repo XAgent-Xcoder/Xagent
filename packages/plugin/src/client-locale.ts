@@ -223,6 +223,7 @@ export const en = {
   addOpencodeWorkspace: 'Add OpenCode workspace',
   addClaudeWorkspace: 'Add Claude workspace',
   addHermesWorkspace: 'Add Hermes workspace',
+  addQoderWorkspace: 'Add Qoder workspace',
   noCodexWorkspaces: 'No CodeX workspaces yet.',
   noCursorWorkspaces: 'No Cursor workspaces yet. Add a project directory to start.',
   noAntigravityWorkspaces: 'No Antigravity workspaces yet. Add a project directory to start.',
@@ -230,6 +231,7 @@ export const en = {
   noOpencodeWorkspaces: 'No OpenCode workspaces yet. Add a project directory to start.',
   noClaudeWorkspaces: 'No Claude workspaces yet. Add a project directory to start.',
   noHermesWorkspaces: 'No Hermes workspaces yet. Add a project directory to start.',
+  noQoderWorkspaces: 'No Qoder workspaces yet. Add a project directory to start.',
   cancelAddWorkspace: 'Cancel',
   confirmAddWorkspace: 'Add and open',
   showAllWorkspaces: 'Show all DSH workspaces',
@@ -240,6 +242,7 @@ export const en = {
   showAllOpencodeWorkspaces: 'Show all OpenCode workspaces',
   showAllClaudeWorkspaces: 'Show all Claude workspaces',
   showAllHermesWorkspaces: 'Show all Hermes workspaces',
+  showAllQoderWorkspaces: 'Show all Qoder workspaces',
   remoteModeLabel: 'Remote mode · {name}',
   remoteNetworkP2p: 'P2P',
   remoteNetworkTurn: 'TURN',
@@ -360,6 +363,7 @@ export const en = {
   opencodeVirtualWorkspace: 'OpenCode virtual workspace',
   claudeVirtualWorkspace: 'Claude virtual workspace',
   hermesVirtualWorkspace: 'Hermes virtual workspace',
+  qoderVirtualWorkspace: 'Qoder virtual workspace',
   codexVirtualSessions: 'Sessions',
 } as const
 
@@ -585,6 +589,7 @@ export const zh: Record<keyof typeof en, string> = {
   addOpencodeWorkspace: '添加 OpenCode 工作区',
   addClaudeWorkspace: '添加 Claude 工作区',
   addHermesWorkspace: '添加 Hermes 工作区',
+  addQoderWorkspace: '添加 Qoder 工作区',
   noCodexWorkspaces: '还没有 CodeX 工作区。',
   noCursorWorkspaces: '还没有 Cursor 工作区。添加项目目录即可开始。',
   noAntigravityWorkspaces: '还没有 Antigravity 工作区。添加项目目录即可开始。',
@@ -592,6 +597,7 @@ export const zh: Record<keyof typeof en, string> = {
   noOpencodeWorkspaces: '还没有 OpenCode 工作区。添加项目目录即可开始。',
   noClaudeWorkspaces: '还没有 Claude 工作区。添加项目目录即可开始。',
   noHermesWorkspaces: '还没有 Hermes 工作区。添加项目目录即可开始。',
+  noQoderWorkspaces: '还没有 Qoder 工作区。添加项目目录即可开始。',
   cancelAddWorkspace: '取消',
   confirmAddWorkspace: '确认并打开',
   showAllWorkspaces: '显示全部 DSH 工作区',
@@ -602,6 +608,7 @@ export const zh: Record<keyof typeof en, string> = {
   showAllOpencodeWorkspaces: '显示全部 OpenCode 工作区',
   showAllClaudeWorkspaces: '显示全部 Claude 工作区',
   showAllHermesWorkspaces: '显示全部 Hermes 工作区',
+  showAllQoderWorkspaces: '显示全部 Qoder 工作区',
   remoteModeLabel: '远程模式 · {name}',
   remoteNetworkP2p: 'P2P',
   remoteNetworkTurn: 'TURN',
@@ -722,6 +729,7 @@ export const zh: Record<keyof typeof en, string> = {
   opencodeVirtualWorkspace: 'OpenCode 工作区',
   claudeVirtualWorkspace: 'Claude 工作区',
   hermesVirtualWorkspace: 'Hermes 工作区',
+  qoderVirtualWorkspace: 'Qoder 工作区',
   codexVirtualSessions: 'Sessions',
 }
 

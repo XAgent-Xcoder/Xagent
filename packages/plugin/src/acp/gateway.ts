@@ -20,6 +20,7 @@ import { ClaudeAcpClient } from './adapters/claude-process.js'
 import { HermesAcpClient } from './adapters/hermes-process.js'
 import { PiAcpClient } from './adapters/pi-process.js'
 import { AntigravityAcpClient } from './adapters/antigravity-process.js'
+import { QoderAcpClient } from './adapters/qoder-process.js'
 import { OpencodeAcpClient, OpencodeAcpError } from './adapters/opencode-process.js'
 import {
   ACP_METHOD_ALLOWLIST,
@@ -37,8 +38,8 @@ const BACKEND_STABLE_MS = 30_000
 
 const DEFAULT_RESTART_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
 /** Backends that expose a Host-side session catalog (session/list) and replayed history. */
-type CatalogBackend = 'pi' | 'claude' | 'opencode' | 'hermes'
-const CATALOG_BACKENDS: ReadonlySet<string> = new Set<CatalogBackend>(['pi', 'claude', 'opencode', 'hermes'])
+type CatalogBackend = 'pi' | 'claude' | 'opencode' | 'hermes' | 'qoder'
+const CATALOG_BACKENDS: ReadonlySet<string> = new Set<CatalogBackend>(['pi', 'claude', 'opencode', 'hermes', 'qoder'])
 const isCatalogBackend = (value: unknown): value is CatalogBackend => typeof value === 'string' && CATALOG_BACKENDS.has(value)
 const ACP_DIRECTORY_ENTRY_LIMIT = 500
 const MAX_BUFFERED_ACP_FRAMES = 200
@@ -152,6 +153,9 @@ export class AcpRemoteGateway {
       if (backend.id === 'antigravity') {
         return new AntigravityAcpClient(binary, targetLogger, undefined, { args: backend.args, cwd: backend.cwd })
       }
+      if (backend.id === 'qoder') {
+        return new QoderAcpClient(binary, targetLogger, undefined, { args: backend.args, cwd: backend.cwd })
+      }
       if (backend.id === 'claude') return new ClaudeAcpClient(binary, targetLogger, undefined, { args: backend.args, cwd: backend.cwd })
       if (backend.id === 'hermes') return new HermesAcpClient(binary, targetLogger, undefined, { args: backend.args, cwd: backend.cwd })
       if (backend.id === 'pi') return new PiAcpClient(binary, targetLogger, { args: backend.args, cwd: backend.cwd })
@@ -168,7 +172,7 @@ export class AcpRemoteGateway {
   /** Only implemented adapters are advertised; registry entries never select an adapter by executable name. */
   enabledBackends(): string[] {
     if (!this.config.enabled) return []
-    return this.config.backends.filter(item => item.enabled && ['antigravity', 'cursor', 'pi', 'claude', 'opencode', 'hermes'].includes(item.id)).map(item => item.id)
+    return this.config.backends.filter(item => item.enabled && ['antigravity', 'cursor', 'pi', 'claude', 'opencode', 'hermes', 'qoder'].includes(item.id)).map(item => item.id)
   }
 
   start(): Promise<void> {
@@ -231,17 +235,17 @@ export class AcpRemoteGateway {
     const bridge = new AcpPeerBridge(this, context, publish, this.logger)
     this.peers.set(context.connectionId, bridge)
     const workspaceBridge = new WorkspaceBridge(async rawId => {
-      const match = rawId.match(/^(acp|cursor|pi|opencode|claude|hermes):(.+)$/)
+      const match = rawId.match(/^(acp|cursor|pi|opencode|claude|hermes|qoder):(.+)$/)
       const session = match ? this.sessionCwds.get(match[2]!) : undefined
       const backend = match?.[1] === 'acp' ? 'antigravity' : match?.[1] === 'pi' ? 'pi' : match?.[1] === 'opencode' ? 'opencode'
-        : match?.[1] === 'claude' ? 'claude' : match?.[1] === 'hermes' ? 'hermes' : 'cursor'
+        : match?.[1] === 'claude' ? 'claude' : match?.[1] === 'hermes' ? 'hermes' : match?.[1] === 'qoder' ? 'qoder' : 'cursor'
       if (!session || session.backend !== backend) throw new RpcError('ACP_WORKSPACE_UNAVAILABLE', 'The ACP session has no trusted workspace.')
       this.requireAcp(backend)
       this.requireSessionOwner(context.connectionId, match![2]!)
       return session.cwd
     }, this.terminalEnabled, this.workspaceState, this.terminalSpawner, {
-      domain: 'ACP', owns: value => typeof value === 'string' && /^(acp|cursor|pi|opencode|claude|hermes):/.test(value),
-      parse: value => typeof value === 'string' && /^(acp|cursor|pi|opencode|claude|hermes):[A-Za-z0-9_-]{1,240}$/.test(value)
+      domain: 'ACP', owns: value => typeof value === 'string' && /^(acp|cursor|pi|opencode|claude|hermes|qoder):/.test(value),
+      parse: value => typeof value === 'string' && /^(acp|cursor|pi|opencode|claude|hermes|qoder):[A-Za-z0-9_-]{1,240}$/.test(value)
         ? { sessionId: value, nativeId: value } : undefined,
     })
     this.workspaceTools.set(context.connectionId, new AcpWorkspaceTools(workspaceBridge,
@@ -296,12 +300,12 @@ export class AcpRemoteGateway {
     })
 
     if (typeof call.params.backend === 'string') {
-      const prefix = typeof call.params.sessionId === 'string' ? /^(acp|cursor|pi|claude|opencode|hermes):/.exec(call.params.sessionId)?.[1] : undefined
+      const prefix = typeof call.params.sessionId === 'string' ? /^(acp|cursor|pi|claude|opencode|hermes|qoder):/.exec(call.params.sessionId)?.[1] : undefined
       if (prefix && (prefix === 'acp' ? 'antigravity' : prefix) !== call.params.backend) {
         throw new RpcError('INVALID_MESSAGE', 'The ACP session backend does not match.')
       }
       const sessionId = call.method === 'dsh/sessionHistory'
-        ? String(call.params.sessionId).replace(/^(acp|cursor|pi|claude|opencode|hermes):/, '')
+        ? String(call.params.sessionId).replace(/^(acp|cursor|pi|claude|opencode|hermes|qoder):/, '')
         : sessionIdFromParams(call.method, call.params)
       const boundBackend = sessionId === undefined ? undefined : this.sessionBackends.get(sessionId)
       if (boundBackend !== undefined && boundBackend !== call.params.backend) {
@@ -464,7 +468,9 @@ export class AcpRemoteGateway {
           ? rawSessionId.slice('cursor:'.length)
           : rawSessionId.startsWith('opencode:')
             ? rawSessionId.slice('opencode:'.length)
-            : rawSessionId
+            : rawSessionId.startsWith('qoder:')
+              ? rawSessionId.slice('qoder:'.length)
+              : rawSessionId
       const boundBackend = this.sessionBackends.get(conversationId)
       const backend = typeof call.params.backend === 'string' ? call.params.backend : boundBackend ?? this.defaultBackend()
       if ((boundBackend !== undefined && boundBackend !== backend)
@@ -473,6 +479,7 @@ export class AcpRemoteGateway {
         || (rawSessionId.startsWith('pi:') && backend !== 'pi')
         || (rawSessionId.startsWith('cursor:') && backend !== 'cursor')
         || (rawSessionId.startsWith('opencode:') && backend !== 'opencode')
+        || (rawSessionId.startsWith('qoder:') && backend !== 'qoder')
         || (rawSessionId.startsWith('acp:') && backend !== 'antigravity')) {
         throw new RpcError('INVALID_MESSAGE', 'The ACP session backend does not match.')
       }
@@ -864,7 +871,7 @@ export class AcpRemoteGateway {
 
   /** Trusted, connection-scoped authority for the dedicated workspace uploader. */
   resolveUploadWorkspace(connectionId: string, publicId: string): string {
-    const match = /^(acp|cursor|pi|opencode|claude|hermes):(.+)$/.exec(publicId)
+    const match = /^(acp|cursor|pi|opencode|claude|hermes|qoder):(.+)$/.exec(publicId)
     const backend = match?.[1] === 'acp' ? 'antigravity' : match?.[1]
     const session = match ? this.sessionCwds.get(match[2]!) : undefined
     if (!this.peers.has(connectionId) || !session || session.backend !== backend || this.closed) {
@@ -939,7 +946,7 @@ export class AcpRemoteGateway {
     if (this.closed) throw new RpcError('CURSOR_CLOSED', 'The ACP Remote domain is closed.')
     const previous = this.config
     const implemented = (value: ResolvedAcpConfig) => ({ enabled: value.enabled,
-      backends: value.backends.filter(item => ['cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes'].includes(item.id)) })
+      backends: value.backends.filter(item => ['cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes', 'qoder'].includes(item.id)) })
     this.config = config
     if (JSON.stringify(implemented(previous)) === JSON.stringify(implemented(config)) && this.pendingReconfiguration.size === 0) return
     this.clearBackendRestarts()
@@ -953,7 +960,7 @@ export class AcpRemoteGateway {
     const sessions = new Set([...this.sessionBackends].filter(([, backend]) => changed.has(backend)).map(([id]) => id))
     if (sessions.size > 0) await Promise.all([...this.peers.values()].map(peer => peer.failStreams('failed', sessions)))
     for (const [id, session] of this.sessionCwds) if (changed.has(session.backend)) this.sessionCwds.delete(id)
-    const terminalError = await this.workspaceState.dispose(sessionId => changed.has(sessionId.startsWith('acp:') ? 'antigravity' : sessionId.startsWith('pi:') ? 'pi' : sessionId.startsWith('opencode:') ? 'opencode' : sessionId.startsWith('claude:') ? 'claude' : sessionId.startsWith('hermes:') ? 'hermes' : 'cursor'))
+    const terminalError = await this.workspaceState.dispose(sessionId => changed.has(sessionId.startsWith('acp:') ? 'antigravity' : sessionId.startsWith('pi:') ? 'pi' : sessionId.startsWith('opencode:') ? 'opencode' : sessionId.startsWith('claude:') ? 'claude' : sessionId.startsWith('hermes:') ? 'hermes' : sessionId.startsWith('qoder:') ? 'qoder' : 'cursor'))
       .then(() => undefined, () => new RpcError('TERMINAL_CLEANUP_FAILED', 'Some ACP terminal processes could not be stopped. Save the backend settings again to retry.'))
     for (const id of sessions) {
       this.sessionOwners.delete(id)
@@ -1636,6 +1643,12 @@ export function cursorBinaryCandidates(configured: string): string[] {
       join(userHome, '.opencode', 'bin', 'opencode'),
       join(userHome, '.local', 'bin', 'opencode'),
       'opencode',
+    ]
+  }
+  if (configured === 'qoder' || configured === 'qodercli') {
+    return [
+      join(userHome, '.local', 'bin', 'qodercli'),
+      'qodercli',
     ]
   }
   return [configured]

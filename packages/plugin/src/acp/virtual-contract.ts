@@ -22,6 +22,7 @@ const SESSION_PREFIXES: Record<AcpCatalogBackend, string> = {
   opencode: OPENCODE_SESSION_PREFIX,
   claude: 'claude:',
   hermes: 'hermes:',
+  qoder: 'qoder:',
 }
 
 export type JsonRecord = Record<string, unknown>

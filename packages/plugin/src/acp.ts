@@ -33,6 +33,7 @@ export const DEFAULT_ACP_IDES: readonly AcpIdeConfig[] = [
   { id: 'cursor', command: 'agent', args: ['acp'] },
   { id: 'kimi', command: 'kimi', args: ['acp'] },
   { id: 'antigravity', command: 'agy', args: ['--input-format', 'stream-json', '--output-format', 'stream-json'] },
+  { id: 'qoder', command: 'qodercli', args: ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json'] },
 ]
 
 /** JSON-RPC stdio bridge for ACP agents (Cursor/Kimi/Antigravity). Codex is not an ACP backend; it uses the codex.app.* App Server protocol. */

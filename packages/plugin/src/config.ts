@@ -1,4 +1,5 @@
 import type { ManagedLaunchProfile } from './managed-agents/launch.js'
+import type { ManagedAgentSpec } from './managed-agents/agent-catalog.js'
 import { hostname } from 'node:os'
 import type { Volatile, VolatileSnapshot } from '@deepseek-ai/cordis'
 import s from '@deepseek-ai/schemastery'
@@ -7,7 +8,7 @@ import { z } from 'zod'
 export const DEFAULT_REMOTE_SERVER_URL = 'https://agent.xcodex.vip'
 
 export interface Config {
-  managedAgents?: { enabled?: boolean; idleTimeoutMs?: number; profiles?: ManagedLaunchProfile[] }
+  managedAgents?: { enabled?: boolean; idleTimeoutMs?: number; profiles?: ManagedLaunchProfile[]; agents?: ManagedAgentSpec[] }
   enabled?: boolean
   role?: 'host' | 'client' | 'both'
   serverUrl?: string
@@ -71,7 +72,7 @@ export interface ResolvedAcpConfig {
 }
 
 export interface ResolvedConfig {
-  managedAgents?: { enabled: boolean; idleTimeoutMs?: number; profiles?: ManagedLaunchProfile[] }
+  managedAgents?: { enabled: boolean; idleTimeoutMs?: number; profiles?: ManagedLaunchProfile[]; agents?: ManagedAgentSpec[] }
   enabled: boolean
   role: 'host' | 'client' | 'both'
   serverUrl?: string
@@ -111,7 +112,7 @@ export type ConfigInput = Config | VolatileSnapshot<Config>
  * the plain schema required by the namespace-registration API.
  */
 export const entryConfigSchema = s.object({
-  managedAgents: s.object({ enabled: s.boolean(), idleTimeoutMs: s.number(), profiles: s.array(s.object({ id: s.string(), label: s.string(), codexHome: s.string(), claudeConfigDir: s.string() })) }),
+  managedAgents: s.object({ enabled: s.boolean(), idleTimeoutMs: s.number(), profiles: s.array(s.object({ id: s.string(), label: s.string(), codexHome: s.string(), claudeConfigDir: s.string() })), agents: s.array(s.object({ id: s.string(), title: s.string(), icon: s.string(), command: s.string(), args: s.array(s.string()) })) }),
   enabled: s.boolean(),
   role: s.union(['host', 'client', 'both'] as const),
   serverUrl: s.string(),
@@ -169,7 +170,7 @@ const reconnectSchema = z.union([
 ])
 
 const configSchema = z.object({
-  managedAgents: z.object({ enabled: z.boolean().optional(), idleTimeoutMs: z.number().int().min(0).max(86400000).optional(), profiles: z.array(z.object({ id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/), label: z.string().min(1).max(128), codexHome: z.string().min(1).max(4096).optional(), claudeConfigDir: z.string().min(1).max(4096).optional() }).strict()).max(32).optional() }).strict().optional(),
+  managedAgents: z.object({ enabled: z.boolean().optional(), idleTimeoutMs: z.number().int().min(0).max(86400000).optional(), profiles: z.array(z.object({ id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/), label: z.string().min(1).max(128), codexHome: z.string().min(1).max(4096).optional(), claudeConfigDir: z.string().min(1).max(4096).optional() }).strict()).max(32).optional(), agents: z.array(z.object({ id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,31}$/i), title: z.string().min(1).max(128), icon: z.string().min(1).max(64).optional(), command: z.string().trim().min(1).max(4096), args: z.array(z.string().max(4096)).max(32).optional() }).strict()).max(64).optional() }).strict().optional(),
   enabled: z.boolean().optional(),
   role: z.enum(['host', 'client', 'both']).optional(),
   serverUrl: z.string().url().optional(),
@@ -224,7 +225,7 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     httpServerAllowlist,
     deviceName: parsed.deviceName ?? env.XCODEX_REMOTE_DEVICE_NAME ?? hostname(),
     hostControl: { enabled: parsed.hostControl?.enabled ?? true },
-    managedAgents: { enabled: parsed.managedAgents?.enabled ?? true, idleTimeoutMs: parsed.managedAgents?.idleTimeoutMs ?? 0, ...(parsed.managedAgents?.profiles ? { profiles: parsed.managedAgents.profiles } : {}) },
+    managedAgents: { enabled: parsed.managedAgents?.enabled ?? true, idleTimeoutMs: parsed.managedAgents?.idleTimeoutMs ?? 0, ...(parsed.managedAgents?.profiles ? { profiles: parsed.managedAgents.profiles } : {}), ...(parsed.managedAgents?.agents ? { agents: parsed.managedAgents.agents } : {}) },
     terminal: { enabled: parsed.terminal?.enabled ?? (env.XCODEX_REMOTE_TERMINAL_ENABLED === undefined || env.XCODEX_REMOTE_TERMINAL_ENABLED === 'true') },
     remoteTools: { enabled: parsed.remoteTools?.enabled ?? true },
     sidebar: { entry: parsed.sidebar?.entry === 'compact' ? 'compact' : 'standard' },
@@ -248,10 +249,10 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     },
     acp: {
       enabled: acpEnabled,
-      backends: [...new Set(['codex', 'cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes', ...(parsed.acp?.backends?.filter(item => item.id !== 'kimi').map(item => item.id) ?? [])])].map(id => {
+      backends: [...new Set(['codex', 'cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes', 'qoder', ...(parsed.acp?.backends?.filter(item => item.id !== 'kimi').map(item => item.id) ?? [])])].map(id => {
         const configured = parsed.acp?.backends?.find(item => item.id === id)
         const legacy = parsed.acp?.backend === id ? parsed.acp : undefined
-        const defaults: Record<string, string> = { codex: 'codex', cursor: 'agent', antigravity: 'agy', pi: 'pi-acp', claude: 'claude-agent-acp', opencode: 'opencode', hermes: 'hermes' }
+        const defaults: Record<string, string> = { codex: 'codex', cursor: 'agent', antigravity: 'agy', pi: 'pi-acp', claude: 'claude-agent-acp', opencode: 'opencode', hermes: 'hermes', qoder: 'qodercli' }
         const cursorCommand = id === 'codex' ? parsed.codex?.binary : id === 'cursor'
           ? parsed.cursor?.binary ?? env.XCODEX_REMOTE_CURSOR_BINARY ?? env.XCODEX_REMOTE_ACP_BINARY
           : undefined
@@ -265,7 +266,8 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
           command: configured?.command ?? legacy?.command ?? cursorCommand ?? defaults[id] ?? id,
           args: id === 'codex' ? ['app-server'] : configured?.args ?? legacy?.args
             ?? (id === 'pi' || id === 'claude' ? [] : id === 'hermes' ? ['acp']
-              : id === 'antigravity' ? ['--input-format', 'stream-json', '--output-format', 'stream-json'] : ['acp']),
+              : id === 'antigravity' ? ['--input-format', 'stream-json', '--output-format', 'stream-json']
+              : id === 'qoder' ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json'] : ['acp']),
           ...(cwd === undefined ? {} : { cwd }),
         }
       }),

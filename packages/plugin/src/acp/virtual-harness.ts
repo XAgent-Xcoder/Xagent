@@ -611,7 +611,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
         }
         // A failed history read is not a successful empty baseline; do not continue
         // a restored conversation until its authoritative history is available.
-        if (this.backend === 'pi' || this.backend === 'claude' || this.backend === 'opencode' || this.backend === 'hermes') throw error
+        if (this.backend === 'pi' || this.backend === 'claude' || this.backend === 'opencode' || this.backend === 'hermes' || this.backend === 'qoder') throw error
         // Preserve legacy AGY history availability behavior.
       }
     }
@@ -807,7 +807,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
         try {
           discovered = await this.client.listSessions(workspace.path, this.backend, 30)
         } catch (error) {
-          if (this.backend === 'pi' || this.backend === 'claude' || this.backend === 'hermes') throw error
+          if (this.backend === 'pi' || this.backend === 'claude' || this.backend === 'hermes' || this.backend === 'qoder') throw error
           // Preserve legacy AGY catalog availability behavior.
         }
       }
@@ -832,7 +832,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
       this.sortWorkspaceSessions(workspace)
       workspace.updatedAt = new Date().toISOString()
     } catch (error) {
-      if (this.backend === 'pi' || this.backend === 'claude' || this.backend === 'hermes') throw error
+      if (this.backend === 'pi' || this.backend === 'claude' || this.backend === 'hermes' || this.backend === 'qoder') throw error
       // Preserve legacy AGY catalog availability behavior.
     }
   }

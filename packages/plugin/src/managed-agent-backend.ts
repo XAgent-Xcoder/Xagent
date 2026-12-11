@@ -6,6 +6,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { z } from 'zod'
 import { ManagedSessionStore, type ManagedSession, type ManagedSessionScope, type JsonValue } from './managed-session-store/index.js'
 import { ManagedAgentRuntime } from './managed-agents/runtime.js'
+import { OrchestrationService } from './orchestration/service.js'
 import type { ManagedAgentConnection, ManagedAgentEvent } from './managed-agents/types.js'
 import type { TypertGatewayRequest, TypertRpcResult } from './typert-gateway-contract.js'
 import { AsyncValueQueue, carrierArgs, requestArg } from './codex/virtual-contract.js'
@@ -14,6 +15,16 @@ import { adaptEventData } from './codex/virtual-history.js'
 const id = z.string().min(1).max(512)
 const createSchema = z.object({ workspaceId: id, agentId: id, operationId: id, profileId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/).optional() }).strict()
 const promptSchema = z.object({ sessionId: id, requestId: id, content: z.array(z.object({ type: z.literal('text'), text: z.string().max(262144) }).strict()).min(1).max(16), mode: z.enum(['queue', 'steer']).optional() })
+const slug = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/)
+const orchestrationTaskSchema = z.object({
+  id: slug, title: z.string().trim().min(1).max(256), prompt: z.string().min(1).max(262144), agent: id,
+  dependsOn: z.array(slug).max(32).optional(),
+  gate: z.object({ title: z.string().trim().min(1).max(256), question: z.string().trim().min(1).max(4096) }).strict().optional(),
+}).strict()
+const orchestrationCreateSchema = z.object({ id: slug.optional(), workspaceId: id, tasks: z.array(orchestrationTaskSchema).min(1).max(64) }).strict()
+const orchestrationGetSchema = z.object({ runId: id, sinceSeq: z.number().int().nonnegative().optional() }).strict()
+const orchestrationGateSchema = z.object({ runId: id, taskId: id, approve: z.boolean() }).strict()
+const orchestrationCancelSchema = z.object({ runId: id }).strict()
 type Workspace = { workspaceId: string; path: string }
 type Principal = { ownerId: string; hostId: string }
 type NativeRecord = { type: 'event'; event: { type: string; seq: number; time: number; data: unknown; surfaceOp?: 'append' } }
@@ -38,6 +49,7 @@ export class ManagedAgentBackend {
   private readonly closedSignal = new AbortController()
   private readonly unsubscribe: () => void
   private readonly turns = new Map<string, number>()
+  private readonly orchestration: OrchestrationService
 
   private readonly titleJobs = new Set<Promise<void>>()
 
@@ -46,7 +58,7 @@ export class ManagedAgentBackend {
     readonly runtime: ManagedAgentRuntime,
     private readonly principal: () => Principal | undefined,
     private readonly workspaces: (signal?: AbortSignal) => Promise<readonly Workspace[]>,
-    private readonly services: { launches?: ManagedLaunchRegistry; idleTimeoutMs?: number; nativeArchived?: (signal: AbortSignal) => Promise<string[]>; generateTitle?: (input: ManagedTitleInput) => Promise<string> } = {},
+    private readonly services: { launches?: ManagedLaunchRegistry; idleTimeoutMs?: number; orchestrationMaxParallel?: number; nativeArchived?: (signal: AbortSignal) => Promise<string[]>; generateTitle?: (input: ManagedTitleInput) => Promise<string> } = {},
   ) {
     runtime.startIdleMaintenance(services.idleTimeoutMs ?? 0, sessionId => {
       const session = this.sessions.get(sessionId)
@@ -55,6 +67,10 @@ export class ManagedAgentBackend {
       return !this.store.listOperations(session, session.id).some(item => ['pending', 'unknown'].includes(item.status))
     })
     this.unsubscribe = store.subscribe(() => { for (const callback of this.listeners) callback() })
+    this.orchestration = new OrchestrationService(runtime, () => {
+      const principal = this.principal()
+      return principal ? `${principal.ownerId}:${principal.hostId}` : undefined
+    }, { maxParallel: services.orchestrationMaxParallel })
   }
 
   ownsSession(sessionId: string): boolean { return this.sessions.has(sessionId) }
@@ -70,6 +86,7 @@ export class ManagedAgentBackend {
       if (key === this.publishedPrincipal) return
       this.publishedPrincipal = key
       this.sessions.clear()
+      void this.orchestration.cancelAll()
       for (const listener of this.listeners) listener()
     }, 1000)
     this.principalTimer.unref?.()
@@ -323,6 +340,7 @@ export class ManagedAgentBackend {
   }
   private async call(endpoint: string, request: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     if (endpoint === 'managedAgent/agents') return { items: this.runtime.registry.definitions().map(definition => ({ id: definition.agent, profiles: this.services.launches?.options(definition.agent) ?? [{ id: 'host', label: 'Computer configuration' }], ...this.agentIdentity(definition.agent), available: true })) }
+    if (endpoint.startsWith('managedAgent/orchestration/')) return this.orchestrationCall(endpoint, request, signal)
     if (endpoint === 'managedAgent/create') {
       const input = createSchema.parse(request)
       if (!this.runtime.registry.definition(input.agentId)) throw new Error('MANAGED_AGENT_UNAVAILABLE')
@@ -522,6 +540,27 @@ export class ManagedAgentBackend {
     }
     throw new Error('MANAGED_METHOD_NOT_SUPPORTED')
   }
+  private async orchestrationCall(endpoint: string, request: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    const principal = this.principal()
+    if (!principal) throw new Error('MANAGED_AUTH_REQUIRED')
+    const ownerKey = `${principal.ownerId}:${principal.hostId}`
+    const method = endpoint.slice('managedAgent/orchestration/'.length)
+    if (method === 'create') {
+      const input = orchestrationCreateSchema.parse(request)
+      const expected = this.scope(input.workspaceId)
+      const workspace = (await this.workspaces(signal)).find(item => item.workspaceId === input.workspaceId)
+      this.assertPrincipal(expected, signal)
+      if (!workspace) throw new Error('MANAGED_WORKSPACE_NOT_FOUND')
+      for (const task of input.tasks) if (!this.runtime.registry.definition(task.agent)) throw new Error('MANAGED_AGENT_UNAVAILABLE')
+      const runId = input.id ?? randomUUID()
+      return this.orchestration.create({ id: runId, repoPath: workspace.path, tasks: input.tasks }, ownerKey)
+    }
+    if (method === 'list') return { items: this.orchestration.list(ownerKey) }
+    if (method === 'get') { const input = orchestrationGetSchema.parse(request); return this.orchestration.snapshot(input.runId, ownerKey, input.sinceSeq ?? 0) }
+    if (method === 'gate') { const input = orchestrationGateSchema.parse(request); return this.orchestration.resolveGate(input.runId, input.taskId, input.approve, ownerKey) }
+    if (method === 'cancel') { const input = orchestrationCancelSchema.parse(request); return this.orchestration.cancel(input.runId, ownerKey) }
+    throw new Error('MANAGED_METHOD_NOT_SUPPORTED')
+  }
   private queued(session: ManagedSession): Array<{ requestId: string; content: Array<{ type: 'text'; text: string }>; state: string }> {
     const items = new Map<string, { requestId: string; content: Array<{ type: 'text'; text: string }>; state: string }>()
     for (const { event } of this.records(session)) {
@@ -661,6 +700,7 @@ export class ManagedAgentBackend {
   }
   async close(): Promise<void> {
     this.closedSignal.abort(); this.unsubscribe(); this.listeners.clear(); clearInterval(this.principalTimer); this.streamListeners.clear(); this.streams.clear()
+    await this.orchestration.cancelAll()
     await Promise.allSettled(this.titleJobs)
     await this.runtime.closeAll()
     this.store.close()

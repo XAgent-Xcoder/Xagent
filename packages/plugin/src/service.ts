@@ -560,6 +560,7 @@ export class HostPluginRuntime {
       if (this.acp.enabledBackends().includes('opencode')) capabilities.push('agent.acp.opencode.archive.v1')
       if (this.terminalEnabled) capabilities.push('agent.acp.terminal.v1')
       if (this.acp.enabledBackends().includes('antigravity')) capabilities.push('agent.acp.antigravity.models.v1', 'agent.acp.antigravity.model-load.v1')
+      if (this.acp.enabledBackends().includes('qoder')) capabilities.push('agent.acp.qoder.models.v1', 'agent.acp.qoder.model-load.v1')
       for (const backend of this.acp.enabledBackends()) {
         capabilities.push(`agent.acp.${backend}.v1`)
       }
