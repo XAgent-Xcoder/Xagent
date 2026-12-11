@@ -18,11 +18,19 @@
   <a href="README.md">简体中文</a> · <a href="README.ja.md">日本語</a>
 </p>
 
+<p align="center">
+  <a href="docs/assets/readme/cross-device-sync.png"><img src="docs/assets/readme/cross-device-sync.png" width="100%" alt="Cross-device workflow on desktop DSH, iPhone, and Android"></a>
+</p>
+
 ## Start on your computer, continue on another device
 
 - **Choose an agent.** Use native DSH sessions or start a managed Claude Code or Codex session in your DSH workspace. The tools run on the host computer with its own CLI and model configuration.
 - **Open the original conversation.** Select the same computer, workspace, and conversation from a mobile client or the Xagent plugin on another computer.
 - **Get notified when a task needs you.** Choose events and target devices in the desktop plugin. Approval, question, completion, and failure reminders are available when push delivery is configured. iOS can also show Live Activities. Android can show a system task card on supported devices.
+
+<p align="center">
+  <a href="docs/assets/readme/desktop-plugin-panel.jpg"><img src="docs/assets/readme/desktop-plugin-panel.jpg" width="100%" alt="Xagent device management, agent selection, and mobile notifications in DSH"></a>
+</p>
 
 ## Get started
 

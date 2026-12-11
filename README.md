@@ -18,6 +18,10 @@
   <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a>
 </p>
 
+<p align="center">
+  <a href="docs/assets/readme/cross-device-sync.png"><img src="docs/assets/readme/cross-device-sync.png" width="100%" alt="桌面 DSH、iPhone 和 Android 的跨端协作示意"></a>
+</p>
+
 ## 电脑上开始，换个设备继续
 
 ### 在 DSH 工作区选用 Agent
@@ -38,6 +42,10 @@
 ### 需要你时再拿起手机
 
 在插件里选择要通知的手机和事件。离开电脑后，待审批、待回答、完成或失败时可以收到提醒，点通知回到原会话。iPhone 可在锁屏和灵动岛看进度，Android 可在支持的系统界面查看实时任务卡。后台提醒取决于客户端与服务端推送配置。
+
+<p align="center">
+  <a href="docs/assets/readme/desktop-plugin-panel.jpg"><img src="docs/assets/readme/desktop-plugin-panel.jpg" width="100%" alt="DSH 中 Xagent 的设备管理、Agent 选择与手机通知面板"></a>
+</p>
 
 ## 目录
 

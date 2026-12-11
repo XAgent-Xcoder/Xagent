@@ -18,6 +18,10 @@
   <a href="README.md">简体中文</a> · <a href="README.en.md">English</a>
 </p>
 
+<p align="center">
+  <a href="docs/assets/readme/cross-device-sync.png"><img src="docs/assets/readme/cross-device-sync.png" width="100%" alt="デスクトップ DSH、iPhone、Android の連携イメージ"></a>
+</p>
+
 ## インストール
 
 DSH のプラグイン管理に `https://github.com/XAgent-Xcoder/Xagent.git` を入力してインストールできます。バージョンを固定する場合は [GitHub Releases](https://github.com/XAgent-Xcoder/Xagent/releases) の配布ファイルを使用してください。パッケージ名は `xagent` で、npm には未公開です。対応する `.tgz` を DSH のプラグイン管理からインストールするか、次のコマンドを使用してください。
@@ -33,6 +37,10 @@ Web profile では `desktop` を `web` に変更してください。インス�
 利用する Agent は PC にインストールして設定してください。旧 `@xcoder/xagent` パッケージとの同時有効化は避けてください。
 
 機能・設定・検証範囲は [会話機能の記録](docs/design/baseline-chat-restoration.md)、今後の作業は [TODO](docs/TODO.md) を参照してください。
+
+<p align="center">
+  <a href="docs/assets/readme/desktop-plugin-panel.jpg"><img src="docs/assets/readme/desktop-plugin-panel.jpg" width="100%" alt="DSH 内の Xagent デバイス管理、エージェント選択、スマートフォン通知の画面"></a>
+</p>
 
 ## コントリビューション
 
