@@ -82,21 +82,9 @@ dsh plugin --profile desktop add -w /path/to/xagent-VERSION.tgz
 
 本仓库维护 **DSH 插件、远程服务和共享协议**。工作电脑持有会话及进程。远程服务负责设备注册、信令和中继。桌面插件可以作为主机，也可以从另一台电脑浏览远程会话。
 
-```mermaid
-flowchart TB
-    client["客户端 · 手机或另一台电脑的 DSH 插件"]
-    host["工作电脑 · DSH + Xagent Host"]
-    service["Xagent 服务 · 设备 / 信令 / 中继"]
-    engines["原生 DSH / Claude Code / Codex"]
-    push["APNs / FCM"]
-    client <-->|设备发现与信令| service
-    host <-->|在线状态与信令| service
-    client <-->|Noise 加密会话 · 直连或中继| host
-    host <-->|运行与会话事件| engines
-    host -->|任务状态上报| service
-    service -->|后台投递| push
-    push -->|手机通知| client
-```
+<p align="center">
+  <a href="docs/assets/readme/xagent-system-architecture.jpg"><img src="docs/assets/readme/xagent-system-architecture.jpg" width="100%" alt="Xagent 系统架构，展示客户端、远程服务、工作电脑与 APNs / FCM"></a>
+</p>
 
 ### 同一会话如何被找到
 
