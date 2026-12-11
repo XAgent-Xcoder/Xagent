@@ -312,7 +312,7 @@ async function activate(
     }
     const ownership = process.platform === 'linux' ? new ManagedProcessOwnership(join(`${defaultIdentityDirectory}-agent-sessions`, scopeKey, 'process-ownership'), { exclusiveHostLockHeld: true }) : undefined
     const launches = new ManagedLaunchRegistry({ profiles: config.managedAgents.profiles }, undefined, ownership ? input => ownership.forSession(input) : undefined)
-    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches), () => currentManagedScope(), async signal => (await workspaceSnapshot(signal)).items!, { launches, idleTimeoutMs: config.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async signal => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] })
+    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches, config.managedAgents.agents ?? []), () => currentManagedScope(), async signal => (await workspaceSnapshot(signal)).items!, { launches, idleTimeoutMs: config.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async signal => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] })
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend)
   } else {
     // Pure native DSH: managedAgents is off, so the tracker still watches $events and reports
