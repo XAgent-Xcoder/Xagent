@@ -7,12 +7,12 @@ export function createBrowserLogin(React: ClientReact) {
     onComplete: () => void | Promise<void>
     t: Translate
     disabled?: boolean
+    welcome?: boolean
     hostOnly?: boolean
     serverUrl?: string
   }) {
     const [flow, setFlow] = React.useState<{ requestId: string; loginUrl: string; expiresAt: number } | undefined>(undefined)
-    const [email, setEmail] = React.useState('')
-    const [password, setPassword] = React.useState('')
+    const [copyStatus, setCopyStatus] = React.useState('')
     const [busy, setBusy] = React.useState(false)
     const [error, setError] = React.useState<string | undefined>(undefined)
     const run = React.useRef(0)
@@ -23,7 +23,7 @@ export function createBrowserLogin(React: ClientReact) {
       run.current++
       setFlow(undefined); setBusy(false); setError(undefined)
       return () => { run.current++ }
-    }, [props.serverUrl, props.disabled])
+    }, [props.serverUrl, props.disabled, prefix])
     React.useEffect(() => {
       if (!flow) return
       let active = true, timer: ReturnType<typeof setTimeout>, delay = 2000, finished = false
@@ -38,13 +38,18 @@ export function createBrowserLogin(React: ClientReact) {
             if (active) setFlow(undefined)
             return
           }
-          if (result.status !== 'pending') throw Error(props.t('browserLoginExpired'))
+          if (result.status !== 'pending') {
+            setError(props.t('browserLoginExpired'))
+            setFlow(undefined)
+            return
+          }
+          setError(undefined)
           delay = 2000
         } catch (reason) {
           if (!active) return
           setError(reason instanceof Error ? reason.message : String(reason))
           delay = Math.min(delay * 2, 30000)
-          if (Date.now() >= flow.expiresAt) { setFlow(undefined); return }
+          if (finished || Date.now() >= flow.expiresAt) { setFlow(undefined); return }
         }
         if (active) timer = setTimeout(() => void poll(), delay)
       }
@@ -55,45 +60,54 @@ export function createBrowserLogin(React: ClientReact) {
       }
     }, [flow, prefix])
     const start = async () => {
-      const popup = window.open('about:blank', '_blank')
-      if (popup) popup.opener = null
+      if (busy || flow || props.disabled) return
       const generation = ++run.current
-      setBusy(true); setError(undefined)
+      setBusy(true); setError(undefined); setCopyStatus('')
       try {
         const result = await props.control<{ requestId: string; loginUrl: string; expiresAt: number }>(prefix + 'start', {})
-        if (generation !== run.current) { popup?.close(); void props.control(prefix + 'cancel', { requestId: result.requestId }).catch(() => {}); return }
+        if (generation !== run.current) {
+          void props.control(prefix + 'cancel', { requestId: result.requestId }).catch(() => {})
+          return
+        }
         const url = new URL(result.loginUrl)
-        const fragment = new URLSearchParams(url.hash.slice(1)); fragment.set('login_provider', 'google'); url.hash = fragment.toString()
-        result.loginUrl = url.href
-        if (popup) popup.location.replace(result.loginUrl)
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+          void props.control(prefix + 'cancel', { requestId: result.requestId }).catch(() => {})
+          throw Error(props.t('browserLoginExpired'))
+        }
+        // DSH can intercept external navigation without returning a Window.
+        // Keep a real link to this same request for popup-blocking browsers.
         setFlow(result)
-      } catch (reason) { popup?.close(); if (generation === run.current) setError(reason instanceof Error ? reason.message : String(reason)) }
-      finally { if (generation === run.current) setBusy(false) }
-    }
-    const signIn = async () => {
-      if (busy || flow || props.disabled || !email.trim() || !password) return
-      setBusy(true); setError(undefined)
-      try {
-        if (props.hostOnly) await props.control('host.account.login', { email: email.trim(), password })
-        else await props.control('settings.configure', { role: 'client', serverUrl: props.serverUrl || 'https://agent.xcodex.vip', email: email.trim(), password })
-        setPassword('')
-        await callbacks.current.onComplete()
+        window.open(url.href, '_blank', 'noopener,noreferrer')
       } catch (reason) {
-        const message = reason instanceof Error ? reason.message : String(reason)
-        setError(message.includes('AUTH_INVALID') ? props.t('xcodexInvalidLogin') : message)
-      } finally { setBusy(false) }
+        if (generation === run.current) setError(reason instanceof Error ? reason.message : String(reason))
+      } finally { if (generation === run.current) setBusy(false) }
     }
-    return React.createElement('div', { className: 'xcodexRemoteBrowserLogin' },
-      React.createElement('strong', null, props.t('browserLoginStart')),
-      React.createElement('form', { className: 'xcodexRemoteClientLogin', onSubmit: (event: Event) => { event.preventDefault(); void signIn() } },
-        React.createElement('input', { type: 'email', required: true, value: email, autoComplete: 'username', placeholder: props.t('account'), 'aria-label': props.t('account'), disabled: busy || !!flow || props.disabled, onChange: (event: Event) => setEmail((event.target as HTMLInputElement).value) }),
-        React.createElement('input', { type: 'password', required: true, value: password, autoComplete: 'current-password', placeholder: props.t('password'), 'aria-label': props.t('password'), disabled: busy || !!flow || props.disabled, onChange: (event: Event) => setPassword((event.target as HTMLInputElement).value) }),
-        React.createElement('button', { type: 'submit', disabled: busy || !!flow || props.disabled || !email.trim() || !password }, props.t(busy ? 'signingIn' : 'startSignIn'))),
-      flow ? React.createElement(React.Fragment, null,
-        React.createElement('a', { href: flow.loginUrl, target: '_blank', rel: 'noopener noreferrer' }, props.t('browserLoginOpen')),
-        React.createElement('p', { role: 'status' }, props.t('browserLoginWaiting')),
-        React.createElement('button', { type: 'button', onClick: () => setFlow(undefined) }, props.t('browserLoginCancel')))
-        : React.createElement('button', { type: 'button', disabled: busy || props.disabled, onClick: () => void start() }, props.t(busy ? 'signingIn' : 'xcodexGoogleLogin')),
-      error ? React.createElement('p', { role: 'alert', className: 'xcodexRemoteError' }, error) : null)
+    const h = React.createElement
+    return h('div', { className: 'xcodexRemoteBrowserLogin' },
+      props.welcome && h('svg', { viewBox: '0 0 220 88', width: 204, fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, 'aria-hidden': true },
+        h('path', { d: 'M64 28 Q110 -8 163 26', strokeDasharray: '1 6', strokeLinecap: 'round' }),
+        h('rect', { x: 12, y: 33, width: 84, height: 46, rx: 4 }),
+        h('path', { d: 'M3 79h102l-5 5H8Z' }),
+        h('rect', { x: 161, y: 25, width: 32, height: 59, rx: 5 }),
+        h('path', { d: 'M172 30h10m-12 49h14' })),
+      flow ? h(React.Fragment, null,
+        h('strong', { role: 'status' }, props.t('browserLoginWaiting')),
+        h('div', { className: 'xaLoginActions' },
+          h('a', { href: flow.loginUrl, target: '_blank', rel: 'noopener noreferrer' }, props.t('browserReopen')),
+          h('button', { type: 'button', onClick: () => { setError(undefined); setFlow(undefined) } }, props.t('browserLoginCancel'))),
+        h('details', null, h('summary', null, props.t('browserHelp')),
+          h('button', { type: 'button', onClick: async () => {
+            try {
+              await navigator.clipboard.writeText(flow.loginUrl)
+              setCopyStatus(props.t('loginCopied'))
+            } catch { setCopyStatus(props.t('loginCopyFailed')) }
+          } }, props.t('copyLoginLink')),
+          h('span', { role: 'status' }, copyStatus)))
+        : h(React.Fragment, null,
+          props.welcome && h('h1', null, props.t('linkDevices')),
+          props.welcome && h('p', null, props.t('linkDevicesHint')),
+          h('button', { type: 'button', className: 'xaPrimary', disabled: busy || props.disabled, onClick: () => void start() },
+            props.t(busy ? 'signingIn' : 'browserLoginOpen'))),
+      error && h('p', { role: 'alert', className: 'xcodexRemoteError' }, error))
   }
 }

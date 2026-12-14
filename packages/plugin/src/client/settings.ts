@@ -649,18 +649,22 @@ export function createRemotePluginOptions(React: ClientReact) {
       className: 'xcodexRemotePluginCard xcodexRemotePluginModern xagentAccountPanel', 'data-xcodex-remote-settings': '',
     },
       startupErrorBanner,
+      React.createElement('div', { className: 'xaAccountLine' },
+        React.createElement('span', null, t('accountLabel')),
+        association === undefined
+          ? React.createElement(BrowserLogin, { control: props.control, t, serverUrl, hostOnly: hostStatus?.pairingHostOnly === true, disabled: busy, onComplete: load })
+          : React.createElement(React.Fragment, null,
+            React.createElement('strong', null, association.account === undefined ? t('authorizationComplete') : displayRemoteAccount(association.account)),
+            React.createElement('button', { type: 'button', disabled: busy, onClick: () => void logout() }, t(busy ? 'signingOut' : 'signOut')))),
+      React.createElement('dl', { className: 'xagentAccountFacts' },
+        React.createElement('div', null, React.createElement('dt', null, t('hostName')), React.createElement('dd', null, hostName || '—')),
+        association && React.createElement('div', null, React.createElement('dt', null, t('connection')), React.createElement('dd', null, connectionStatusLabel(hostStatus, t))),
+        React.createElement('div', null, React.createElement('dt', null, t('serverUrl')), React.createElement('dd', null, serverUrl))),
       association && props.legacyPicker?.(),
-      association === undefined
-        ? React.createElement(BrowserLogin, { control: props.control, t, serverUrl, disabled: busy, onComplete: load })
-        : React.createElement('div', { className: 'xcodexRemoteAssociation' },
-          React.createElement('span', null, t('account')),
-          React.createElement('strong', null, association.account === undefined ? t('authorizationComplete') : displayRemoteAccount(association.account)),
-          React.createElement('dl', { className: 'xagentAccountFacts' },
-            React.createElement('div', null, React.createElement('dt', null, t('hostName')), React.createElement('dd', null, hostName || '—')),
-            React.createElement('div', null, React.createElement('dt', null, t('connection')), React.createElement('dd', null, connectionStatusLabel(hostStatus, t))),
-            React.createElement('div', null, React.createElement('dt', null, t('serverUrl')), React.createElement('dd', null, serverUrl))),
-          React.createElement('button', { type: 'button', disabled: busy, onClick: () => { void logout() } }, t(busy ? 'signingOut' : 'signOut'))),
       association !== undefined ? deviceManagementSection : null,
+      React.createElement('nav', { className: 'xaResources' },
+        ...([['installGuide', '#readme'], ['releaseHistory', '/releases'], ['projectLicense', '/blob/main/LICENSE']] as const).map(([label, path]) =>
+          React.createElement('a', { key: label, href: 'https://github.com/XAgent-Xcoder/Xagent' + path, target: '_blank', rel: 'noopener noreferrer' }, t(label), ' ↗'))),
       error === undefined ? null : React.createElement('p', { role: 'alert' }, error))
 
     const orderedQrProviders = [...oauthProviders].sort((a, b) =>

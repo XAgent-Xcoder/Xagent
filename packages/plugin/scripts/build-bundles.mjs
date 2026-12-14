@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { build } from 'esbuild'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -69,6 +69,7 @@ await buildBundle({
   banner: { js: 'import { createRequire as __dshCreateRequire } from "node:module";\nconst require = __dshCreateRequire(import.meta.url);' },
 })
 
+const icon = await readFile(join(root, '../../icon.png'))
 for (const [moduleId, outfile] of [
   ['xagent', 'client.js'],
   ['xagent', 'client.github.js'],
@@ -80,6 +81,7 @@ for (const [moduleId, outfile] of [
     format: 'iife',
     minifySyntax: true,
     define: {
+      XAGENT_ICON_URL: JSON.stringify('data:image/png;base64,' + icon.toString('base64')),
       XCODEX_REMOTE_CLIENT_MODULE_ID: JSON.stringify(moduleId),
     },
     outfile: join(root, 'dist', outfile),

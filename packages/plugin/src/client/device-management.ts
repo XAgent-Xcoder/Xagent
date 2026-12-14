@@ -1,7 +1,7 @@
 import type { ClientReact } from './types.js'
 import type { Translate } from '../client-locale.js'
 import type { AccountDevice } from './types.js'
-import { groupAccountDevices, type DeviceGroup } from './device-roster.js'
+import { groupAccountDevices, isPhone, type DeviceGroup } from './device-roster.js'
 import { connectionErrorMessage, formatLocalTime, formatPlatform, messageOf } from './presentation.js'
 
 /**
@@ -16,8 +16,10 @@ export function createDeviceManagement(React: ClientReact) {
     busy?: boolean
     /** This machine's own identities: the one others connect to and the one it connects with. */
     localDeviceIds?: readonly string[]
+    onConnect?: (ids: string[]) => Promise<void>
     onDevicesChanged?: () => void | Promise<void>
   }) {
+    const [menu, setMenu] = React.useState<string | null>(null)
     const [devices, setDevices] = React.useState<AccountDevice[] | undefined>(undefined)
     const [error, setError] = React.useState<string | undefined>(undefined)
     const [renaming, setRenaming] = React.useState<string | undefined>(undefined)
@@ -101,24 +103,42 @@ export function createDeviceManagement(React: ClientReact) {
         React.createElement('button', { type: 'button', className: 'xcodexRemoteDeviceRefresh', disabled: refreshing, onClick: () => void load() }, props.t('refreshDevices'))),
       React.createElement('ul', { className: 'xcodexRemoteDeviceList' },
         groups.map(group => {
-          const identity = React.createElement('div', { className: 'xcodexRemoteDeviceIdentity' },
-            React.createElement('span', { className: `xcodexRemoteDeviceDot${group.online ? ' isOnline' : ''}` }, ''),
-            React.createElement('strong', null, displayName(group)),
-            group.local ? React.createElement('em', null, props.t('thisDevice')) : null,
-            React.createElement('small', null,
-              `${formatPlatform(group.platform)} · ${group.online ? props.t('online') : props.t('offline')}` +
-              (group.lastSeenAt !== undefined && !group.online ? ` · ${props.t('lastActive', { time: formatLocalTime(group.lastSeenAt) })}` : '')))
+          const h = React.createElement
+          const phone = isPhone(group.platform)
+          const identity = h('div', { className: 'xcodexRemoteDeviceIdentity' },
+            h('svg', { width: 21, height: 21, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true },
+              h('path', { d: phone ? 'M6 2h12v20H6z M10 19h4' : 'M3 4h18v13H3z M1 20h22' })),
+            h('div', null, h('strong', null, displayName(group)), ' ', h('small', null, group.local ? props.t('thisDevice') : formatPlatform(group.platform))),
+            h('span', { className: 'xaDeviceStatus' },
+              h('span', { className: 'xcodexRemoteDeviceDot' + (group.online ? ' isOnline' : '') }),
+              props.t(group.online ? 'online' : 'offline')),
+            !group.online && group.lastSeenAt && group.lastSeenAt > 0
+              ? h('small', null, props.t('lastActive', { time: formatLocalTime(group.lastSeenAt) })) : null)
           const pending = pendingAction?.key === group.key ? pendingAction : undefined
           const inFlight = pending !== undefined && renaming === group.key
           const failed = pending !== undefined && renaming !== group.key
-          const actions = group.local ? null : React.createElement('div', { className: 'xcodexRemoteDeviceActions' },
-            inFlight
-              ? [React.createElement('button', { key: 'rename', type: 'button', disabled: true }, props.t('rename')),
-                React.createElement('button', { key: 'remove', type: 'button', disabled: true, className: 'isDanger' }, props.t('removeDevice'))]
-              : failed
-                ? React.createElement('button', { type: 'button', disabled: props.busy, onClick: () => void runAction(pending) }, props.t('deviceActionRetry'))
-                : [React.createElement('button', { key: 'rename', type: 'button', disabled: props.busy || renaming === group.key, onClick: () => renameDevice(group) }, props.t('rename')),
-                  React.createElement('button', { key: 'remove', type: 'button', disabled: props.busy || renaming === group.key, className: 'isDanger', onClick: () => removeDevice(group) }, props.t('removeDevice'))])
+          const locked = props.busy || renaming !== undefined
+          const actions = group.local ? null : h('div', { className: 'xcodexRemoteDeviceActions',
+            onBlur: (event: FocusEvent) => {
+              if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) setMenu(null)
+            },
+            onKeyDown: (event: KeyboardEvent) => {
+              if (event.key === 'Escape') {
+                setMenu(null)
+                ;(event.currentTarget as HTMLElement).querySelector<HTMLButtonElement>('[aria-expanded]')?.focus()
+              }
+            },
+          },
+            !phone && group.online && props.onConnect && h('button', { type: 'button', disabled: locked,
+              onClick: () => void props.onConnect?.(group.deviceIds) }, props.t('connectComputer') + ' →'),
+            inFlight ? h('span', { role: 'status' }, '…') : failed
+              ? h('button', { type: 'button', disabled: locked, onClick: () => void runAction(pending) }, props.t('deviceActionRetry'))
+              : h('button', { type: 'button', disabled: locked, 'aria-expanded': menu === group.key,
+                'aria-label': props.t('deviceManagement') + ' · ' + displayName(group),
+                onClick: () => setMenu(menu === group.key ? null : group.key) }, '•••'),
+            menu === group.key && h('div', { className: 'xaDeviceMenu' },
+              h('button', { type: 'button', disabled: locked, onClick: () => { setMenu(null); renameDevice(group) } }, props.t('rename')),
+              h('button', { type: 'button', disabled: locked, className: 'isDanger', onClick: () => { setMenu(null); removeDevice(group) } }, props.t('removeDevice'))))
           const rowError = failed && actionError !== undefined
             ? React.createElement('li', { key: `error-${group.key}`, className: 'xcodexRemoteError', role: 'alert', style: { padding: '8px 14px', margin: 0 } }, actionError)
             : null

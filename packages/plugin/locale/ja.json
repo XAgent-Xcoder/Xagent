@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Xagent",
-    "description": "P2P とエンドツーエンド暗号化で、ブラウザーやモバイル端末から DeepSeek Harness、CodeX、Claude Code、Pi などのワークスペースにリモート接続します。",
+    "description": "スマートフォンや別のパソコンで DSH、Claude Code、Codex のセッションを続けられます。",
     "detail": "locale/README.ja.md"
   }
 }

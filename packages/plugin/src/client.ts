@@ -1,3 +1,4 @@
+import { brandIcon } from './client/brand.js'
 import { installManagedModelDirectories, type ManagedModelServices } from './client/managed-model-directory.js'
 import { createXagentPanel } from './client/panel.js'
 import { createChatActions } from './client/chat-actions.js'
@@ -612,9 +613,9 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'xagent' }, XagentPanel))
       ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
         name: 'sidebar.panellist', id: 'xagent', order: -10, label: () => 'Xagent',
-      }, ({ size = 18 }: { size?: number }) => React.createElement('svg', {
-        width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true,
-      }, React.createElement('path', { d: 'M5 4l14 16m0-16L5 20', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round' }))))
+      }, ({ size = 18 }: { size?: number }) => React.createElement('img', {
+        width: size, height: size, src: brandIcon, alt: '', style: { borderRadius: '20%' },
+      })))
       // Keep the optional standalone backend workspace picker in plugin settings.
       const legacyPicker = () => React.createElement(RemoteWorkspaceAction, {
         wide: true, control, statusFeed, subscribeOpen: () => () => {}, sidebarEntry,

@@ -142,53 +142,57 @@ export function installStyle(clientModuleId: string): () => void {
     '.xcodexRemoteConnection{border-top:1px solid var(--dsw-alias-border-l2);display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0}.xcodexRemoteConnectionSummary{min-width:0;display:flex;flex-direction:column;gap:4px}.xcodexRemoteConnectionSummary>span{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:1.5}.xcodexRemoteConnectionSummary strong{display:flex;align-items:center;gap:7px;color:var(--dsw-alias-label-primary);font-size:14px;font-weight:500;line-height:1.5}.xcodexRemoteConnectionSummary p,.xcodexRemoteConnectionIssue{color:var(--dsw-alias-label-tertiary);margin:0;font-size:12px;line-height:1.5}.xcodexRemoteConnectionDot{width:8px;height:8px;flex:0 0 auto;border-radius:999px;background:var(--dsw-alias-label-tertiary)}.xcodexRemoteConnectionDot.isOnline{background:var(--dsw-alias-state-success-primary)}.xcodexRemoteConnectionDot.isReconnecting{background:var(--dsw-alias-state-warn-primary)}.xcodexRemoteConnectionDot.isOffline{background:var(--dsw-alias-state-error-primary)}.xcodexRemoteConnectionIssue{color:var(--dsw-alias-state-error-primary);padding:0 0 12px}.xcodexRemoteReconnect{appearance:none;flex:0 0 auto;font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);min-height:34px;padding:5px 14px;font-size:13px;line-height:1.5}.xcodexRemoteReconnect:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-label-dimmed);background:var(--dsw-alias-interactive-bg-hover)}.xcodexRemoteReconnect:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}.xcodexRemoteReconnect:disabled{opacity:.4;cursor:default}',
     '.xcodexRemoteSettingsFooter{border-top:1px solid var(--dsw-alias-border-l2);display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:12px 0 4px}.xcodexRemoteSettingsFooter .xcodexRemoteError,.xcodexRemoteNotice{min-width:0;flex:1;margin:0;font-size:12px;line-height:1.5}.xcodexRemoteNotice{color:var(--dsw-alias-label-tertiary)}.xcodexRemoteDiscard,.xcodexRemoteSave{appearance:none;font:inherit;cursor:pointer;border:1px solid transparent;border-radius:8px;padding:5px 14px;font-size:13px;line-height:1.5}.xcodexRemoteDiscard{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);background:transparent}.xcodexRemoteDiscard:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-label-dimmed)}.xcodexRemoteSave{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-layer-3)}.xcodexRemoteDiscard:disabled,.xcodexRemoteSave:disabled{opacity:.4;cursor:default}.xcodexRemoteDiscard:focus-visible,.xcodexRemoteSave:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
     '@media(max-width:620px){.xcodexRemotePluginCardStatus{display:none}.xcodexRemoteSettingsTop{gap:10px}.xcodexRemoteConnection{align-items:flex-start}.xcodexRemoteReconnect{min-height:40px}.xcodexRemotePortsRow{flex-direction:column}.xcodexRemoteAcpAddForm{grid-template-columns:1fr}.xcodexRemoteAcpAddForm button{min-height:40px}}',
-    '.xcodexRemoteBrowserLogin{display:flex;flex-direction:column;gap:14px;width:100%;min-width:0}.xcodexRemoteBrowserLogin>.xcodexRemoteClientLogin{height:auto;min-height:0;padding:0;gap:10px}.xcodexRemoteBrowserLogin>button{box-sizing:border-box;width:100%;min-height:40px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font:inherit;padding:8px 14px;cursor:pointer}.xcodexRemoteBrowserLogin button:disabled{opacity:.5;cursor:default}',
     `
-    .xcodexRemotePluginCard.xagentAccountPanel, .xcodexRemotePluginCard.xagentAccountPanel:hover {
-      width: min(100%, 600px); padding: 0; border: 0; background: transparent;
-      color: var(--dsw-alias-label-primary);
+    .xcodexRemotePluginCard.xagentAccountPanel {
+      width:100%; padding:0; color:var(--dsw-alias-label-primary); overflow-wrap:anywhere;
     }
-    .xagentAccountPanel .xagentAccountFacts {
-      padding-inline: 16px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2);
+    .xaAccountLine,.xagentAccountFacts div,.xaLoginActions,.xaResources {
+      display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center;
     }
-    .xagentAccountPanel .xagentAccountFacts div:first-child { border: 0; }
-    .xagentAccountPanel > .xcodexRemoteAssociation > span { color: var(--dsw-alias-label-secondary); font-size: 12px; }
-    .xagentAccountPanel > .xcodexRemoteAssociation > strong { font-size: 18px; line-height: 1.4; }
-    .xagentAccountPanel > .xcodexRemoteBrowserLogin, .xagentAccountPanel > .xcodexRemoteAssociation {
-      box-sizing: border-box; width: 100%; padding: 8px 0 16px; margin: 0;
+    .xaAccountLine>span,.xagentAccountFacts dt { flex:0 0 112px; color:var(--dsw-alias-label-secondary); }
+    .xaAccountLine>strong { font-weight:500; min-width:0; }
+    .xaAccountLine>button { margin-inline-start:auto; }
+    .xagentAccountFacts { margin:10px 0 24px; }
+    .xagentAccountFacts div { padding:9px 0; }
+    .xagentAccountFacts dd { min-width:0; margin:0; }
+    .xaResources { padding:20px 0; border-top:1px solid var(--dsw-alias-border-l2); }
+    .xaResources a,.xaLoginActions a { color:inherit; text-decoration:none; font-size:13px; }
+    .xaResources a:hover,.xaLoginActions a:hover { text-decoration:underline; }
+    .xcodexRemoteBrowserLogin { display:grid; gap:12px; justify-items:start; min-width:0; }
+    .xaAccountLine button,.xcodexRemoteBrowserLogin button,.xcodexRemoteDeviceManagement button {
+      font:inherit; font-size:13px; cursor:pointer; background:transparent; color:inherit;
+      padding:7px 12px; border:1px solid var(--dsw-alias-border-l2); border-radius:7px;
     }
-    .xagentAccountPanel > .xcodexRemoteAssociation { display: grid; gap: 7px; overflow-wrap: anywhere; }
-    .xagentAccountPanel > .xcodexRemoteAssociation > button {
-      justify-self: start; padding: 6px 12px; font: inherit; font-size: 13px;
-      border-radius: 7px; color: var(--dsw-alias-label-secondary);
-      border: 1px solid var(--dsw-alias-border-l2); background: transparent; cursor: pointer;
+    .xcodexRemoteBrowserLogin summary { cursor:pointer; color:var(--dsw-alias-label-secondary); font-size:12px; }
+    .xcodexRemoteBrowserLogin details button { margin:8px 8px 0 0; }
+    .xcodexRemoteBrowserLogin button:disabled,.xcodexRemoteDeviceManagement button:disabled { opacity:.55; cursor:default; }
+    .xcodexRemoteDeviceManagement { container-type:inline-size; margin:26px 0; padding-top:20px; border-top:1px solid var(--dsw-alias-border-l2); }
+    .xcodexRemoteDeviceManagement h3,.xcodexRemoteDeviceRow,.xcodexRemoteDeviceActions,.xaDeviceStatus {
+      display:flex; align-items:center; gap:10px;
     }
-    .xagentAccountFacts { display: grid; gap: 0; margin: 8px 0; }
-    .xagentAccountFacts div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l2); }
-    .xagentAccountFacts dt { color: var(--dsw-alias-label-secondary); }
-    .xagentAccountFacts dd { min-width: 0; margin: 0; }
-    .xcodexRemoteDeviceManagement { margin: 20px 0 8px; padding: 16px 16px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); }
-    .xcodexRemoteDeviceManagement h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 600; }
-    .xcodexRemoteDeviceManagement h3 .xcodexRemoteDeviceRefresh { border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 5px 12px; font-size: 12px; font-weight: 500; cursor: pointer; }
-    .xcodexRemoteDeviceManagement h3 .xcodexRemoteDeviceRefresh:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-tertiary); }
-    .xcodexRemoteDeviceManagement h3 .xcodexRemoteDeviceRefresh:disabled { cursor: default; opacity: 0.6; }
-    .xcodexRemoteDeviceList { list-style: none; margin: 0; padding: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; overflow: hidden; background: var(--dsw-alias-bg-layer-1); }
-    .xcodexRemoteDeviceRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--dsw-alias-border-l2); }
-    .xcodexRemoteDeviceRow:first-child { border-top: 0; }
-    .xcodexRemoteDeviceIdentity { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; column-gap: 10px; row-gap: 2px; min-width: 0; }
-    .xcodexRemoteDeviceDot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
-    .xcodexRemoteDeviceDot.isOnline { background: var(--dsw-alias-state-success-primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-success-primary) 22%, transparent); }
-    .xcodexRemoteDeviceIdentity strong { grid-column: 2; min-width: 0; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
-    .xcodexRemoteDeviceIdentity em { grid-column: 2; margin: 0; color: var(--dsw-alias-label-secondary); font-size: 11px; font-style: normal; }
-    .xcodexRemoteDeviceIdentity small { grid-column: 2; min-width: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; overflow-wrap: anywhere; }
-    .xcodexRemoteDeviceActions { display: flex; gap: 8px; flex-shrink: 0; }
-    .xcodexRemoteDeviceActions button { border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 5px 12px; font-size: 12px; font-weight: 500; cursor: pointer; }
-    .xcodexRemoteDeviceActions button:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-tertiary); }
-    .xcodexRemoteDeviceActions button.isDanger { color: var(--dsw-alias-danger, #d33); }
-    .xcodexRemoteDeviceActions button.isDanger:hover { border-color: var(--dsw-alias-danger, #d33); }
-    .xcodexRemoteDeviceEmpty { padding: 12px 14px; color: var(--dsw-alias-label-tertiary); font-size: 12px; text-align: center; }
-    .xcodexRemoteBrowserLogin > .xcodexRemoteClientLogin { width: 100%; }
-    .xcodexRemoteBrowserLogin .xcodexRemoteClientLogin > button { color: var(--dsw-alias-label-primary-inverted,ButtonFace); background: var(--dsw-alias-label-primary,ButtonText); font-weight: 600; }
+    .xcodexRemoteDeviceManagement h3 { justify-content:space-between; font-size:15px; margin:0 0 10px; }
+    .xcodexRemoteDeviceList { list-style:none; padding:0; margin:0; }
+    .xcodexRemoteDeviceRow { padding:11px 0; font-size:14px; border-bottom:1px solid var(--dsw-alias-border-l2); }
+    .xcodexRemoteDeviceIdentity { flex:1; min-width:0; display:grid; align-items:center; gap:6px 12px;
+      grid-template-columns:22px minmax(0,1.4fr) minmax(72px,.6fr) minmax(0,1fr); overflow-wrap:anywhere; }
+    .xcodexRemoteDeviceIdentity strong { font-weight:500; }
+    .xcodexRemoteDeviceIdentity small,.xcodexRemoteDeviceEmpty { color:var(--dsw-alias-label-secondary); font-size:12px; }
+    .xaDeviceStatus { gap:6px; font-size:13px; }
+    .xcodexRemoteDeviceDot { width:7px; height:7px; border-radius:50%; background:var(--dsw-alias-label-tertiary,GrayText); }
+    .xcodexRemoteDeviceDot.isOnline { background:var(--dsw-alias-state-success-primary,green); }
+    .xcodexRemoteDeviceActions { position:relative; justify-content:flex-end; min-width:134px; gap:4px; }
+    .xcodexRemoteDeviceManagement button { border:0; padding:6px 9px; background:transparent; }
+    .xcodexRemoteDeviceManagement button:hover:enabled,.xaAccountLine button:hover:enabled { background:var(--dsw-alias-interactive-bg-hover); }
+    .xaDeviceMenu { position:absolute; inset-inline-end:0; bottom:100%; z-index:3; padding:5px; min-width:128px;
+      display:grid; background:var(--dsw-alias-bg-layer-3,Canvas); border:1px solid var(--dsw-alias-border-l2);
+      border-radius:9px; box-shadow:0 4px 18px #0002; }
+    .xaDeviceMenu button { text-align:start; }
+    .xaDeviceMenu .isDanger { color:var(--dsw-alias-state-error-primary,#d44); }
+    @container(max-width:660px) {
+      .xcodexRemoteDeviceIdentity { grid-template-columns:22px minmax(0,1fr); }
+      .xcodexRemoteDeviceIdentity>:nth-child(n+3) { grid-column:2; }
+      .xcodexRemoteDeviceActions { min-width:0; flex-wrap:wrap; }
+    }
     .xcodexRemotePage .xcodexRemoteHostList { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
     .xcodexRemoteHostList > button { padding-inline: 14px; }
     .xcodexRemoteHostList > button:last-child { border-bottom: 0; }

@@ -1,3 +1,4 @@
+import { brandIcon } from './brand.js'
 import type { ClientReact, PluginSettingsView, RemoteDevice, RemoteStatus } from './types.js'
 import type { Translate } from '../client-locale.js'
 import type { StatusFeed } from '../status-stream.js'
@@ -151,11 +152,15 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
         ...w.sessions.map(s => h('button', { type: 'button', className: 'xaSession', key: s.sessionId, 'aria-current': selected === s.sessionId ? 'page' : undefined, onClick: () => open(w, s) },
           h('span', null, s.title || l('未命名对话', 'Untitled conversation')), h('small', { 'data-agent': s.agent }, badge(s.agent)))))))
   }
-  function Devices({ onBack, localId }: { onBack: () => void; localId?: string }) {
+  function Devices({ onBack, localId, targets }: { targets: string[]; onBack: () => void; localId?: string }) {
     const devices = useRead(() => call<RemoteDevice[]>('devices'), [])
     const hosts = devices.data?.filter(d => d.deviceId !== localId) ?? []
     const [id, setId] = React.useState('')
-    const host = hosts.find(d => d.deviceId === id) ?? hosts.find(d => d.online) ?? hosts[0]
+    // An explicit row selection must never fall back to a different online computer.
+    const matches = hosts.filter(d => targets.includes(d.deviceId))
+    const host = id ? hosts.find(d => d.deviceId === id) : targets.length
+      ? (matches.length === 1 ? matches[0] : undefined)
+      : hosts.find(d => d.online) ?? hosts[0]
     const [chat, setChat] = React.useState<{ host: RemoteDevice; w: Workspace; s: Session } | null>(null)
     const tree = host?.online ? h(Tree, { key: host.deviceId, host, selected: chat?.s.sessionId,
       open: (w: Workspace, s: Session) => setChat({ host, w, s }) }) : null
@@ -167,6 +172,7 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
         h('div', { className: 'xaRow' }, h('h3', null, l('设备', 'Devices')), button(l('刷新', 'Refresh'), devices.reload)),
         errorBox(devices.error), !hosts.length && !devices.error && h('p', null, devices.data ? l('没有其他电脑', 'No other computers') : l('正在查找设备…', 'Finding devices…')),
         ...hosts.map(d => h('button', { type: 'button', key: d.deviceId, 'aria-pressed': host?.deviceId === d.deviceId, onClick: () => setId(d.deviceId) }, icon(), h('span', null, d.name, state(d.online))))),
+        !host && hosts.length > 0 && h('p', null, l('请重新选择电脑', 'Select a computer again')),
         host && (host.online ? tree :
           h('section', { className: 'xaCard' }, h('h2', null, host.name), state(false), h('p', null, l('请确认远程电脑已开机并登录 Xagent。', 'Check that the computer is on and signed in to Xagent.')), retry(devices.reload)))))
   }
@@ -250,43 +256,45 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
       finally { setSaving(false) }
     }
     if (loadError && !preference) return h('section', { className: 'xaCard' }, h('h3', null, t('phoneNotifications')), errorBox(loadError), retry(load))
-    if (!draft) return null
+    if (!draft) return h('p', { role: 'status' }, t('loadingSettings'))
     const events: { key: 'approval' | 'question' | 'done' | 'failed'; label: string }[] = [
       { key: 'approval', label: t('phoneNotificationsEventApproval') },
       { key: 'question', label: t('phoneNotificationsEventQuestion') },
       { key: 'done', label: t('phoneNotificationsEventDone') },
       { key: 'failed', label: t('phoneNotificationsEventFailed') },
     ]
-    return h('section', { className: 'xaCard' },
-      h('h3', null, t('phoneNotifications')),
-      h('label', { className: 'xaSwitch' }, t('phoneNotificationsTitle'),
-        h('input', { type: 'checkbox', role: 'switch', checked: draft.enabled, disabled: saving,
-          onChange: (e: Event) => set({ enabled: (e.target as HTMLInputElement).checked }) })),
+    const clean = JSON.stringify(draft) === JSON.stringify(preference)
+    return h('section', { className: 'xaPreferences' },
+      h('label', { className: 'xaRow' }, h('h2', null, t('phoneNotificationsTitle')),
+        h('span', { className: 'xaSwitch' }, h('input', { type: 'checkbox', role: 'switch', checked: draft.enabled, disabled: saving,
+          onChange: (e: Event) => set({ enabled: (e.target as HTMLInputElement).checked }) }))),
       h('p', null, t('phoneNotificationsHint')),
-      draft.enabled ? h(React.Fragment, null,
-        phones.length ? h(React.Fragment, null,
-          h('div', { className: 'xaPhoneListHead' },
-            h('p', null, t('phoneNotificationsChoose')),
-            button(t('refreshDevices'), () => void refreshPhones(), refreshing || saving, 'xaLink xaSmallButton')),
-          h('ul', { className: 'xaPhoneList' }, phones.map(phone => h('li', { key: phone.deviceId },
-            h('label', null,
-              h('input', { type: 'checkbox', checked: draft.devices.some(d => d.deviceId === phone.deviceId), disabled: saving, onChange: () => togglePhone(phone.deviceId) }),
-              h('span', null, `${phone.name}（…${phone.deviceId.slice(-4)}）`,
-                preference?.devices.find(d => d.deviceId === phone.deviceId)?.pushReady === false
-                  ? h('small', null, t('phoneNotificationsNotReady')) : null))))))
+      draft.enabled && h(React.Fragment, null,
+        h('div', { className: 'xaPhoneListHead' }, h('h3', null, t('phoneNotificationsChoose')),
+          button(t('refreshDevices'), () => void refreshPhones(), refreshing || saving, 'xaLink')),
+        phones.length ? phones.map(phone => h('label', { key: phone.deviceId, className: 'xaCheck' },
+          h('input', { type: 'checkbox', checked: draft.devices.some(d => d.deviceId === phone.deviceId), disabled: saving, onChange: () => togglePhone(phone.deviceId) }),
+          icon(true), phone.name, h('small', null, '…' + phone.deviceId.slice(-4)),
+          preference?.devices.find(d => d.deviceId === phone.deviceId)?.pushReady === false && h('small', null, t('phoneNotificationsNotReady'))))
           : h('p', null, t('phoneNotificationsNone')),
-        h('div', null, events.map(e => h('label', { key: e.key, className: 'xaCheck' },
+        h('h3', null, l('通知事件', 'Events')),
+        events.map(e => h('label', { key: e.key, className: 'xaCheck' }, e.label,
           h('input', { type: 'checkbox', checked: draft.events[e.key], disabled: saving,
-            onChange: () => set((prev: Preference) => ({ events: { ...prev.events, [e.key]: !prev.events[e.key] } })) }), e.label))),
-        errorBox(saveError),
-        button(t('phoneNotificationsSave'), () => void save(), saving || JSON.stringify(draft) === JSON.stringify(preference)))
-      : null)
+            onChange: () => set(prev => ({ events: { ...prev.events, [e.key]: !prev.events[e.key] } })) })))),
+      errorBox(saveError || loadError),
+      h('footer', null,
+        button(l('取消', 'Cancel'), () => {
+          setDraft(preference && { ...preference, devices: preference.devices.filter(d => phones.some(p => p.deviceId === d.deviceId)) })
+          setSaveError('')
+        }, saving || refreshing || clean),
+        button(t('phoneNotificationsSave'), () => void save(), saving || refreshing || clean, 'xaPrimary')))
   }
   return function Panel() {
     const [status, setStatus] = React.useState<RemoteStatus | undefined>(undefined)
     React.useEffect(() => feed.subscribe(setStatus), [])
     const info = useRead(() => call<PluginSettingsView>('settings.get'), [status?.serverUrl, status?.deviceId, status?.host?.account, status?.host?.authorized])
-    const [remote, setRemote] = React.useState(false)
+    const [remote, setRemote] = React.useState<string[] | null>(null)
+    const [tab, setTab] = React.useState('devices')
     // Bumped whenever the management card renames or removes a device, so the cards beside it
     // re-read the roster instead of keeping the list they read when the panel opened.
     const [rosterVersion, setRosterVersion] = React.useState(0)
@@ -294,14 +302,19 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
     const [error, setError] = React.useState('')
     const invoke = async (action: string, payload?: unknown) => {
       setError(''); setBusy(true)
-      try { await call(action, payload); setStatus(await call<RemoteStatus>('status')); info.reload() }
+      try {
+        await call(action, payload)
+        if (action === 'settings.logout') setTab('devices')
+        setStatus(await call<RemoteStatus>('status'))
+        info.reload()
+      }
       catch (e) { setError(reason(e)) } finally { setBusy(false) }
     }
-    const enterDevices = async () => {
+    const enterDevices = async (targets: string[] = []) => {
       setError(''); setBusy(true)
       try {
         if (!info.data?.associations?.client && info.data?.associations?.host) await call('settings.role.set', { role: 'client' })
-        setRemote(true)
+        setRemote(targets)
       } catch (e) { setError(reason(e)) } finally { setBusy(false) }
     }
     const account = info.data?.associations?.client ?? info.data?.associations?.host ?? info.data?.association
@@ -346,23 +359,40 @@ export function createXagentPanel(React: ClientReact, call: Call, feed: StatusFe
       if (localUpdateAvailable) return button(l('更新', 'Update'), () => void onUpdateClick(), updateBusy)
       return button(updateInfo !== undefined ? l('已是最新版', 'Up to date') : l('检查更新', 'Check for updates'), () => void onUpdateClick(), updateBusy)
     })()
+    const brand = h('header', { className: 'xaBrand' }, h('img', { src: brandIcon, alt: '', width: 32, height: 32 }), 'Xagent')
+    const guide = h('details', { className: 'xaGuide' },
+      h('summary', null, l('手机连接指南', 'Connect a phone')),
+      h('p', null, l('在手机上登录同一账号，选择「' + name + '」即可连接。', 'Sign in on your phone and select ' + name + '.')))
+    const tabs = [['devices', l('设备', 'Devices')], ['notifications', t('phoneNotifications')], ['settings', t('settings')]] as const
     return h('main', { className: 'xaPanel' }, h('div', { className: 'xaContent' },
       loading ? h('div', null, info.error ? errorBox(info.error) : l('正在读取设备信息…', 'Loading device…'), info.error && retry(info.reload)) :
       status.startupError || status.controlUnavailable ? h('section', {className: 'xaCard'}, errorBox(status.startupError?.message || t('remoteControlUnavailable')), retry(() => void invoke('settings.startup.retry'))) :
-      !account && !status.host?.account ? h('section', { className: 'xaLogin' }, h('div', null, h('h1', null, 'Xagent'), h(Login, { t, control: call, serverUrl: status.serverUrl, hostOnly: status.host?.pairingHostOnly === true, onComplete: info.reload })), h('aside', null, icon(), h('h3', null, name), state(false, l('待授权', 'Awaiting authorization')))) :
-      remote ? h(Devices, { localId: status.host?.deviceId ?? status.deviceId, onBack: () => setRemote(false) }) :
-      h(React.Fragment, null, h('h1', null, 'Xagent'),
-        h('section', { className: 'xaCard xaRow' }, icon(), h('div', null, h('h2', null, name), state(!!status.host?.online)),
-          status.hostAuthorizationAvailable && h('label', { className: 'xaSwitch' }, l('允许其他设备连接', 'Allow other devices to connect'), h('input', { type: 'checkbox', role: 'switch', checked: !!status.host?.authorized, disabled: busy, onChange: (e: Event) => void invoke('host.authorization.set', { enabled: (e.target as HTMLInputElement).checked }) }))),
-        h('section', { className: 'xaCard' }, h('h3', null, l('已连接设备', 'Connected devices') + ' · ' + clients.length),
+      !account && !status.host?.account ? h('section', { className: 'xaWelcome' }, brand,
+        h(Login, { t, welcome: true, control: call, serverUrl: status.serverUrl, hostOnly: status.host?.pairingHostOnly === true, onComplete: info.reload }),
+        h('small', null, name, ' · ', l('未登录', 'Signed out'))) :
+      remote ? h(Devices, { targets: remote, localId: status.host?.deviceId ?? status.deviceId, onBack: () => setRemote(null) }) :
+      h('div', { className: 'xaHome' },
+        h('div', { className: 'xaRow' }, brand,
+          !status.host?.pairingHostOnly && button(l('连接其他电脑 ↗', 'Connect to a computer ↗'), () => void enterDevices(), busy, 'xaPrimary')),
+        h('nav', null, tabs.map(([key, label]) => h('button', { type: 'button', key, 'aria-pressed': tab === key, onClick: () => setTab(key) }, label))),
+        errorBox(error),
+        h('section', { hidden: tab !== 'devices' },
+          h('div', { className: 'xaRow xaMachine' }, icon(), h('h2', null, name), state(!!status.host?.online),
+            status.hostAuthorizationAvailable && h('label', { className: 'xaSwitch' }, l('允许其他设备连接', 'Allow other devices to connect'),
+              h('input', { type: 'checkbox', role: 'switch', checked: !!status.host?.authorized, disabled: busy,
+                onChange: (e: Event) => void invoke('host.authorization.set', { enabled: (e.target as HTMLInputElement).checked }) }))),
+          h('h3', null, l('已连接设备', 'Connected devices') + ' · ' + clients.length),
           clients.length ? clients.map(d => h('div', { className: 'xaClient', key: d.deviceId }, icon(/android|ios|iphone|ipad/i.test(d.platform ?? '')), h('span', null, d.name), state(true, d.mode ?? t('connected')))) :
-          h('p', null, l('在手机上登录同一账号，选择「' + name + '」即可连接。', 'Sign in on your phone and select ' + name + ' to connect.')),
-          !status.host?.pairingHostOnly && button(l('连接其他电脑 →', 'Connect to another computer →'), () => { void enterDevices() }, busy, 'xaLink')),
-        h(DeviceManagement, { control: call, t, busy, localDeviceIds: [status.host?.deviceId, status.deviceId].filter(id => !!id), onDevicesChanged: () => setRosterVersion(v => v + 1) }),
-        h(PhoneNotificationSettings, { control: call, t, rosterVersion }),
-        updateButton !== null && h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('插件更新', 'Plugin update')), updateButton)),
-        h('section', { className: 'xaCard xaRow' }, h('div', null, h('h3', null, l('账号', 'Account')), account?.account ?? status.host?.account ?? t('connected')), button(l('退出登录', 'Sign out'), () => void invoke('settings.logout'), busy)),
-        status.mode === 'remote' && button(l('退出旧版远程模式', 'Leave remote desktop mode'), () => { void call('mode.set', { mode: 'local' }).then(() => window.location.reload(), e => setError(reason(e))) }),
-        errorBox(error))))
+            h('p', null, l('暂无设备连接本机', 'No devices connected')),
+          h(DeviceManagement, { control: call, t, busy, localDeviceIds: [status.host?.deviceId, status.deviceId].filter(id => !!id),
+            onConnect: status.host?.pairingHostOnly ? undefined : enterDevices, onDevicesChanged: () => setRosterVersion(v => v + 1) }),
+          h('footer', null, guide, updateButton)),
+        h('section', { hidden: tab !== 'notifications' }, h(PhoneNotificationSettings, { control: call, t, rosterVersion })),
+        h('section', { hidden: tab !== 'settings' },
+          h('div', { className: 'xaRow xaMachine' }, l('账号', 'Account'), account?.account ?? status.host?.account ?? t('connected'),
+            button(l('退出登录', 'Sign out'), () => void invoke('settings.logout'), busy)),
+          h('div', { className: 'xaRow xaMachine' }, t('serverUrl'), status.serverUrl),
+          updateButton && h('div', { className: 'xaRow xaMachine' }, l('插件更新', 'Plugin update'), updateInfo?.currentVersion, updateButton),
+          status.mode === 'remote' && button(l('退出旧版远程模式', 'Leave remote desktop mode'), () => { void call('mode.set', { mode: 'local' }).then(() => window.location.reload(), e => setError(reason(e))) })))))
   }
 }
