@@ -104,7 +104,7 @@
 
 ## agent.xcodex.vip 自部署（2026-11-12）
 
-- [x] 当前提交的 Server 构建、独立非 root 服务部署、HTTPS/认证/加密 Relay/90 秒 WebSocket 及浏览器登录验收；详见 [部署记录](../deployment-agent-xcodex-vip.md)。共享入口未修改或重载。
+- [x] 当前提交的 Server 构建、独立非 root 服务部署、HTTPS/认证/加密 Relay/90 秒 WebSocket 及浏览器登录验收。共享入口未修改或重载。
 - [ ] 用户真实 DSH Host 和手机客户端跨网络接入、模型回复、允许/拒绝审批及长期重连；目前的协议探测不是实际模型对话验收。
 - [ ] 按实际使用规模评估代理 IP 共用限流；STUN/TURN 如有需求再独立规划，不宣称已验收。
 

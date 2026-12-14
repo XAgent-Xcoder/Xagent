@@ -54,4 +54,4 @@ Host 向 `/api/v1/host/liveActivity/state` 上报轮次。`runRef` 标识轮次�
 | 活动登记、轮换和结束 | `/ios/liveActivity/register`、`/ios/liveActivity/rotate`、`/ios/liveActivity/end` |
 | 普通设备登记与注销 | `/ios/apns/register`、`/ios/apns/unregister`、`/android/fcm/register`、`/android/fcm/unregister` |
 
-排查时依次检查[状态采集](../packages/plugin/src/native-live-activity.ts)、[接口](../apps/server/src/server.ts)、[设备选择与投递条件](../apps/server/src/store.ts)、[APNs](../apps/server/src/apns.ts) 或 [FCM](../apps/server/src/fcm.ts)。记录脱敏状态和错误分类。[真机验收](../TODO.md#验收与交接)仍单独执行。
+排查时依次检查[状态采集](../packages/plugin/src/native-live-activity.ts)、[接口](../apps/server/src/server.ts)、[设备选择与投递条件](../apps/server/src/store.ts)、[APNs](../apps/server/src/apns.ts) 或 [FCM](../apps/server/src/fcm.ts)。记录脱敏状态和错误分类。[真机验收](tasks.md#验收与交接)仍单独执行。

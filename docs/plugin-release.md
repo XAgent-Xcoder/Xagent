@@ -2,6 +2,8 @@
 
 DSH 插件管理的仓库安装地址为 `https://github.com/XAgent-Xcoder/Xagent.git`。每次正式交付以同一份 main 提交生成仓库根包和 GitHub Release 附件。Host 与桌面前端一起发布。手机 App 和服务端各自发布。
 
+> 本仓插件只推送 `xagent-<版本>` 标签。Android 独立仓的 `vX.Y.Z` 约定不能套用到这里。旧组合发布与镜像推送已移除。只推送本次标签，不使用 `git push --tags`。旧 `scripts/install.sh` 仅提示迁移并返回失败，不安装软件或配置服务。
+
 ## 1. 准备版本
 
 选用尚未发布且高于上一版的版本号。测试版沿用 `X.Y.Z-xagent.N`，稳定版使用 `X.Y.Z`。以下以 `0.7.1-xagent.2` 为例。确认远端 main 与待发改动，再执行：

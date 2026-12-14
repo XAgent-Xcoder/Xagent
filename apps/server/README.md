@@ -16,7 +16,7 @@ Existing device state remains compatible. Tokens already consumed before this Se
 
 ## Docker deployment
 
-The `latest` image in [compose.yaml](compose.yaml) points to the upstream project. Build Xagent from your chosen checkout. Start in the repository root and keep any existing `.env`.
+[Compose](compose.yaml) builds the server from this checkout. Explicitly rebuild on first install, migration and revision changes to avoid reusing an old image. Back up state and configuration and preserve the Compose project name and data volume on upgrades. Start in the repository root and keep any existing `.env`.
 
 ```sh
 cd apps/server
@@ -28,6 +28,12 @@ docker compose ps
 ```
 
 Check sign-in and the device list at <http://localhost:8080>. For remote access, configure an HTTPS reverse proxy and use the same URL on the host and clients. Before upgrading, back up configuration and state, check out the target revision, then repeat the build and start commands. Preserve the `server-data` volume and avoid `down -v`.
+
+### Upgrade checks and recovery
+
+1. Record the revision, running image ID, Compose project name and tested configuration and data backups in controlled storage. Keep logs, accounts and push credentials out of Git.
+2. Verify the running image with `docker compose images server`. Check `/healthz` on the configured port. Use a test account to check sign-in, device discovery, session continuity, cross-device approval and revocation. Check long-lived connections, notifications and live activities separately.
+3. If sign-in or sessions fail, pause the rollout. Check data compatibility before rebuilding a known good revision with the same project name and volume. If incompatible, pause writes, rehearse recovery in isolation, assess new data at risk and obtain authorization before restoring production. Retest the failing path.
 
 ### Blank page or static assets returning 403
 

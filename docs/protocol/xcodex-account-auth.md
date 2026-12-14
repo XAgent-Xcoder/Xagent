@@ -23,7 +23,7 @@
 6. `POST /api/v1/auth/refresh` 继续使用 `{deviceId,refreshToken}`。`GET /api/v1/auth/me` 查询账号会话，`GET /api/v1/me` 查询设备，不能混用两种 token。
 7. 退出手机账号需先以设备 token `DELETE /api/v1/devices/self`，再清除本地凭证和账号会话；`POST /api/v1/auth/logout` 只注销当前账号登录会话，**不会让已注册电脑下线**。不承诺“退出全部设备”。撤销后沿用原有重建本地设备身份流程。
 
-遇到 DEVICE_REVOKED，插件仅在显式登录且提供身份恢复回调时轮换身份并重试注册。已经撤销的设备凭据不能复用。身份轮换和会话保留见[验收台账](../../TODO.md#bug-001--身份轮换)。
+遇到 DEVICE_REVOKED，插件仅在显式登录且提供身份恢复回调时轮换身份并重试注册。已经撤销的设备凭据不能复用。身份轮换和会话保留见[验收台账](../tasks.md#bug-001--身份轮换)。
 
 ## 浏览器授权
 
@@ -208,6 +208,6 @@ https://agent.xcodex.vip/api/v1/auth/supabase/callback?remote_state=*
 
 ## 联调与历史资料
 
-按[登录与恢复验收](../../TODO.md#task-008--登录与恢复)分别检查网页授权、设备注册、Host 上线及跨网恢复。诊断记录只能使用脱敏错误分类与服务端错误关联 ID。早期测试包已撤下，安装请使用[当前说明](../../README.md)。
+按[登录与恢复验收](../tasks.md#task-008--登录与恢复)分别检查网页授权、设备注册、Host 上线及跨网恢复。诊断记录只能使用脱敏错误分类与服务端错误关联 ID。早期测试包已撤下，安装请使用[当前说明](../../README.md)。
 
 旧版[实施记录](https://github.com/XAgent-Xcoder/Xagent/blob/cfd252efd7724fd0f3a2c42026f9d5ff66a60fbb/docs/device-browser-login-plan.md)与[兑换诊断记录](https://github.com/XAgent-Xcoder/Xagent/blob/cfd252efd7724fd0f3a2c42026f9d5ff66a60fbb/docs/device-exchange-diagnostics.md)仅供追溯。

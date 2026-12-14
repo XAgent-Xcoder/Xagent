@@ -206,6 +206,6 @@ Orca：`src/main/native-chat/agent-session-wire/providers/structured-agent-sessi
 3. 再接 MCP、后台任务、账号配置和不同执行位置。
 4. 每项需要适配器、持久化/授权、DSH 原生入口和测试贯通，不能只修改能力标志。
 
-手机/平板同会话互通、断线去重、单设备撤权、macOS/Windows 真机及真实 Codex 仍待验收。后续完成项应同时更新本表和 docs/TODO.md。
+手机/平板同会话互通、断线去重、单设备撤权、macOS/Windows 真机及真实 Codex 仍待验收。本段为历史评估，现行进度见[任务详情](tasks.md)。
 
 </details>

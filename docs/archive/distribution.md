@@ -16,7 +16,7 @@
 - 业务样式集中在 `apps/server/web/src/brand.css`，位于 upstream.css/selfhost.css 之后；Ant Design token 同步调整。上游来源与许可文件保留，不把视觉换牌当成源码原创声明。
 - Server 为新增 SVG 图标配置正确的 image/svg+xml 响应；不改登录、设备归属、数据库、DNS、证书或共享 Nginx。
 
-验证：Server 类型检查与构建；Chromium 手机390px/桌面1280px、深浅主题的首页/登录页布局、图标加载及品牌文案检查；模拟上游验证码/密码/Google跨站回跳与设备页通过。部署版本见 deployment-agent-xcodex-vip.md。
+验证：Server 类型检查与构建；Chromium 手机390px/桌面1280px、深浅主题的首页/登录页布局、图标加载及品牌文案检查；模拟上游验证码/密码/Google跨站回跳与设备页通过。历史部署版本不代表当前运行版本。
 
 已上线构建：`xcodex-brand-20261113-c84a5b59fb6f`。公网首页/登录页在两种宽度和两种主题下复验通过。
 
