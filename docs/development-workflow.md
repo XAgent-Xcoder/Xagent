@@ -1,49 +1,122 @@
-# Xagent 仓库与开发约定
+# Xagent 研发与交付
 
-## 任务登记与归档
+[Agent 操作规则](../AGENTS.md) · [外部贡献](../CONTRIBUTING.md) · [任务台账](../TODO.md) · [归档](../DONE.md)
 
-1. 收到新任务时，在根目录 [TODO.md](../TODO.md) 登记目标、范围和验收条件。已有条目直接更新；详细设计可以链接到专项文档。
-2. 开始开发、等待验证或遇到阻塞时，在原条目更新状态和下一步。历史任务重新启动时，将相关内容带入当前 TODO。
-3. 验收完成后，在同一次变更中从 TODO 移除整条记录，并移入 [DONE.md](../DONE.md)，最新完成的排在最前。保留任务标题和范围，补上日期、结果和验证依据；如已发布，再记录发布版本。
+## 任务如何流转
 
-## 当前仓库（2026-11-21）
+用 Markdown 管理。跨端需求由主仓分配 FEAT 编号。任务 TASK、缺陷 BUG、版本 REL 可关联父需求；独立仓库附平台前缀避免撞号。简单变更一条记录即可。编号不回收。
 
-- origin： https://github.com/XAgent-Xcoder/Xagent.git；默认分支 `main`。
-- 从原仓库 `release/baseline-0.7.0-xcodex.5` 的 `6c05b1cef8a63d292bbc6fd49785335c5cad3e70` 工作树建立独立快照，初始提交为 `first commit`。原仓库历史不变。
-- 插件与命令名为 `xagent`，本次版本 `0.7.1-xagent.1`。更新检查指向本仓库 Release；发布标签格式为 `xagent-版本号`，附件为 `xagent-版本号.tgz`。
-- 保留 `vip.xcodex.remote`、Cordis 实例 ID、内部路由与数据目录，以避免因品牌调整改变原有身份。旧包与新包不能同时启用；真实 DSH 升级和移动端联调仍需验收。
-- 本次通过类型检查、11 项 CLI/更新检查测试、bundle 校验和包外导入/命令烟测。包外烟测手动提供 Host peer，不能替代完整 DSH 安装验收。
-- 本次未发布 npm、未创建 GitHub Release、未修改线上服务。代码推送与部署分开记录。
-- 后续功能使用开发分支，验证后合入 main；历史文档中的仓库地址、分支和发布状态仅代表记录当时状态。
-- 生产机检查使用 `scripts/check-with-budget.py`，串行且不超过空闲资源三分之一，结束清理检查进程。
+1. 分析需求，记录用户场景、相关模块、已证实的原因和待验证假设。查找相同模块的待验收项，触发关联提醒。
+2. 确定验收条件与负责人。低风险改动直接处理，普通功能简述方案，涉及共同契约、权限、持久数据或核心架构时先确认方案。登记阻塞原因与解除条件。
+3. 简单修改可在 main 完成。复杂任务从核对过的基线建 feat/、fix/ 或 docs/ 分支。并行修改有交叉时隔离 worktree，交接记录基线、修改范围和依赖。提交前复核差异。中文提交，推送和合并分别遵循授权。
+4. 开发者自行审查，按[测试范围](#自动化测试范围)选择验证。报告命令、目标环境、结果和未覆盖场景。失败时保留复现条件，修复后重新跑关联回归。
+5. 按下表独立更新状态。若先发布测试版本再真机验收，保留待验收项。版本记录关联任务、提交、产物、已知风险和回滚点。上线后按安装、升级、核心路径验证。
 
-后续插件版本按[插件发布流程](plugin-release.md)准备、验证和发布。
+| 维度 | 状态示例 | 通过依据 |
+| --- | --- | --- |
+| 开发 | 待分析、方案已定、进行中、已完成 | 实现位置、差异、自检记录 |
+| 测试 | 未测、部分通过、失败、通过 | 场景和实际结果，区分自动化、隔离环境、联调 |
+| 验收 | 待验收、未通过、通过 | 指定平台、步骤、预期与观察结果 |
+| 发布 | 待发布、已打标签、已发布、已部署、已回滚 | 分模块记录标签、附件、商店版本或部署证据 |
+| 上线验证 | 待验证、失败、通过 | 实际加载版本及发布后回归结果 |
 
-## 原仓库历史约定
+未知写“未核实”。不适用注明原因。标签无法证明远程附件可下载，推送无法证明线上已更新。验收失败关联 BUG，记录影响范围与复验条件。所有适用项通过后转入 DONE；取消需记录决定与原因，不计入通过。
 
-# 开发与线上分支约定
+## 交接模板
 
-2026-11-16，按用户要求设立。
+- 编号、目标、优先级、模块与路径、负责人、最近进展日期
+- 已确认事实、未决假设、选定方案、兼容性与恢复办法
+- 五项状态与证据、关联提交或版本、依赖和阻塞
+- 下一步操作、预期结果、仍需谁在什么设备上确认
 
-| 名称 | 地址/用途 |
+## 三仓协作
+
+各仓库独立维护 README、平台路线图、AGENTS、台账、测试和发布。主仓维护系统路线图与公共契约。平台文档保留可独立执行的本地规则；引用共享接口时记录适用版本或固定提交。每次跨端改动按 Host、Server、iOS、Android 记录影响、旧端降级、顺序及验证。未核对的平台标记未知。
+
+## 文档维护
+
+先查[文档目录](README.md)。同一问题只保留一份现行答案，按下表选位置。新增章节足以说明时不另建文件。只有读者、维护周期或接口边界独立且现有章节难以承载时才拆分，同步更新导航和引用。
+
+| 要记录的内容 | 维护位置 |
 | --- | --- |
-| origin | https://github.com/ljx149/ds-harness-remote.git，用户 fork，提交与推送目标 |
-| upstream | https://github.com/liguobao/ds-harness-remote.git，上游同步来源 |
-| production | 当前线上运行代码基线；只在验证并授权发布时更新 |
-| dev | 从 production 建立，所有后续日常开发在这里进行 |
-| main | 保留现状，不在本次建立分支时合并其新增内容 |
+| 计划与范围 | [路线图](roadmap.md) |
+| 开发进展、复现、验收与交接 | [TODO](../TODO.md)，关闭后移至 [DONE](../DONE.md) |
+| 当前系统行为与接口 | [架构](architecture.md)及对应协议章节 |
+| 发布步骤和用户可见变化 | [发布指南](plugin-release.md)和[版本记录](CHANGELOG.md) |
 
-## 初始线上基线
 
-- 原始基础提交：d48a11c63318db27ebe188d828db05dd20d7067d，加上本地已完成的 Xcodex 适配与诊断修改。
-- 实际 server release：exchange-diagnostics-20261113-4492148c416b。
-- 实际插件：xcodex-remote@0.6.4-xcodex.2。
-- 插件包 SHA-256：76cfad250e555d36b6cda5eb2af389a6236ea1ae8a936a9cabfad96388e70a69。
-- 建立分支前将 21 个服务端/网页源文件与线上发布源归档比较，内容一致；插件 Host bundle 与已发布 tgz 一致。
-- 本次只提交、推送代码和文档，不触发线上部署、不修改 Nginx/DNS/证书，也不重新签发任何凭据。
 
-## 后续流程
+用户入口随产品行为更新，协议与类型同改，版本差异写入[变更记录](CHANGELOG.md)。设计注明草案、采用、替代或归档，分别说明实现和验收。重大取舍记录场景、备选、决定与影响。保留一处有效说明，其他页面链接引用。移动文档时检查相对链接、图片、历史入口和脚本依赖。历史资料按[归档索引](archive/README.md)查找。
 
-在 dev 开发、测试、提交并推送。需要同步上游时，在 dev 上审查合并并验证，避免直接更新线上分支。发布前记录目标提交、测试结果、数据兼容性和回滚版本；获得发布授权后更新 production，并执行本项目部署流程。不能仅凭 production 分支有新提交就声称线上已更新。
+## 工程约束
 
-生产状态、凭据、env 文件、私有备份、日志和 tgz 不入 Git；保留项目既有允许跟踪的两个插件 bundle。功能与实测限制见 docs/TODO.md、docs/xcodex-plugin-isolation.md、docs/device-exchange-diagnostics.md。此前文档“未提交/推送”是当时的历史状态，本次分支建立将其保存为可追踪提交。
+### 远程文件、终端与 Codex 独立数据面
+
+- 按用户 2026-09-20 授权，支持官方原生文件树/只读预览、默认开启且可在详细 Remote 设置中关闭的 `terminal.enabled` 交互终端，以及 `loopback.ports` 明确授权的 HTTP/WebSocket 预览。文件通过官方 `workspaceFiles`/`officeToPdf` 或已有 dsh-file-viewer provider 读取，除既有 2026-10-18 workspace upload 与 2026-10-21 workspace/create 目录创建授权外，禁止新增直接 filesystem 写入、远程桌面或通用 Harness tool RPC。终端以 Host 用户权限运行，独立于 Agent 审批；按设备固定终端归属与连接输入权，断线不重放输入。loopback Host 只出站连接 `127.0.0.1` 白名单端口；Desktop Client 可监听随机本机端口承载独立预览 origin，禁止监听公网、任意目标、CONNECT 和通用 TCP 转发。
+- Harness v0.1.1 rc.2 ApiProxy 已移除；v0.1.2 alpha.1–rc.1 与 v0.1.5 rc.1 / v0.1.6 alpha.1 Session V3 业务层只使用官方 `TypertGateway` Remote carrier；原生侧栏使用官方 `workspaceFiles` / `officeToPdf` / `terminal` 固定 allowlist；保留 dsh-file-viewer provider 通道。除下文的 CodeX 内存展示载体外，禁止增加 session/agent/workspace/permission adapter、另一套 Harness wire format 或通用文件系统协议。
+- Codex 支持必须保留在现有 Remote Plugin 内，并作为 `packages/plugin/src/codex/` 独立业务领域实现；默认开启且可在设置中关闭，使用独立 capability/RPC/event/state。允许 Client Plugin 以临时 Typert 载体复用 DSH 原生 UI，也允许 Android 直接消费同一 `codex.app.*` 并只在内存中投影其移动端 Workspace/Session/Chat；两者都禁止写入 DSH SessionStore、Workspace 数据库或 Harness 日志。远端只允许编译期固定 App Server allowlist；Workspace authority 优先来自 CodeX App Server 的 `project/list`，该接口不可用或无可用根目录时才可回退到 App Server 已通过 `thread/list` 返回的绝对 `cwd`。`project/create` 只可注册 Host 上已存在的单个绝对目录，Host 必须执行 `realpath` 并确认目标是目录，且上游返回的新 Project 才能扩展 authority。新 Thread 还可使用这些 authority 根内经过词法路径与 `realpath` 双重校验的真实子目录，禁止推测共同父目录或越界接受 Client 自报路径。
+
+上述 Codex 约束适用于独立 App Server 数据面。托管会话另见[存储约束](../packages/plugin/src/managed-session-store/README.md)。
+
+### 自动化测试范围
+
+用户要求非核心功能不写 Test。测试预算只用于：
+
+- Protocol 编解码、版本和 schema
+- 身份、加密、篡改和重放
+- Account authorization、Host registration code、Control handshake、Relay authorization
+- RPC correlation、权限 fail-closed、ApiProxy/Typert Remote endpoint allowlist、事件顺序和恢复
+- Transport fallback/reconnect 等核心状态机
+
+纯展示 UI、普通文案、静态说明、非关键脚本和样式调整不单独增加测试。
+
+新增或保留测试应能说明所保护的核心协议、安全边界或状态转换。同一共享实现的同一输入
+只在所属 package 测一次；Client 测试应覆盖其独有的接入与恢复行为，不复制共享包的完整
+schema/fixture 用例。跨端 conformance 必须在真实目标 runtime 运行；在 Node 中重复运行
+共享协议代码不计为 Android 原生验证。禁止用源码字符串、组件布局、图标、配色、文案或
+自定义快捷提示的增删改断言扩充自动化测试；这些改动以类型检查和必要的人工烟测验证。
+同一契约、同一状态转换的输入变体优先使用命名场景矩阵，避免每行单独注册测试。
+场景之间必须复用原有 setup/teardown，保持 mock、计时器和临时资源隔离；失败需要报告
+具体场景，并继续执行同组其他场景。测试数量指注册的契约测试数，不代表边界输入数。
+不要为凑数量把互不相关的核心断言塞进一个测试，也不要通过 skip/exclude 隐藏测试。
+
+## 协议变更核对
+
+对照[通信协议](protocol.md)、共享类型、运行时校验和各端实现。已有样例仅覆盖特定场景，平台验收另行记录。早期差距见[历史台账](archive/legacy-tasks.md)。
+
+### 对齐范围
+
+- hello/hello.ack 的版本拒绝、capability 协商与 limits。
+- Account authorization、Host 注册码、设备注册/刷新与 Browser 授权交换。
+- Connect、Noise 握手 forwarding、Relay、Signaling、Error 和关闭状态。
+- Harness Typert tunnel、事件及有界 transfer。
+- CodeX / ACP 独立 RPC、stream、transfer、capability 和工作区类型。
+- 原生只读文件、终端输入权、loopback 固定目标限制，以及各领域工具 scope。
+
+不复制 Harness 官方业务对象的完整 schema，不新增另一套 Session / Message / Permission wire format。
+本仓库最小 Server 复用规定的子集；完整 Server / Remote Web runtime 仍由独立仓库维护。
+
+### 变更流程
+
+1. 对照协议章节、共享 schema 和消费端列出具体差异。
+2. 明确字段的必需性、未知字段策略、版本兼容、capability 与限额。
+3. 同步更新协议、共享类型和实际 Host/Client 接入；新增字段采用可验证的加法兼容。
+4. 为核心安全边界补正反场景；同一契约的变体用命名场景矩阵，共享 hooks，失败后报告具体场景并继续同组其他场景。
+5. 将可跨仓库复用的场景保存在 `fixtures/protocol/v1`；不使用生产账号、真实凭据或用户数据。
+6. 在消费端检查其独有的接入、状态与恢复行为；跨端 conformance 在真实目标 runtime 执行。
+
+### 验证入口
+
+- `packages/protocol/tests/conformance-fixtures.test.ts` 按操作及 Control frame 类型组织 fixtures。
+- `fixtures/crypto/v1/noise-ik.json` 与 Crypto 测试验证确定性 Noise vector。
+- Plugin、client-core 与 transport 测试分别覆盖 allowlist、关联、权限、隔离与恢复。
+- 最小 Server 测试覆盖其授权、Control 和 Relay 子集；不代表完整 Server 或部署 E2E。
+
+数量以当前 CI 为准，不因矩阵合并减少边界场景，不通过 skip/exclude 隐藏失败。
+单纯源码字符串、布局、图标、配色、文案不属于协议测试预算。
+
+### 完成标准
+
+每项差异有文档/schema/消费端一致的证据，非法版本、字段、尺寸、counter、scope 与权限均 fail closed。
+fixtures 可离线、隔离地执行；跨仓库合同和真实 runtime 的验收分别记录。
+共享类型/生产构建、核心测试与 Bundle 校验通过后，仍需明确未覆盖的平台和部署边界。

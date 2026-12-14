@@ -1,14 +1,8 @@
-# DSH Remote Protocol v1
+# Xagent 通信协议 · DSH Remote v1
 
-> 本分支可选 xcodex 账号模式的新增 `userId`、HTTP 错误与凭证生命周期见 [账号直连契约](xcodex-account-auth.md)；现有设备与 WS 线协议保持兼容。该服务端改造已部署到 agent.xcodex.vip 供联调。
+> 本文保留上游协议及历史扩展。当前服务端支持本地单账号与可选多账号模式。扫码配对暂未开放，独立 Relay 与恢复能力以部署端协商结果为准。参见[系统架构](architecture.md)、[通知契约](architecture.md#任务状态与手机通知)与[服务端部署](../apps/server/README.zh.md)。
 
-2026-10-25 实现边界：Host 插件、随包 Remote 客户端和 Android 已移除 Harness `0.1.1-rc.2` ApiProxy 兼容。请使用提供官方 Typert Remote carrier 的 Host；仅提供 ApiProxy 或不支持能力发现的旧 Host 会被拒绝，不再降级。CodeX/ACP 保留独立数据面，Desktop 内存投影统一使用 Typert。本轮不改独立 VS Code Client 或独立 Remote Web 仓库。
-`harness.api.*` 方法/事件/capability 的以下定义仅保留为历史线协议与旧 Client 类型契约；当前 Host 不注册这些方法，调用返回 `METHOD_NOT_FOUND`。
-
-状态：Draft v0.2（首版发布前，不保留旧业务 RPC 兼容）
-日期：2026-09-10
-协议版本：`1`
-实现状态：**当前仓库实现 Client/Plugin 侧协议与最小单账号 Relay Server；完整 Server 由独立项目实现**
+协议版本为 1。账号和设备登录见[认证契约](protocol/xcodex-account-auth.md)。旧 `harness.api.*` 方法保留供识别历史流量，当前 Host 不再注册。原生会话使用 Typert Remote，Codex 和 ACP 保留各自的数据面。
 
 ### Claude ACP Host 实验性接入（Issue #125）
 
@@ -21,13 +15,12 @@
 当前仓库负责：
 
 - `packages/protocol` 的类型、schema、编解码和版本校验
-- Plugin 的v0.1.2 alpha.1–rc.1 与 v0.1.5 rc.1 Session V3 Typert Remote tunnel、加密、重连和 capability 行为
+- Plugin 的 Typert Remote tunnel、加密、重连和 capability 行为
 - Mock Host/Client 与协议 conformance fixtures
 
-`apps/server` 实现本文的单账号注册/刷新、设备发现、Control、WebRTC signaling/TURN credential 与 Relay 子集；范围见 [最小 Server](../apps/server/README.md)。其余多账号、主机匹配码、Browser 授权、独立 Relay attach/resume 与 Admin 能力仍属于独立 Server，不得把未实现的能力声明为可用。
+`apps/server` 实现本文的单账号注册/刷新、设备发现、Control、WebRTC signaling/TURN credential 与 Relay 子集；范围见 [最小 Server](../apps/server/README.md)。本仓库还支持可选 Xcodex 多账号与设备浏览器登录。旧站点匹配码、Browser Launcher 授权、独立 Relay attach/resume 和 Admin 不属于上述自部署能力。
 
-任何与本文不一致的示例代码都视为未完成实现，不能反向修改协议语义。当前尚未发布，
-旧 Android 业务 RPC 明确不兼容；首版发布后破坏兼容性的变更必须提升协议版本。
+任何与本文不一致的示例代码都视为未完成实现，不能反向修改协议语义。旧 Android 业务 RPC 不兼容。破坏兼容性的变更必须提升协议版本。
 
 ## 1. 范围
 
@@ -35,7 +28,7 @@ DSH Remote Protocol 定义 Host Plugin、DSH Remote Server 和 Remote Client 之
 
 - 设备注册和 Server credential
 - 账号授权与 Host/Client membership
-- Host 账号密码或一次性主机匹配码接入
+- Host 密码登录、设备浏览器授权及历史匹配码扩展
 - Remote Web 授权换取 Browser Launcher 独立设备凭证
 - WebSocket authentication
 - WebRTC signaling 与 Relay routing
@@ -46,7 +39,7 @@ DSH Remote Protocol 定义 Host Plugin、DSH Remote Server 和 Remote Client 之
 - capability 与版本协商
 - 错误码、限制和安全不变量
 
-Admin API 不属于 E2EE Remote Protocol。它是同站点的独立 HTTPS API，定义在 [server.md](server.md)。
+Admin API 不属于 E2EE Remote Protocol。它是同站点的独立 HTTPS API，定义在 [server.md](archive/system.md#完整站点草案)。
 
 ## 2. 规范术语
 
@@ -197,7 +190,7 @@ REST/Control JSON 中的 key、nonce、handshake 和 ciphertext 使用无 paddin
 ## 8. 设备注册与 Token
 
 面向插件实现的端到端接入步骤、错误处理和本地存储要求另见
-[Host 插件接入指南](plugin-integration.md)。
+[Host 插件接入指南](integrations/plugin-integration.md)。
 
 ### 8.1 注册
 
@@ -243,6 +236,8 @@ Access token 和 refresh token 的 UTF-8 编码长度必须是 16 到 8192 字�
 账号之间不建立 membership，也不能读取设备详情或 presence。
 
 ### 8.1.1 主机匹配码注册
+
+> 历史扩展。本仓库服务端未提供此路由，当前使用[账号注册或浏览器授权](protocol/xcodex-account-auth.md)。
 
 除账号 Bearer token 外，Host 插件也可以使用账号网页生成的一次性主机匹配码。
 该码只用于授权一个 Host 加入账号，不参与 Host/Client 连接。
@@ -1409,7 +1404,7 @@ Host 以可信 catalog / realpath 和原生返回的 ID/目录确认会话归属
 受信任同账号连接归档。原生失败或响应未确认返回 `OPENCODE_ARCHIVE_UNAVAILABLE`，后端
 关闭或替换不能返回迟到成功。Desktop/Android 在成功确认后更新内存，失败保留原状态。
 其他 ACP 后端无此能力，禁止仅移除本地投影并返回归档成功。具体进程隔离与验证边界见
-[OpenCode 原生归档设计](design/acp-session-archive.md)。
+[OpenCode 原生归档设计](integrations/acp-remote.md#opencode-归档细节)。
 
 Client 侧 `initialize` 由 Gateway 返回 backend-neutral 能力描述，不把 Cursor 私有 method 名暴露为公共面。AGY 的
 `dsh/sessionList` 在指定有效工作目录时可异步预热该目录的一个空闲进程，不等待初始化、
@@ -1446,7 +1441,7 @@ Pi 使用独立 `agent.acp.pi.v1`，工作区 ID 为 `pi:cwd:<encoded-path>`、�
 
 Pi 首次 Prompt 的可信 cwd / `session/load` 准备阶段也接受 `session/cancel`；已取消的准备任务不得再向上游提交 Prompt，原 Prompt call 最终返回 `{ accepted: false, stopReason: 'cancelled' }`。旧准备任务完成或失败不能释放后续新 turn 的 reservation，不向新 turn 发送迟到的旧 completion。已提交的 Prompt 仍由上游确认停止；断线不取消 Prompt。Client 投影须区分 `prompt_failed`、`stopReason: 'cancelled'`、`max_tokens` 与正常结束，不得把失败或中断改写为完成。
 
-Cursor adapter 实现细节见 [ACP Remote](acp-remote.md)。
+Cursor adapter 实现细节见 [ACP Remote](integrations/acp-remote.md)。
 
 ### Codex App Server domain
 
@@ -2154,13 +2149,13 @@ This adds no new wire format or capability and requires an updated Host plugin.
 ## Optional WebRTC control recovery (implementation in progress)
 
 The additive `transport.webrtc.resume.v1` contract is specified in
-[WebRTC control recovery](design/webrtc-control-recovery.md). Protocol v1 and
+[WebRTC control recovery](architecture/recovery.md#webrtc-控制连接恢复). Protocol v1 and
 legacy control lifetimes remain unchanged unless all three parties negotiate it.
 
 ## Device pairing v1
 
-The full Server and Remote plugin implement phone confirmation followed by one local Host code submission. New Hosts accept incoming connections only. See [the protocol](device-pairing-v1.md) and [DSH-Go integration](dsh-go-pairing-integration.md). This capability is not available in the bundled minimal `apps/server`; unsupported Servers fail closed.
+The full Server and Remote plugin implement phone confirmation followed by one local Host code submission. New Hosts accept incoming connections only. See [the protocol](archive/mobile.md#扫码协议) and [DSH-Go integration](archive/mobile.md#配对接入). This capability is not available in the bundled minimal `apps/server`; unsupported Servers fail closed.
 
 ## xcodex 设备浏览器登录扩展（2026-11-13）
 
-完整接口、字段、PKCE/领取密钥边界与验收进度见 [设备浏览器登录契约](device-browser-login-plan.md)。网页登录自动交接到最初绑定的设备；手机和电脑使用相同用户身份，无需扫码或额外批准。设备访问凭证与既有刷新、归属、加密连接协议不变。Google/验证码/密码入口均支持该交接；普通网页登录不会自动创建任意设备。
+完整接口、字段、PKCE/领取密钥边界与验收进度见 [设备浏览器登录契约](protocol/xcodex-account-auth.md#浏览器授权)。网页登录自动交接到最初绑定的设备；手机和电脑使用相同用户身份，无需扫码或额外批准。设备访问凭证与既有刷新、归属、加密连接协议不变。Google/验证码/密码入口均支持该交接；普通网页登录不会自动创建任意设备。

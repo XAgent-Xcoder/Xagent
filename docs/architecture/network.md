@@ -1,6 +1,6 @@
 # 网络与传输
 
-本文解释 DSH Remote 的网络拓扑、连接建立、LAN/P2P/TURN/Relay 选路与降级行为。线协议字段和状态机的规范性定义仍以 [Remote Protocol v1](protocol.md) 为准。
+本文解释 DSH Remote 的网络拓扑、连接建立、LAN/P2P/TURN/Relay 选路与降级行为。线协议字段和状态机的规范性定义仍以 [Remote Protocol v1](../protocol.md) 为准。
 
 ## 结论
 
@@ -246,5 +246,5 @@ Client 可以把当前模式显示为 `LAN`、`P2P`、`TURN`、`Relay` 或 `Disc
 - WebRTC DataChannel：`packages/webrtc/src/rtc-data-channel.ts`
 - Host signaling 与连接管理：`packages/plugin/src/server-connection.ts`
 - Client 连接编排：`packages/plugin/src/client-runtime.ts`
-- 规范性协议：[Remote Protocol v1 §10–14](protocol.md#10-control-channel)
-- 尚未完成的验证：[TODO](TODO.md)
+- 规范性协议：[Remote Protocol v1 §10–14](../protocol.md#10-control-channel)
+- 尚未完成的验证：[TODO](../../TODO.md)

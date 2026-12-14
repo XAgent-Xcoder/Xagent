@@ -1,6 +1,6 @@
 # 端到端加密
 
-本文解释 DSH Remote 如何在 Client 与 Host 之间建立端到端加密通道、Server 能看到什么，以及这层保护的边界。线协议的规范性定义仍以 [Remote Protocol v1](protocol.md) 为准。
+本文解释 DSH Remote 如何在 Client 与 Host 之间建立端到端加密通道、Server 能看到什么，以及这层保护的边界。线协议的规范性定义仍以 [Remote Protocol v1](../protocol.md) 为准。
 
 ## 结论
 
@@ -86,7 +86,7 @@ Client                    Server                         Host
 
 Noise transport plaintext 承载 Remote RPC/Event envelope，以及 envelope 内的官方 Harness 数据面：
 
-- 官方 Typert Remote call、stream 与 event carrier，当前兼容范围见[兼容说明](compatibility.zh.md)；Host、随包 Client 和 Android 已移除 rc.2 ApiProxy，独立 VS Code 保留的历史路径不能用于推断当前 Host 支持；
+- 官方 Typert Remote call、stream 与 event carrier，当前兼容范围见[兼容说明](../archive/distribution.md#历史兼容矩阵)；Host、随包 Client 和 Android 已移除 rc.2 ApiProxy，独立 VS Code 保留的历史路径不能用于推断当前 Host 支持；
 - CodeX / ACP 独立领域 RPC、事件和有界 transfer；
 - 独立 `workspace.upload.v1` 的有界文件上传；
 - Prompt、回复、问题与 permission 响应；
@@ -162,4 +162,4 @@ Remote 不提供绕过现有 workspace/provider 边界的通用 exec 或文件�
 - Host 安全通道：`packages/plugin/src/server-connection.ts`
 - 分片编解码：`packages/protocol/src/index.ts`
 - 核心测试：`packages/crypto/tests/noise.test.ts`、`packages/plugin/tests/server-connection.test.ts`
-- 规范性协议：[Remote Protocol v1 §12](protocol.md#12-secure-channel)
+- 规范性协议：[Remote Protocol v1 §12](../protocol.md#12-secure-channel)

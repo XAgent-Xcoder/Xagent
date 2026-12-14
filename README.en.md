@@ -49,9 +49,17 @@ Use `web` for a Web profile and restart DSH after installation. The package is n
 
 ## How it works
 
-Agents run on the host computer with its workspace and CLI configuration. The [plugin gateway](packages/plugin/src/managed-agent-gateway.ts) routes native DSH and managed sessions. Clients use the host session ID to resume the conversation, receive streaming replies and tool activity, and respond to approvals or questions. Model selection and other operations depend on capabilities advertised by the host. [Mobile protocol contract](docs/managed-agent-mobile-contract.md)
+Agents run on the host computer with its workspace and CLI configuration. The [plugin gateway](packages/plugin/src/managed-agent-gateway.ts) routes native DSH and managed sessions. Clients use the host session ID to resume the conversation, receive streaming replies and tool activity, and respond to approvals or questions. Model selection and other operations depend on capabilities advertised by the host. Standalone CLI and GUI processes started outside Xagent are not automatically attached.
 
-The [remote service](apps/server/src/gateway.ts) handles device discovery, signaling, and relay. Client and host establish a Noise-encrypted session over the selected direct or relayed transport. Background notifications use a separate APNs or FCM delivery path when configured. [Architecture](docs/architecture.md) · [Network paths](docs/network.md) · [Encryption](docs/end-to-end-encryption.md)
+The [remote service](apps/server/src/gateway.ts) handles device discovery, signaling, and relay. Client and host establish a Noise-encrypted session over the selected direct or relayed transport. Background notifications use a separate APNs or FCM delivery path when configured. [Architecture](docs/architecture.md) · [Network paths](docs/architecture/network.md) · [Encryption](docs/architecture/end-to-end-encryption.md)
+
+The host reports task status to the server for notification delivery. Signed-in iPhones can still receive account alerts under their own preferences even when deselected in the plugin.
+
+## Self-hosting and roadmap
+
+To run your own service, [build the server from this repository](apps/server/README.md) and point the host and clients at the same URL. Configure APNs and FCM separately.
+
+Today you choose the agent for a workspace session. We plan to add a single task inbox with automatic routing and roles such as UI designer, UX designer and developer.
 
 ## Development
 
@@ -68,7 +76,7 @@ pnpm --dir packages/plugin check
 
 ## Contributing
 
-Pull requests are welcome, including documentation, translations, tests, bug fixes and new features. Open an issue if you would like to discuss an idea first. [Pull Requests](https://github.com/XAgent-Xcoder/Xagent/pulls)
+See the [contribution guide](CONTRIBUTING.md). Pull requests are welcome, including documentation, translations, tests, bug fixes and new features. Open an issue if you would like to discuss an idea first. [Pull Requests](https://github.com/XAgent-Xcoder/Xagent/pulls)
 
 ## License
 

@@ -1,5 +1,7 @@
 # agent.xcodex.vip 自部署记录
 
+> 历史现场记录，待私有迁移。停止在此追加生产数据。通用部署见[自部署指南](../apps/server/README.zh.md)。
+
 ## 2026-12-10：通知设置可保存本账号尚未登记推送地址的手机（当前线上）
 
 - 当前构建 `pref-save-20261210-f1a302a`，来源为仓库提交 `f1a302a`（`main`，署名 Joseph）。回滚目标依次为 `pref-save-20261210-2374aef`、`notify-pref-20261210-3fa5a54`，两者都有下述保存被拒的问题。
@@ -214,7 +216,7 @@ sudo systemctl disable --now ds-harness-remote-server.service
 - 当前生产构建恢复 `xcodex-brand-20261113-c84a5b59fb6f`。新设备登录 API 和插件下载 URL 未保持在线；不要将切流脚本先前的 SUCCESS 视为最终发布通过，最终状态以 ROLLED_BACK 为准。
 - 无数据格式变更，旧代码可读取现有 v2 状态；回退前备份当前状态并保留全部实时用户/设备/凭证，逐字节确认回退未改数据。只切回 Remote 服务二进制。共享 Nginx、DNS、证书和其它服务未修改。
 - 测试包 `artifacts/xcodex-device-login/ds-harness-remote-0.6.4-xcodex.1.tgz`；SHA-256 `e332e038442555a4fb58990e68a40359c2acee9cccb7a5ba3e61336c9dc70090`。未提交/推送或覆盖上游 npm。
-- 完整实施计划与手机交接契约见 [device-browser-login-plan.md](device-browser-login-plan.md)。
+- 完整实施计划与手机交接契约见 [设备浏览器授权](protocol/xcodex-account-auth.md#浏览器授权)。
 
 回退后 33/33 目标状态/TLS 均与基线一致；`api.moyisgs.com/` 返回 200，耗时 0.049939 秒。共享入口 SHA-256 保持 `c261ccbf75a94b8d17639fd034be9570181ba7a78c40a8e2ede569e8ab0af232`。这次恢复不能单独证明超时原因。监测累计记录 1188 条探测结果，最终因一次请求超时失败，不计为完整通过。
 
@@ -225,7 +227,7 @@ sudo systemctl disable --now ds-harness-remote-server.service
 - 监测 33 个目标，共 660 条探测记录，重试告警 0 条；既有站点同一 TLS 长连接保持 87.7 秒，18 次请求，无新增失败。4 个既有 502 按自身基线处理。
 - 公开 HTTPS 页面、健康检查、Google/邮箱登录入口发现、无效密码拒绝、设备 start/poll/cancel 验收通过；真实账号及手机真机仍待联调。
 - 新证据目录 `/root/ds-remote-device-login-retry-20261113/`。旧回退目录作为历史保留，不代表当前线上状态。
-- 包经 ECS 的 OSS 内网 endpoint 上传，公网匿名下载 SHA-256 与测试包一致；未改 bucket ACL。下载与安装命令见 [设备登录契约](device-browser-login-plan.md#oss-测试包下载2026-11-13-重试发布)。
+- 包经 ECS 的 OSS 内网 endpoint 上传，公网匿名下载 SHA-256 与测试包一致；未改 bucket ACL。该测试包已撤下，见[历史说明](protocol/xcodex-account-auth.md#联调与历史资料)。
 
 ### OSS 对象撤回
 

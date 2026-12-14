@@ -1,12 +1,8 @@
-# Self-hosted Server
+# Xagent self-hosted server
 
-This checkout adds optional xcodex multi-user authentication; the default remains local single-account mode. See the [client contract, migration and verification limits](../../docs/xcodex-account-auth.md). This change is deployed to agent.xcodex.vip for integration testing; it is not included in the upstream image.
+**English** · [中文](README.zh.md) · [Desktop plugin](../../README.en.md)
 
-**English** · [中文](README.zh.md)
-
-A single-account Remote Server with WebRTC (LAN / P2P / TURN) and end-to-end encrypted Relay, configured through environment variables. Its Web UI includes a landing page, sign-in, and device status page. The Server is deployed separately from the Host plugin bundle.
-
-This remains a small self-hosted Server that we intend to maintain. The product shape of the full Server Web is still evolving, so this repository does not promise to open source the current or future full site.
+The server handles accounts, discovery, signaling, encrypted relay and task notifications. Workspaces and agents stay on the host. The default is one local account. Set `DSH_SERVER_AUTH_MODE=xcodex` for [Xcodex multi-user authentication](../../docs/protocol/xcodex-account-auth.md). The plugin and server ship separately.
 
 ## Self-hosted Web flow
 
@@ -20,34 +16,18 @@ Existing device state remains compatible. Tokens already consumed before this Se
 
 ## Docker deployment
 
-Deploy the latest official image (`latest`):
+The `latest` image in [compose.yaml](compose.yaml) points to the upstream project. Build Xagent from your chosen checkout. Start in the repository root and keep any existing `.env`.
 
-```text
-ghcr.io/liguobao/ds-harness-remote/server:latest
-```
-
-```bash
+```sh
 cd apps/server
-cp .env.example .env
-# Edit .env: set your account, password, and public URL
-docker compose pull server
-docker compose up -d --no-build server
+test -f .env || cp .env.example .env
+# Edit .env to set the account, password and public URL
+docker compose build server
+docker compose up -d --no-build --pull never server
+docker compose ps
 ```
 
-Open <http://localhost:8080>. Device credentials persist in the `server-data` volume. Stop the service with `docker compose down`.
-
-To update to the latest published image, run these commands in the same directory, keeping your `.env` and existing data volume:
-
-```bash
-docker compose pull server
-docker compose up -d --no-build server
-```
-
-`latest` tracks the most recent image published by the Tag workflow, rather than the main branch. To build from the current source instead, run `docker compose up -d --build server`.
-
-If an older image fails to resolve `@dsh-remote/protocol`, update the source and rebuild with `docker compose build --no-cache server && docker compose up -d server`. The image explicitly includes the compiled protocol package and checks the Server import graph during the build. Rebuilding preserves the data volume.
-
-The GitHub Tag workflow publishes a multi-platform production image for `linux/amd64` and `linux/arm64`. Docker automatically selects the matching architecture when pulling the image. Put an HTTPS reverse proxy in front of it instead of exposing the Node listener directly to the public internet.
+Check sign-in and the device list at <http://localhost:8080>. For remote access, configure an HTTPS reverse proxy and use the same URL on the host and clients. Before upgrading, back up configuration and state, check out the target revision, then repeat the build and start commands. Preserve the `server-data` volume and avoid `down -v`.
 
 ### Blank page or static assets returning 403
 
@@ -57,7 +37,7 @@ The GitHub Tag workflow publishes a multi-platform production image for `linux/a
 DSH_SERVER_PUBLIC_URL=https://remote.example.com
 ```
 
-Apply it with `docker compose up -d --force-recreate server`; `docker compose restart` does not update environment variables. Add `--no-build` when using a prebuilt image. Keep the existing data volume; do not run `down -v`.
+Apply it with `docker compose up -d --no-build --pull never --force-recreate server`; `docker compose restart` does not update environment variables. Keep the existing data volume; do not run `down -v`.
 
 If JS/CSS returns 403 with `AUTH_INVALID` in the JSON response, compare this setting with the request's `Origin`. The Server checks origins before serving static assets, so the HTML may load while JS/CSS is rejected. The browser then reports an `application/json` MIME error and displays a blank page. Do not change MIME types or remove origin checks to bypass this. If the response comes from the reverse proxy, check its access rules; preserve the browser's original `Origin` header.
 
@@ -71,7 +51,7 @@ Requires Node.js 22 and pnpm 9.15.4. From the repository root:
 pnpm install
 pnpm --filter @dsh-remote/protocol build
 pnpm --filter @dsh-remote/server build
-cp apps/server/.env.example apps/server/.env
+test -f apps/server/.env || cp apps/server/.env.example apps/server/.env
 ```
 
 Edit `apps/server/.env` with your account and a password of at least 12 characters, then start:
@@ -128,7 +108,7 @@ A request from a trusted peer must carry exactly one `X-Forwarded-For` header wh
 
 The trusted proxy must **overwrite** `X-Forwarded-For` with the real client IP (do not append to or pass through a client-supplied value), and the Server port must not be reachable directly from the public internet, or the trust boundary is bypassed. In Docker the trusted IP is the proxy's address **as seen from the Server container** (check `docker network inspect <network>`), not `127.0.0.1`: inside the container that address is the Server itself. WebSocket upgrades and clients sharing one public NAT IP still share a per-IP limit.
 
-Apply the change with `docker compose up -d --force-recreate server`; `docker compose restart` does not reload environment variables.
+Apply the change with `docker compose up -d --no-build --pull never --force-recreate server`; `docker compose restart` does not reload environment variables.
 
 ## Features
 
@@ -137,31 +117,10 @@ Apply the change with `docker compose up -d --force-recreate server`; `docker co
 
 Tests: `pnpm --filter @dsh-remote/server test`. Cross-machine and long-running validation remain pending. UI sources: [web/UPSTREAM.md](web/UPSTREAM.md).
 
-## FAQ
+## Mobile notifications
 
-### Will this repository open source the current full Server Web?
+The host reports task status separately. Alerts use APNs or FCM. Live Activities also require an activity token. The default Compose file does not pass `DSH_APNS_*` or `DSH_FCM_*`. Inject the required variables into the server process using [startup configuration](src/main.ts) as a reference. Keep secrets outside Git and test alerts and lock-screen updates separately.
 
-Not for now. The product shape of Server Web is still being worked out and will continue to evolve with that direction. This repository only promises to maintain the small self-hosted version described above.
+## Device browser sign-in
 
-### Why are multi-account support, full membership, and Remote Web not included?
-
-These capabilities are not especially difficult to build, but users have different scenarios and trade-offs, so it is reasonable to adapt them to your own needs. Remote Web may be added to this Server after it becomes stable; there is no fixed schedule.
-
-## Release Tag checks
-
-A release tag must match the versions in the root `package.json` and `packages/plugin/package.json`, for example `v0.4.15`. The Tag workflow runs workspace checks, tests, builds, npm plugin packing, browser-extension packaging, and SHA256 checksums; the Server image is built from the same tag.
-
-Run the checks locally before creating a tag:
-
-```bash
-pnpm --filter './packages/**' -r build
-pnpm -r check
-pnpm -r test
-NODE_ENV=production pnpm --workspace-concurrency=1 -r build
-node scripts/verify-dsh-plugin.mjs
-pnpm --dir packages/plugin pack --pack-destination /tmp/dsh-release-assets
-```
-
-## xcodex device browser sign-in (fork)
-
-Device-bound browser handoff and the test plugin are documented in [the integration contract](../../docs/device-browser-login-plan.md). Configure `DSH_DEVICE_LOGIN_REDIRECT_URIS` as an exact comma-separated mobile callback allowlist; empty means desktop polling only (mobile can also poll). Never place pickup tokens or PKCE verifiers in URLs or logs. Production deployment and real-device acceptance are tracked separately.
+Device-bound browser handoff is documented in [the integration contract](../../docs/protocol/xcodex-account-auth.md#浏览器授权). Configure `DSH_DEVICE_LOGIN_REDIRECT_URIS` as an exact comma-separated mobile callback allowlist; empty means desktop polling only (mobile can also poll). Never place pickup tokens or PKCE verifiers in URLs or logs. Production deployment and real-device acceptance are tracked separately.

@@ -1,12 +1,8 @@
-# 自部署 Server
+# Xagent 自部署服务端
 
-本分支新增可选 xcodex 多账号鉴权，默认仍是原单账号模式。见 [客户端契约、迁移和验收边界](../../docs/xcodex-account-auth.md)。改造已部署到 agent.xcodex.vip 供联调，上游镜像不包含本分支变更。
+**中文** · [English](README.md) · [桌面插件](../../README.md)
 
-[English](README.md) · **中文**
-
-单账号 Remote Server，支持 WebRTC（LAN / P2P / TURN）与端到端加密 Relay，环境变量配置账号密码，Web 提供首页、登录和设备状态页。Server 不包含在 Host 插件 bundle 中，需要单独部署。
-
-当前版本定位为继续维护的最小自部署 Server。完整 Server Web 的产品形态仍在调整，暂不承诺在本仓库开源当前或未来的完整站点。
+服务端负责账号、设备发现、信令、密文中继和任务通知。工作区与 Agent 进程留在电脑上。默认使用本地单账号，配置 `DSH_SERVER_AUTH_MODE=xcodex` 可接入 [Xcodex 多账号认证](../../docs/protocol/xcodex-account-auth.md)。插件与服务端独立发布。
 
 ## 自部署页面
 
@@ -20,34 +16,18 @@
 
 ## Docker 部署
 
-使用官方最新版镜像（`latest`）：
+[Compose 配置](compose.yaml)中的 `latest` 指向上游镜像。要运行 Xagent，请从选定的仓库提交构建。首次部署时在仓库根目录执行以下命令。已有 `.env` 时保留原文件。
 
-```text
-ghcr.io/liguobao/ds-harness-remote/server:latest
-```
-
-```bash
+```sh
 cd apps/server
-cp .env.example .env
-# 编辑 .env，设置账号、密码和访问地址
-docker compose pull server
-docker compose up -d --no-build server
+test -f .env || cp .env.example .env
+# 编辑 .env，设置账号、密码和公开访问地址
+docker compose build server
+docker compose up -d --no-build --pull never server
+docker compose ps
 ```
 
-打开 <http://localhost:8080>。设备凭据保存在 `server-data` 卷；停止使用 `docker compose down`。
-
-更新到最新发布的镜像，在同一目录执行（保留 `.env` 和现有数据卷）：
-
-```bash
-docker compose pull server
-docker compose up -d --no-build server
-```
-
-`latest` 指向最近一次 Tag 工作流发布的镜像，不跟随 main 分支。若要从当前源码自行构建，执行 `docker compose up -d --build server`。
-
-若旧镜像启动时无法解析 `@dsh-remote/protocol`，更新源码后执行 `docker compose build --no-cache server && docker compose up -d server`。镜像显式包含 protocol 编译产物，并在构建阶段校验 Server 的模块加载；重建会保留数据卷。
-
-GitHub Tag 工作流发布包含 `linux/amd64` 和 `linux/arm64` 的多架构生产镜像，拉取时 Docker 自动选择匹配的架构。生产环境应使用 HTTPS 反向代理，不要直接把 Node 监听端口暴露到公网。
+默认在 <http://localhost:8080> 检查登录和设备列表。远程访问请配置 HTTPS 反向代理，让 Host 与客户端使用同一个地址。升级前备份配置和持久化数据，切换到目标提交后重新执行构建与启动命令。保留 `server-data` 卷，避免执行 `down -v`。
 
 ### 页面白屏或静态资源返回 403
 
@@ -57,7 +37,7 @@ GitHub Tag 工作流发布包含 `linux/amd64` 和 `linux/arm64` 的多架构生
 DSH_SERVER_PUBLIC_URL=https://remote.example.com
 ```
 
-修改后执行 `docker compose up -d --force-recreate server`；仅 `docker compose restart` 不会更新环境变量。使用预构建镜像时可加 `--no-build`。保留现有数据卷，不要执行 `down -v`。
+修改后执行 `docker compose up -d --no-build --pull never --force-recreate server`；仅 `docker compose restart` 不会更新环境变量。保留现有数据卷，不要执行 `down -v`。
 
 如果 JS/CSS 返回 403，且响应 JSON 中为 `AUTH_INVALID`，优先核对上述配置与请求的 `Origin`。Server 在静态资源处理前执行 origin 校验；因此首页可能打开，JS/CSS 却被拒绝，浏览器随后报告 MIME 为 `application/json` 并白屏。不要通过修改 MIME 或删除 origin 校验来绕过。若响应来自反向代理，则检查代理访问规则；代理应保留浏览器原始 `Origin`。
 
@@ -71,7 +51,7 @@ DSH_SERVER_PUBLIC_URL=https://remote.example.com
 pnpm install
 pnpm --filter @dsh-remote/protocol build
 pnpm --filter @dsh-remote/server build
-cp apps/server/.env.example apps/server/.env
+test -f apps/server/.env || cp apps/server/.env.example apps/server/.env
 ```
 
 编辑 `apps/server/.env`，设置账号和至少 12 字符的密码，然后启动：
@@ -128,7 +108,7 @@ DSH_SERVER_TRUSTED_PROXY_IPS=172.18.0.2,2001:db8::2
 
 受信任代理必须**覆盖** `X-Forwarded-For` 为真实客户端 IP（不要追加或透传客户端自带的值），并且 Server 端口不能直接暴露到公网，否则信任边界会被绕过。在 Docker 中应填写代理**在 Server 容器内看到的地址**（可用 `docker network inspect <网络名>` 查看），不是 `127.0.0.1`：容器内该地址是 Server 自身。WebSocket 连接和共享同一公网 NAT IP 的客户端仍按同一 IP 共享限额。
 
-修改后执行 `docker compose up -d --force-recreate server`；`docker compose restart` 不会重新加载环境变量。
+修改后执行 `docker compose up -d --no-build --pull never --force-recreate server`；`docker compose restart` 不会重新加载环境变量。
 
 ## 功能
 
@@ -137,31 +117,10 @@ DSH_SERVER_TRUSTED_PROXY_IPS=172.18.0.2,2001:db8::2
 
 验证：`pnpm --filter @dsh-remote/server test`。真实跨机与长期连接仍待回归。UI 复用来源见 [web/UPSTREAM.md](web/UPSTREAM.md)。
 
-## 常见问题
+## 手机推送
 
-### 会开源当前的完整 Server Web 吗？
+Host 单独上报任务状态。普通提醒使用 APNs 或 FCM，灵动岛还需注册活动令牌。默认 Compose 没有传入 `DSH_APNS_*` 和 `DSH_FCM_*`，请按[启动配置](src/main.ts)将所需变量注入服务进程，凭据保存在仓库外。分别验证普通提醒和锁屏状态更新。
 
-暂不考虑。Server Web 的产品形态我还在调整，后续会按实际思路继续演进；当前仓库只承诺维护上面介绍的最小自部署版本。
+## 设备浏览器登录
 
-### 为什么没有多账号、完整 membership 和 Remote Web？
-
-这些能力本身实现门槛不高，但不同用户会有不同的场景和取舍，建议按自己的需求修改。Remote Web 稳定后，未来也可能加入当前 Server；目前没有固定时间表。
-
-## 发布 Tag 检查
-
-发布 Tag 必须与根 `package.json` 和 `packages/plugin/package.json` 的版本一致，例如 `v0.4.15`。Tag 工作流会执行 workspace check、测试、构建、插件 npm 打包、Browser 扩展打包和 SHA256 校验；Server Docker 镜像也从同一个 Tag 构建。
-
-本地可先运行：
-
-```bash
-pnpm --filter './packages/**' -r build
-pnpm -r check
-pnpm -r test
-NODE_ENV=production pnpm --workspace-concurrency=1 -r build
-node scripts/verify-dsh-plugin.mjs
-pnpm --dir packages/plugin pack --pack-destination /tmp/dsh-release-assets
-```
-
-## xcodex device browser sign-in (fork)
-
-Device-bound browser handoff and the test plugin are documented in [the integration contract](../../docs/device-browser-login-plan.md). Configure `DSH_DEVICE_LOGIN_REDIRECT_URIS` as an exact comma-separated mobile callback allowlist; empty means desktop polling only (mobile can also poll). Never place pickup tokens or PKCE verifiers in URLs or logs. Production deployment and real-device acceptance are tracked separately.
+[登录流程](../../docs/protocol/xcodex-account-auth.md#浏览器授权)使用 `DSH_DEVICE_LOGIN_REDIRECT_URIS` 配置精确回调地址，多个地址以逗号分隔。留空时使用轮询。不要在 URL 或日志中写入领取令牌或 PKCE verifier。

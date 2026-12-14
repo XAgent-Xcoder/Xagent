@@ -1,6 +1,8 @@
+> 历史资料，保留原时期的设计、命令与验证状态。当前使用方式见[项目入口](../../README.md)。
+
 ## 2026-12-08 原生 DSH Live Activity 上报修复
 
-> 历史任务记录。后续任务统一维护在根目录 [TODO.md](../TODO.md)，完成记录见 [DONE.md](../DONE.md)。
+> 历史任务记录。后续任务统一维护在根目录 [TODO.md](../../TODO.md)，完成记录见 [DONE.md](../../DONE.md)。
 
 源码与 bundle 已随 `0.7.1-xagent.10` 发布：session/list 启动前发现既有会话、session/follow snapshot 回放恢复进行中轮次、会话停止后 5 秒宽限补报已结束（修任务永久停留 running）。边界与验证见 AGENTS.md 同日条目。
 
@@ -12,11 +14,11 @@
 - [x] Codex 并行模型预取、连接内短缓存/去重及安全阶段耗时诊断。
 - [x] DSH 原生新建不再错误复用插件 Agent 空白会话；保留原生权限校验。
 - [ ] 用户电脑复验 Codex 首次模型读取速度与连续切换 Agent / 新建 DSH 会话。
-- 评审、验证与限制见 [修复记录](design/model-discovery-native-create-fix.md)。
+- 评审、验证与限制见 [修复记录](sessions.md#模型与原生会话修复)。
 
 ## 2026-11-20 旧版分支能力恢复
 
-基于旧版体验重新评审恢复流式/重连、持久队列、结构化问题、本地多配置、进程保护/可选空闲回收和重启目录。计划、配置、验收及平台限制统一见 [恢复记录](design/baseline-chat-restoration.md)。不恢复高级管理面板。
+基于旧版体验重新评审恢复流式/重连、持久队列、结构化问题、本地多配置、进程保护/可选空闲回收和重启目录。计划、配置、验收及平台限制统一见 [恢复记录](../design/baseline-chat-restoration.md)。不恢复高级管理面板。
 
 - [ ] 用户 macOS 上真实 Codex/Claude 首轮、工具、连续多轮与退出重开。
 - [ ] 手机/平板问答与暂停队列入口，断网/撤销设备真机联调。
@@ -24,7 +26,7 @@
 
 ## 2026-11-20 旧版对比包
 
-从 c92b8444 新建独立分支，恢复手机双端适配阶段的插件业务代码，发行 0.7.0-xcodex.6。见 [范围与安装](baseline-0.7.0-xcodex.6.md)。本分支不继续补齐高级管理能力，用户真实环境对比待完成。
+从 c92b8444 新建独立分支，恢复手机双端适配阶段的插件业务代码，发行 0.7.0-xcodex.6。见 [范围与安装](distribution.md#旧分支基线)。本分支不继续补齐高级管理能力，用户真实环境对比待完成。
 
 ## 2026-11-19 电脑端 Agent 入口修复
 
@@ -38,12 +40,12 @@
 - [x] GitHub Releases 更新检测、测试版比较和 fork 下载入口修复。
 - [x] 随 `0.7.1-xagent.10` 发行包含更新检测的包；旧 tgz 用户手动更新一次。
 - [ ] 插件内一键更新端点（loopback `plugin.update.run` + 宿主 dsh launcher spawn 自更新），方案已出未实现；GitHub/本地 tgz 安装不走官方热更新。
-- Orca 未接入项与优先级：[差距审计](design/orca-agent-management-gap-audit.md)。
-- 更新来源与限制：[更新检测说明](plugin-update-discovery.md)。
+- Orca 未接入项与优先级：[差距审计](../roadmap.md#orca-历史差距评估)。
+- 更新来源与限制：[更新检测说明](distribution.md#早期更新探测)。
 
 ## 工作区内多 Agent 会话（2026-11-19，开发中）
 
-分支 `feat/orca-agent-management`。详细边界与验收见 [实施记录](design/managed-agent-sessions.md)。
+分支 `feat/orca-agent-management`。详细边界与验收见 [实施记录](sessions.md#首次接入)。
 
 - [x] 外部会话原生归档/恢复、归档集合合并与重启保留；模型摘要标题、手动名称优先、失败回退（0.7.0-xcodex.3）。
 - [ ] 本轮归档/命名真机 UI 验收；Codex 现有环境真实命名、macOS/Windows 验收。
@@ -68,7 +70,7 @@
 - [ ] 手机回调白名单与 App 接入、真实两账号/断网恢复/消息验收。
 - [ ] Mac/Windows Desktop 真机安装与运行；Android 依赖解析失败的全量测试复验。
 - [ ] 当前 fork 变更提交与目标仓库确认（上游 origin 不擅自推送）。
-- 契约、安装与实际验证边界：[device-browser-login-plan.md](device-browser-login-plan.md)。
+- 契约、安装与实际验证边界：[device-browser-login-plan.md](../protocol/xcodex-account-auth.md#浏览器授权)。
 
 # TODO
 
@@ -98,11 +100,11 @@
 - [x] 固定上游登录与 /me 身份校验、加密上游凭证、v2 用户归属与 legacy 隔离、HTTP/WS/Relay 授权。
 - [x] 85 项服务端测试通过；覆盖迁移备份、跨账号、停用断连和刷新故障边界。
 - [ ] 真实两类 xcodex 账号、电脑插件、手机真机、P2P 撤权联调，以及真实账号联调后的正式验收；隔离部署/回滚演练和试运行部署已通过。
-- 契约与配置见 [对接文档](xcodex-account-auth.md)。当前已试运行部署 xcodex-20261113-f24687b67690；不能把模拟测试写成真实账号验收。
+- 契约与配置见 [对接文档](../protocol/xcodex-account-auth.md)。当前已试运行部署 xcodex-20261113-f24687b67690；不能把模拟测试写成真实账号验收。
 
 ## agent.xcodex.vip 自部署（2026-11-12）
 
-- [x] 当前提交的 Server 构建、独立非 root 服务部署、HTTPS/认证/加密 Relay/90 秒 WebSocket 及浏览器登录验收；详见 [部署记录](deployment-agent-xcodex-vip.md)。共享入口未修改或重载。
+- [x] 当前提交的 Server 构建、独立非 root 服务部署、HTTPS/认证/加密 Relay/90 秒 WebSocket 及浏览器登录验收；详见 [部署记录](../deployment-agent-xcodex-vip.md)。共享入口未修改或重载。
 - [ ] 用户真实 DSH Host 和手机客户端跨网络接入、模型回复、允许/拒绝审批及长期重连；目前的协议探测不是实际模型对话验收。
 - [ ] 按实际使用规模评估代理 IP 共用限流；STUN/TURN 如有需求再独立规划，不宣称已验收。
 
@@ -123,7 +125,7 @@
 
 更新日期：2026-11-05。当前源码版本为 `0.6.3`，Android `versionCode 71`，Expo iOS `buildNumber 71`；Tag、npm 与 GitHub Release 状态以实际发布结果为准。
 
-最近一次构建验证见 [AGENTS.md 的 0.5.20 合并后重建记录](../AGENTS.md#post-merge-0520-rebuild-2026-10-27)：全仓 check、847 tests、串行生产 build（含 Android Hermes）、DSH bundle 与打包检查通过。这是既有验证记录，本轮文档清理未重新运行；未新增 APK、原生真机或跨设备验收。Metro noble/hashes exports fallback 警告仍保留。
+最近一次构建验证见 [AGENTS.md 的 0.5.20 合并后重建记录](https://github.com/XAgent-Xcoder/Xagent/blob/cfd252efd7724fd0f3a2c42026f9d5ff66a60fbb/AGENTS.md#post-merge-0520-rebuild-2026-10-27)：全仓 check、847 tests、串行生产 build（含 Android Hermes）、DSH bundle 与打包检查通过。这是既有验证记录，本轮文档清理未重新运行；未新增 APK、原生真机或跨设备验收。Metro noble/hashes exports fallback 警告仍保留。
 
 Harness `0.2.2-rc.1` 为开发基线（Node.js `>=24.9`）。保留 `0.2.1-rc.5`、`0.2.0-rc.2` / rc.1 的官方 Typert Session V3。
 peer range 接纳 `0.2.1` 与 `0.2.2` 预发布版。0.2.2 的 runtime 适配范围与验证边界见兼容性说明。
@@ -302,7 +304,7 @@ transport 状态机；普通 UI、文案和辅助脚本不单独补测试。
 
 ## P1：Agent ACP / Cursor / Antigravity（实验）
 
-- [x] [OpenCode 原生归档](design/acp-session-archive.md)：直接调用同一 ACP 进程的认证 loopback HTTP API，持久状态由 OpenCode 管理；固定 capability/扩展、可信 cwd、并发隔离、跨连接事件与 Desktop/Android 确认后更新。
+- [x] [OpenCode 原生归档](../integrations/acp-remote.md#opencode-归档细节)：直接调用同一 ACP 进程的认证 loopback HTTP API，持久状态由 OpenCode 管理；固定 capability/扩展、可信 cwd、并发隔离、跨连接事件与 Desktop/Android 确认后更新。
 - [x] OpenCode ACP 启动按 CLI 参数能力检测，兼容带网络参数与纯 stdio 构建；无原生 HTTP API 时归档明确不可用，列表/历史继续工作。修复尚未发布。
 - [x] OpenCode 共享浏览器内存投影接收标准标题事件，回复后限时恢复异步标题，占位标题用首条提问临时替代并从历史恢复；保护手动改名和迟到目录读取。独立 Remote Web 需同步投影并部署，真实模型命名与跨设备验收仍待完成；本机隔离 `2.0.32` Prompt 尝试遇到上游模型错误。
 - [x] 核实官方 OpenCode v2 已改用 `@opencode/cli`；真实 `2.0.32` 隔离验证初始化、新建、列表、42 个模型目录与模型切换、独立历史及重启恢复。v1 `1.19.3` 原生归档回归通过；v2 无该私有 HTTP API，归档明确不可用。未发送 Prompt，跨设备验收仍待完成。
@@ -313,7 +315,7 @@ transport 状态机；普通 UI、文案和辅助脚本不单独补测试。
 - [ ] OpenCode 模型切换及 AGY Android 模型选择的 APK / 真机 / 加密跨设备验收。
 
 通用 `agent.acp.*` gateway 已接入 Cursor 与 Antigravity adapter。技术说明见
-[docs/acp-remote.md](acp-remote.md)。**暂不**推进 Codex→ACP adapter。
+[docs/acp-remote.md](../integrations/acp-remote.md)。**暂不**推进 Codex→ACP adapter。
 
 - [x] Host gateway、capability、allowlist、Cursor stdio adapter
 - [x] ACP Web 兼容边界：独立 API/事件、浏览器安全内存投影、远端历史分块与后端工作区 ID 隔离
@@ -522,7 +524,7 @@ Implement Dart mobile proof vectors, scanner/credential integration and Android 
 - [x] Xcodex 邮箱密码与 Google 登录 UI；密码接口复用 Supabase。
 - [ ] 用户指定非 ecjoy OSS 位置后上传同一已试装包，并验证匿名下载摘要。
 - [ ] 真实账号与 macOS/Windows、手机联调；Android 测试依赖加载问题。
-- 详见 [实施记录](xcodex-plugin-isolation.md)。
+- 详见 [实施记录](distribution.md#旧插件隔离)。
 
 ## Exchange 400 安全诊断（2026-11-13）
 

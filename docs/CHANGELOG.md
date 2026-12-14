@@ -1,3 +1,27 @@
+# Xagent 版本记录
+
+按仓库标签整理。插件版本与服务端部署分开验证，真机状态见[未关闭任务](../TODO.md)。
+
+## 0.7.1-xagent.15
+
+- 修正 Windows 安装路径识别与自更新入口。设备按电脑归组，手机提醒名单仅显示手机。
+
+## 0.7.1-xagent.14
+
+- 删除设备后同步刷新通知候选列表。支持手动刷新和窗口重新获得焦点时刷新。
+
+## 0.7.1-xagent.13
+
+- 优先使用宿主包管理器。安装和回滚均失败时退出安装中状态，显示错误原因。
+
+## 0.7.1-xagent.12
+
+- 标记尚未登记推送的手机，保存失败时给出原因。保存未就绪设备还需要相应服务端支持。
+
+## 0.7.1-xagent.11
+
+- 增加插件内更新、设备管理与手机提醒偏好。补充 Host 身份轮换后的会话恢复。
+
 ## 0.7.1-xagent.10 — 2026-12-08
 
 - 修复原生 DSH 对话不向手机推送灵动岛状态的问题：Host 重启或插件重连后，已在运行的原生会话现在能被识别并上报，正在进行的轮次能接上，已结束的轮次不再重复推送。
@@ -494,7 +518,7 @@ Thanks @dreamfarer-space, @xiongyuyang, @bluesmilery, and @Sandwich-git for thei
 - 本仓库各自有包与客户端版本统一为 `0.5.12`；Android `versionCode` 与 Expo iOS `buildNumber` 均为 `50`。
 - Fence ACP/CodeX requests and ownership rollback against disconnected peers and replaced backends; isolate retired Prompt completions and stop OpenCode history readers on shutdown or overflow.
 - Fix Pi modern model/Thinking state confirmation and bound CodeX/ACP file-preview allocation before reading oversized files.
-- Update compatible security patches in direct and transitive dependencies. Production-dependency audit findings drop from 32 to 5; the remaining Expo/Metro build-chain advisories and acceptance limits are tracked in [TODO](TODO.md).
+- Update compatible security patches in direct and transitive dependencies. Production-dependency audit findings drop from 32 to 5; the remaining Expo/Metro build-chain advisories and acceptance limits are tracked in [TODO](archive/legacy-tasks.md).
 - Fix CodeX new conversations with current App Server versions: a Thread without its first user message is projected as an empty history baseline instead of a failed read, so the Session opens and can be followed.
 - Unlocks Android screen rotation and adapts chat content, the composer, bottom sheets, workspace dialogs and tool panels to landscape and short windows.
 - 修复 ACP/CodeX 迟到请求与归属回滚越过断线/后端替换边界、旧 Prompt 污染新任务，以及 OpenCode 历史子进程关闭和超限清理。

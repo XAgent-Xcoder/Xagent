@@ -1,9 +1,27 @@
-# Xagent 数字员工方向：架构笔记
+# Xagent 产品路线图
+
+## 当前交付范围
+
+电脑端以 DSH 插件为长期宿主。手机或另一台电脑通过同一账号选择 Host、工作区、会话，继续原生 DSH 或 Xagent 管理的 Claude Code、Codex 对话。支持开发者自部署和外部 PR。[实际验收](../TODO.md)按平台跟踪。
+
+## 下一阶段并行推进
+
+- **统一任务入口**。用户提交一次任务，系统识别任务类型，从可用 Agent 中选择执行者。设计时需说明路由理由、不可用时的处理及如何回到原任务。
+- **数字员工**。用角色定义职责，例如 UX 负责操作路径，UI 负责视觉方案。角色与底层 Harness 分离，同一角色可随可用能力选择不同执行环境。
+
+## 后续探索
+
+分阶段接入更多主流 Harness，参考 Orca。保留抽离独立 Host 的可能。二维码绑定须先具备 Xagent 自己的登录与授权流程。外部原生进程直接接管不在当前范围。以下两份设计笔记保留早期讨论，涉及 DSH 宿主与多 Agent 推进顺序时，以上述决定为准。
+
+## 数字员工设计备选
+
+<details>
+<summary>展开原始记录</summary>
 
 > [!NOTE]
 > 讨论记录，不是实施计划。当前共识：**IM 暂不接入**，**暂不排期**。外部项目信息来自网上检索，未读源码，引用前需核实许可证与实现细节。
 
-## 1. 对标与定位
+### 1. 对标与定位
 
 | | QoderWake（阿里） | WorkBuddy（腾讯） | Xagent 现状 |
 |---|---|---|---|
@@ -12,7 +30,7 @@
 
 Xagent 已有最难的底座，缺的是「员工化」那一层。建议先做**个人数字助理**，再演进到**团队数字员工**。
 
-## 2. 总体架构：本地优先
+### 2. 总体架构：本地优先
 
 ```mermaid
 flowchart LR
@@ -29,16 +47,16 @@ flowchart LR
 - **不自研 Agent 内核**：思考和工具循环交给各 harness，xagent 只做编排。
 - 长期方向：抽出不依赖 DSH 的 headless 守护进程，DSH 插件退化为一种宿主外壳。
 
-## 3. xagent 是管理 harness 的中间层
+### 3. xagent 是管理 harness 的中间层
 
-### 角色与工作区分两层
+#### 角色与工作区分两层
 
 | 概念 | 内容 | 类比 |
 |---|---|---|
 | **角色（Role）** | 提示词、skills、用哪个 harness、模型、权限策略、预算 | 岗位说明书（模板） |
 | **工作区（Workspace）** | 角色 + 具体项目目录或 worktree + 独立记忆 + 会话历史 + 触发器 | 坐在某个工位上的员工 |
 
-### 中立定义，启动时转换
+#### 中立定义，启动时转换
 
 xagent 保存与 harness 无关的角色定义，启动工作区时由适配器转换成原生配置：
 - CC：`CLAUDE.md`、`.claude/skills`、`.claude/agents`，再加启动参数；
@@ -46,14 +64,14 @@ xagent 保存与 harness 无关的角色定义，启动工作区时由适配器�
 
 每个角色保留「harness 专属配置」直通口，不强行抹平各家差异。
 
-### 权限必须由 xagent 自己执行
+#### 权限必须由 xagent 自己执行
 
 harness 跑起来后，工具调用发生在它自己的进程里。xagent 能控制的只有三处：
 1. **harness 审批钩子**：CC 的 PreToolUse hook / `canUseTool`、Codex 的审批请求、ACP 的 `session/request_permission`；
 2. **启动参数与沙箱**：工作目录、只读、网络开关、只注入该角色需要的凭据；
 3. **操作系统隔离**：容器、独立用户、worktree。
 
-## 4. 三层分工
+### 4. 三层分工
 
 ```mermaid
 flowchart TB
@@ -69,7 +87,7 @@ flowchart TB
 
 类比：Paperclip 是经理（派活、定预算、验收），Omnigent 是门禁和财务审批（每次操作当场判定）。
 
-## 5. 参考项目
+### 5. 参考项目
 
 | 项目 | 定位 | 用法 |
 |---|---|---|
@@ -82,7 +100,7 @@ flowchart TB
 
 不把 CrewAI、LangGraph、MS Agent Framework、Docker cagent 当中间层用：它们都自己跑模型循环。只借鉴它们的角色定义格式。
 
-## 6. 角色设计参考
+### 6. 角色设计参考
 
 - **直接采用的标准**：Agent Skills（`SKILL.md`，Linux 基金会旗下的 Agentic AI Foundation 维护）；`AGENTS.md`；CC subagents（`.claude/agents/*.md`）作为转换目标。
 - **人设结构**：OpenClaw 工作区文件（`SOUL.md` / `IDENTITY.md` / `AGENTS.md` / `USER.md` / `MEMORY.md` + `memory/`）；CrewAI 的 role / goal / backstory；MetaGPT 按 SOP 定义岗位；cagent YAML 的字段（模型、工具集、子 Agent、交接）。
@@ -102,7 +120,7 @@ workspaces/backend-dev@projectA/
 └── → 项目目录或 worktree
 ```
 
-## 7. 评估：Omnigent 式策略管道
+### 7. 评估：Omnigent 式策略管道
 
 **结论**：方向正确，值得借鉴，但不是核心壁垒，优先级随无人值守程度上升。
 
@@ -121,7 +139,7 @@ workspaces/backend-dev@projectA/
   - 区分「视图改写」（脱敏后给日志和后续规则看）与「执行改写」（改实际参数，只有 CC 的 `updatedInput` 支持）。
 - **优先级**：有人逐条审批时，现有流程够用；做定时、自动触发、多岗位接力等无人值守场景时才变成必需。顺序为：拦截覆盖 → 操作系统隔离 → 规则。
 
-## 8. 仓库现状与差距
+### 8. 仓库现状与差距
 
 | 模块 | 状态 |
 |---|---|
@@ -131,9 +149,63 @@ workspaces/backend-dev@projectA/
 | 角色 / 工作区定义层、转换适配器、事件日志、任务调度 | 缺失，是中间层的核心 |
 | `packages/plugin/src` 根目录 90+ 文件 | 连接、协议、业务、UI 混杂，需要逐步抽出核心包 |
 
-## 9. 待决问题
+### 9. 待决问题
 
 - 先做个人助理，还是直接面向团队？
 - 继续作为 DSH 插件，还是尽早抽出独立守护进程？
 - IM 接入时机（已暂缓）。
 - 是否深读 Paperclip / Omnigent 源码以确认边界。
+
+</details>
+
+## Orca 历史差距评估
+
+<details>
+<summary>展开原始记录</summary>
+
+核对日期：2026-11-19。Orca 源码基线 `81c1f25fe98647365d226aed0254e888d2aa2a98`；插件基线 `528462c5` / `0.7.0-xcodex.3`，分支 `feat/orca-agent-management`。本记录是源码对照，不代表真机验收。
+
+### 目标与当前定位
+
+将 Orca 的 Agent 管理能力抽取到插件内，使用 DSH 当前工作区的原生会话列表；不桥接 Orca 桌面应用，不导入插件之外的 Agent 历史。当前实现了基础聊天执行部分和 DSH 集成，尚未完成整个中间层迁移。函数已复制、接口有声明、用户可实际使用是三个不同状态。
+
+### 已有基础实现
+
+Agent 注册和能力校验；Host 持有进程；Claude SDK/Codex app-server 创建与按已登记 ID 恢复；文本消息、工具事件、基础审批、取消；会话归属、消息事件、投递回执和去重；工作区侧栏、模型选择、标题和归档恢复。Claude 实际回复和摘要命名通过；当前服务器 Codex 真实执行仍被本机启动环境阻断。
+
+### 差距清单
+
+| 能力 | 当前插件差距 |
+| --- | --- |
+| 对话回退、按检查点分叉 | 只有可选接口占位，适配器和 DSH 操作未接通 |
+| 上下文压缩 | 未接，包括压缩指令和后台任务协调 |
+| 线程目标 | 未接；Orca Codex 声明支持，Claude 声明不支持，不能一概开放 |
+| 上下文用量、账号额度/限流状态 | 未接完整读取和展示 |
+| 图片输入 | 托管会话输入目前仅文本 |
+| 执行中追加指令、消息排队 | 未接完整；忙时拒绝发送，不能把内部传输队列当作用户消息排队 |
+| 逐段流式输出 | 部分接入，主要发布完整消息块，未完整迁移增量投影 |
+| Agent 主动提问 | 基础允许/拒绝审批已有，问题、选项和回答流程不完整 |
+| 权限和执行选项 | 模型、Codex 推理强度已有；Claude 推理强度切换、权限模式转换未完整接入 |
+| 后台任务、子 Agent 管理 | 未接任务列表、状态追踪、转后台、定向停止 |
+| MCP 管理 | Claude 控制函数已复制但未贯通插件接口/UI；Codex 管理未迁移 |
+| 账号目录和配置切换 | 沿用电脑现有配置，未迁移 Orca 账号隔离和路由 |
+| 生命周期和恢复 | 有基础持久化和关闭；缺完整租约/进程所有权、启动恢复、崩溃状态核对、空闲回收等 |
+| 执行位置 | 本机执行为主；守护进程、SSH、WSL 等未迁移 |
+| 原生命令和名称同步 | 命令发现未完整接入；插件重命名未同步到底层 Agent 会话名称 |
+
+### 源码依据
+
+Orca：`src/main/native-chat/agent-session-wire/providers/structured-agent-session-adapter.ts`、`src/main/claude/structured/claude-structured-agent-definition.ts`、`src/main/codex/structured/launch/codex-structured-agent-definition.ts`，以及同层 startup、delivery、recovery、termination、observations 模块。
+
+插件：`packages/plugin/src/managed-agents/{types,runtime,claude-adapter,codex-adapter,claude-controls}.ts`、`managed-agent-backend.ts`、`managed-session-store/index.ts`。迁移出处和 MIT 声明见 `packages/plugin/src/managed-agents/EXTRACTION.md`。
+
+### 建议顺序与待验收
+
+1. 先补逐段输出、执行中交互、主动提问和生命周期恢复。
+2. 再补用量、压缩、回退/分叉；按 Agent 的真实能力声明开放。
+3. 再接 MCP、后台任务、账号配置和不同执行位置。
+4. 每项需要适配器、持久化/授权、DSH 原生入口和测试贯通，不能只修改能力标志。
+
+手机/平板同会话互通、断线去重、单设备撤权、macOS/Windows 真机及真实 Codex 仍待验收。后续完成项应同时更新本表和 docs/TODO.md。
+
+</details>
