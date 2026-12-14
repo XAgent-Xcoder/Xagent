@@ -1,5 +1,7 @@
 # UI 复用来源
 
+以下为历史复用记录。当前布局见 [服务端网页](../DESIGN.md)，网页样式已由 brand.css 接管，旧样式不再加载。
+
 来源：`deepseek-harness-server/web/src`（用户提供的本地 Server 仓库）。
 
 - `upstream.css`：原 `styles.css` 的主题、基础样式、登录页、product header、设备列表及响应式规则，保留原声明和值。

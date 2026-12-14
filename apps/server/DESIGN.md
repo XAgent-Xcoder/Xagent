@@ -1,25 +1,15 @@
-# Self-hosted Server UI
+# Xagent 服务端网页
 
-## Overview
+前端位于 `apps/server/web/src`，使用 React、Ant Design 和 Vite。复用来源见 [UPSTREAM.md](web/UPSTREAM.md)。
 
-仅适用于 `apps/server/web/src`。沿用 `deepseek-harness-server/web/src` 的 React + Ant Design 界面，提供账号密码登录和设备状态。
+## 视觉与布局
 
-## Colors
+`theme.tsx` 保留系统偏好及手动切换。`brand.css` 定义页面样式，浅色操作色为 `#0959ed`，深色为 `#90b6ff`。组件主题在 `main.tsx` 配置。首页与设备页共用 `SiteChrome.tsx`，窄屏保留登录、账号、主题和正文操作。
 
-浅色主色为 `#1677ff`，深色主色为 `#4c8dff`。配色及主题变量见 `upstream.css`；`theme.tsx` 复用上游 ThemeProvider，支持系统偏好和手动切换。
+首页在 `#setup`、`#download` 和 `#connect` 之间切换。下载入口读取本站各平台版本清单，缺失时展示项目链接。网页构建只依赖本仓。为适配独立构建，`images/` 保存主仓、Xagent-IOS、Xagent-Android 的 README 原始宣传图。首页通过 CSS 选取桌面、手机、灵动岛与审批画面，桌面侧栏覆盖当前产品图标。替换图片时复核原始尺寸和裁切位置。
 
-## Typography
+## 账号与设备
 
-沿用上游系统字体栈，正文 15px、行高 1.6。
+网页第三方登录只展示服务端启用的 Google。邮箱验证码分两步，支持切换密码和本地账号模式。设备授权保留原有回跳。网页不改动服务端身份提供方配置。
 
-## Layout
-
-登录页沿用上游居中卡片布局；设备页沿用产品页顶栏、页面标题和内容容器。`upstream.css` 保留精选上游原声明，`selfhost.css` 仅作间距及长文本换行适配。
-
-## Components
-
-使用 Ant Design 的密码表单、按钮、Card、Table、Empty、Alert 和状态 Tag。设备表格在窄屏横向滚动。
-
-## 复用约定
-
-沿用上游布局和主题，页面聚焦登录与设备状态。
+设备按工作电脑和客户端分组，各组在线优先。点击设备可在抽屉查看版本或修改名称。账号菜单提供退出操作。网页不提供远程会话控制和撤权。
