@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash, randomUUID } from 'node:crypto'
@@ -37,6 +37,15 @@ export interface Config {
    *  update checks (hot-read on request so releases take effect without restarting).
    *  Defaults to `<dirname(dataFile)>/ios-latest.json`. */
   iosLatestFile?: string
+  /** Optional path to a JSON file served at GET /android/latest.json for Android
+   *  APK download metadata. Defaults to `<dirname(dataFile)>/android-latest.json`. */
+  androidLatestFile?: string
+  /** Optional path to a local Android APK file served directly at GET /android/latest.apk.
+   *  Defaults to `<dirname(dataFile)>/xagent-android.apk`. */
+  androidApkFile?: string
+  /** Optional direct Android APK download URL (e.g. OSS URL or same-origin path).
+   *  When set, GET /android/latest.apk redirects to it and GET /android/latest.json exposes it. */
+  androidDownloadUrl?: string
   publicUrl: string
   trustedProxyIps?: readonly string[]
   helloTimeoutMs?: number
@@ -369,11 +378,14 @@ export function createRemoteServer(config: Config) {
     const path = requestUrl.pathname
     const method = req.method
     const iosLatestPath = config.iosLatestFile ?? join(dirname(config.dataFile), 'ios-latest.json')
+    const androidLatestPath = config.androidLatestFile ?? join(dirname(config.dataFile), 'android-latest.json')
+    const androidApkPath = config.androidApkFile ?? join(dirname(config.dataFile), 'xagent-android.apk')
     const staticAsset = path.startsWith('/assets/') || ['/icon.png', '/xcodex-mark.svg', '/brand-whale.webp', '/landing-atmosphere.webp'].includes(path)
-    const spaRoute = method === 'GET' && !staticAsset && !path.startsWith('/api/') && !path.startsWith('/ws/') && !['/health', '/healthz', '/ready', '/ios/latest.json'].includes(path)
+    const publicReleasePath = ['/ios/latest.json', '/android/latest.json', '/android/latest.apk'].includes(path)
+    const spaRoute = method === 'GET' && !staticAsset && !path.startsWith('/api/') && !path.startsWith('/ws/') && !['/health', '/healthz', '/ready'].includes(path) && !publicReleasePath
     // A cross-site OAuth redirect chain stays cross-site through the final document.
     // Public HTML/assets contain no account data; protected APIs retain both checks.
-    const publicGet = method === 'GET' && (spaRoute || staticAsset || path === callbackPath || path === wechatCallbackPath || path.startsWith(qrOpenPrefix) || path === '/ios/latest.json')
+    const publicGet = method === 'GET' && (spaRoute || staticAsset || path === callbackPath || path === wechatCallbackPath || path.startsWith(qrOpenPrefix) || publicReleasePath)
     if (!publicGet && req.headers.origin && req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
     if (!publicGet && req.headers['sec-fetch-site'] === 'cross-site') throw new ApiError('AUTH_INVALID', 403)
     if (method === 'GET' && path === '/ios/latest.json') {
@@ -393,6 +405,45 @@ export function createRemoteServer(config: Config) {
       } catch {
         json(res, 500, { error: { code: 'INVALID_CONFIG', message: 'Unreadable iOS release metadata' } })
       }
+      return
+    }
+    if (method === 'GET' && (path === '/android/latest.json' || path === '/android/latest.apk')) {
+      const release = resolveAndroidRelease(config.androidDownloadUrl, androidLatestPath, androidApkPath)
+      if (release.status === 'invalid') {
+        json(res, 500, { error: { code: 'INVALID_CONFIG', message: release.message } })
+        return
+      }
+      if (release.status === 'missing') {
+        json(res, 404, { error: { code: 'NOT_FOUND', message: 'Android release not configured' } })
+        return
+      }
+      if (path === '/android/latest.json') {
+        res.setHeader('Cache-Control', 'public, max-age=60')
+        json(res, 200, release.metadata)
+        return
+      }
+      if (release.filePath) {
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Disposition': 'attachment; filename="xagent.apk"',
+          'Content-Length': String(release.fileSize),
+          'Cache-Control': 'no-cache',
+        })
+        const stream = createReadStream(release.filePath)
+        stream.on('error', () => {
+          if (!res.headersSent) json(res, 500, { error: { code: 'INTERNAL_ERROR', message: 'Failed to read Android APK' } })
+          else res.destroy()
+        })
+        stream.pipe(res)
+        return
+      }
+      const target = release.metadata.downloadUrl
+      if (target === '/android/latest.apk' || target === `${url.origin}/android/latest.apk`) {
+        json(res, 404, { error: { code: 'NOT_FOUND', message: 'Android APK file not found' } })
+        return
+      }
+      res.writeHead(302, { Location: target, 'Cache-Control': 'no-cache' })
+      res.end()
       return
     }
     if (method === 'GET' && path === callbackPath) {
@@ -776,6 +827,69 @@ const iosLatestSchema = z.object({
   notes: z.string().default(''),
   appStoreUrl: z.string().url().refine(u => u.startsWith('https://'), 'appStoreUrl must use https'),
 })
+
+const androidDownloadUrlSchema = z.string().trim().min(1).refine(
+  u => u.startsWith('https://') || u.startsWith('http://') || u.startsWith('/'),
+  'downloadUrl must be an http(s) URL or root-relative path',
+)
+
+const androidLatestSchema = z.object({
+  version: z.string().min(1),
+  build: z.number().int().positive().optional(),
+  notes: z.string().default(''),
+  downloadUrl: androidDownloadUrlSchema,
+})
+
+type AndroidMetadata = {
+  version?: string
+  build?: number
+  notes?: string
+  downloadUrl: string
+}
+
+type AndroidReleaseResolution =
+  | { status: 'ready'; metadata: AndroidMetadata; filePath?: string; fileSize?: number }
+  | { status: 'missing' }
+  | { status: 'invalid'; message: string }
+
+function resolveAndroidRelease(
+  configuredUrl: string | undefined,
+  latestFilePath: string,
+  apkFilePath: string,
+): AndroidReleaseResolution {
+  const trimmedUrl = configuredUrl?.trim()
+  if (trimmedUrl) {
+    const parsedUrl = androidDownloadUrlSchema.safeParse(trimmedUrl)
+    if (!parsedUrl.success) return { status: 'invalid', message: 'Invalid Android download URL' }
+    return { status: 'ready', metadata: { downloadUrl: parsedUrl.data } }
+  }
+  if (existsSync(latestFilePath)) {
+    try {
+      const raw = JSON.parse(readFileSync(latestFilePath, 'utf8'))
+      const parsed = androidLatestSchema.safeParse(raw)
+      if (!parsed.success) return { status: 'invalid', message: 'Invalid Android release metadata' }
+      return { status: 'ready', metadata: parsed.data }
+    } catch {
+      return { status: 'invalid', message: 'Unreadable Android release metadata' }
+    }
+  }
+  if (existsSync(apkFilePath)) {
+    try {
+      const stats = statSync(apkFilePath)
+      if (stats.isFile()) {
+        return {
+          status: 'ready',
+          metadata: { downloadUrl: '/android/latest.apk' },
+          filePath: apkFilePath,
+          fileSize: stats.size,
+        }
+      }
+    } catch {
+      return { status: 'invalid', message: 'Unreadable Android APK file' }
+    }
+  }
+  return { status: 'missing' }
+}
 
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value))

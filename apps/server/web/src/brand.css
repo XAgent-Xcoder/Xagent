@@ -53,6 +53,13 @@
 .xa-address { justify-content: space-between; padding: 6px 8px 6px 14px; background: var(--xa-surface); border: 1px solid var(--xa-line); border-radius: 8px; }
 .xa-address code { overflow-wrap: anywhere; font-size: 13px; }
 .xa-guide ol { padding-left: 1.4em; line-height: 1.9; }
+.xa-download { display: flex; align-items: center; gap: 22px; margin-top: 16px; }
+.xa-qr-box { flex: none; padding: 10px; background: #fff; border: 1px solid var(--xa-line); border-radius: 12px; line-height: 0; }
+.xa-download-meta { min-width: 0; }
+.xa-download-meta strong { display: block; font-size: 16px; color: var(--xa-ink); }
+.xa-download-meta p { margin: 6px 0 14px; font-size: 14px; }
+.xa-download-btn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border-radius: 8px; background: #2751c8; color: #fff; font-weight: 600; font-size: 14px; text-decoration: none; }
+.xa-download-btn:hover { background: #183b9e; color: #fff; }
 .xa-security { color: var(--xa-muted); font-size: 13px; margin: 24px 0 40px; }
 :root .auth-page { background: var(--xa-paper); }
 :root .auth-page::before, :root .auth-page::after { display: none; }
@@ -70,6 +77,7 @@
   .xa-hero, .xa-setup { grid-template-columns: minmax(0,1fr); gap: 24px; }
   .xa-demo { padding: 20px; min-height: 0; }
   .xa-terminal { width: 95%; }
+  .xa-download { flex-direction: column; align-items: flex-start; }
   .site-footer { flex-wrap: wrap; }
 }
 .xa-service { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 18px; margin-top: 18px; color: var(--xa-muted); font-size: 13px; }
