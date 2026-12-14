@@ -1619,6 +1619,9 @@ Minimum version required to store current data is: ` + bestVersion + `.
     }
   });
 
+  // packages/plugin/src/client/brand.ts
+  var brandIcon = "data:image/png;base64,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";
+
   // packages/plugin/src/client/managed-model-directory.ts
   var record = (value) => value && typeof value == "object" ? value : {}, ManagedModelDirectory = class {
     constructor(sessionId, agentId, call, projection) {
@@ -1707,10 +1710,10 @@ Minimum version required to store current data is: ` + bestVersion + `.
   // packages/plugin/src/client/browser-login.ts
   function createBrowserLogin(React) {
     return function(props) {
-      let [flow, setFlow] = React.useState(void 0), [email, setEmail] = React.useState(""), [password, setPassword] = React.useState(""), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(void 0), run = React.useRef(0), prefix = props.hostOnly ? "host.browser." : "account.browser.", callbacks = React.useRef(props);
+      let [flow, setFlow] = React.useState(void 0), [copyStatus, setCopyStatus] = React.useState(""), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(void 0), run = React.useRef(0), prefix = props.hostOnly ? "host.browser." : "account.browser.", callbacks = React.useRef(props);
       callbacks.current = props, React.useEffect(() => (run.current++, setFlow(void 0), setBusy(!1), setError(void 0), () => {
         run.current++;
-      }), [props.serverUrl, props.disabled]), React.useEffect(() => {
+      }), [props.serverUrl, props.disabled, prefix]), React.useEffect(() => {
         if (!flow) return;
         let active = !0, timer, delay = 2e3, finished = !1, poll = async () => {
           try {
@@ -1721,11 +1724,14 @@ Minimum version required to store current data is: ` + bestVersion + `.
               finished = !0, await callbacks.current.onComplete(), active && setFlow(void 0);
               return;
             }
-            if (result.status !== "pending") throw Error(props.t("browserLoginExpired"));
-            delay = 2e3;
+            if (result.status !== "pending") {
+              setError(props.t("browserLoginExpired")), setFlow(void 0);
+              return;
+            }
+            setError(void 0), delay = 2e3;
           } catch (reason2) {
             if (!active) return;
-            if (setError(reason2 instanceof Error ? reason2.message : String(reason2)), delay = Math.min(delay * 2, 3e4), Date.now() >= flow.expiresAt) {
+            if (setError(reason2 instanceof Error ? reason2.message : String(reason2)), delay = Math.min(delay * 2, 3e4), finished || Date.now() >= flow.expiresAt) {
               setFlow(void 0);
               return;
             }
@@ -1738,58 +1744,76 @@ Minimum version required to store current data is: ` + bestVersion + `.
         };
       }, [flow, prefix]);
       let start = async () => {
-        let popup = window.open("about:blank", "_blank");
-        popup && (popup.opener = null);
+        if (busy || flow || props.disabled) return;
         let generation = ++run.current;
-        setBusy(!0), setError(void 0);
+        setBusy(!0), setError(void 0), setCopyStatus("");
         try {
           let result = await props.control(prefix + "start", {});
           if (generation !== run.current) {
-            popup?.close(), props.control(prefix + "cancel", { requestId: result.requestId }).catch(() => {
+            props.control(prefix + "cancel", { requestId: result.requestId }).catch(() => {
             });
             return;
           }
-          let url = new URL(result.loginUrl), fragment = new URLSearchParams(url.hash.slice(1));
-          fragment.set("login_provider", "google"), url.hash = fragment.toString(), result.loginUrl = url.href, popup && popup.location.replace(result.loginUrl), setFlow(result);
+          let url = new URL(result.loginUrl);
+          if (url.protocol !== "https:" && url.protocol !== "http:")
+            throw props.control(prefix + "cancel", { requestId: result.requestId }).catch(() => {
+            }), Error(props.t("browserLoginExpired"));
+          setFlow(result), window.open(url.href, "_blank", "noopener,noreferrer");
         } catch (reason2) {
-          popup?.close(), generation === run.current && setError(reason2 instanceof Error ? reason2.message : String(reason2));
+          generation === run.current && setError(reason2 instanceof Error ? reason2.message : String(reason2));
         } finally {
           generation === run.current && setBusy(!1);
         }
-      }, signIn = async () => {
-        if (!(busy || flow || props.disabled || !email.trim() || !password)) {
-          setBusy(!0), setError(void 0);
-          try {
-            props.hostOnly ? await props.control("host.account.login", { email: email.trim(), password }) : await props.control("settings.configure", { role: "client", serverUrl: props.serverUrl || "https://agent.xcodex.vip", email: email.trim(), password }), setPassword(""), await callbacks.current.onComplete();
-          } catch (reason2) {
-            let message = reason2 instanceof Error ? reason2.message : String(reason2);
-            setError(message.includes("AUTH_INVALID") ? props.t("xcodexInvalidLogin") : message);
-          } finally {
-            setBusy(!1);
-          }
-        }
-      };
-      return React.createElement(
+      }, h = React.createElement;
+      return h(
         "div",
         { className: "xcodexRemoteBrowserLogin" },
-        React.createElement("strong", null, props.t("browserLoginStart")),
-        React.createElement(
-          "form",
-          { className: "xcodexRemoteClientLogin", onSubmit: (event) => {
-            event.preventDefault(), signIn();
-          } },
-          React.createElement("input", { type: "email", required: !0, value: email, autoComplete: "username", placeholder: props.t("account"), "aria-label": props.t("account"), disabled: busy || !!flow || props.disabled, onChange: (event) => setEmail(event.target.value) }),
-          React.createElement("input", { type: "password", required: !0, value: password, autoComplete: "current-password", placeholder: props.t("password"), "aria-label": props.t("password"), disabled: busy || !!flow || props.disabled, onChange: (event) => setPassword(event.target.value) }),
-          React.createElement("button", { type: "submit", disabled: busy || !!flow || props.disabled || !email.trim() || !password }, props.t(busy ? "signingIn" : "startSignIn"))
+        props.welcome && h(
+          "svg",
+          { viewBox: "0 0 220 88", width: 204, fill: "none", stroke: "currentColor", strokeWidth: 1.7, "aria-hidden": !0 },
+          h("path", { d: "M64 28 Q110 -8 163 26", strokeDasharray: "1 6", strokeLinecap: "round" }),
+          h("rect", { x: 12, y: 33, width: 84, height: 46, rx: 4 }),
+          h("path", { d: "M3 79h102l-5 5H8Z" }),
+          h("rect", { x: 161, y: 25, width: 32, height: 59, rx: 5 }),
+          h("path", { d: "M172 30h10m-12 49h14" })
         ),
-        flow ? React.createElement(
+        flow ? h(
           React.Fragment,
           null,
-          React.createElement("a", { href: flow.loginUrl, target: "_blank", rel: "noopener noreferrer" }, props.t("browserLoginOpen")),
-          React.createElement("p", { role: "status" }, props.t("browserLoginWaiting")),
-          React.createElement("button", { type: "button", onClick: () => setFlow(void 0) }, props.t("browserLoginCancel"))
-        ) : React.createElement("button", { type: "button", disabled: busy || props.disabled, onClick: () => void start() }, props.t(busy ? "signingIn" : "xcodexGoogleLogin")),
-        error ? React.createElement("p", { role: "alert", className: "xcodexRemoteError" }, error) : null
+          h("strong", { role: "status" }, props.t("browserLoginWaiting")),
+          h(
+            "div",
+            { className: "xaLoginActions" },
+            h("a", { href: flow.loginUrl, target: "_blank", rel: "noopener noreferrer" }, props.t("browserReopen")),
+            h("button", { type: "button", onClick: () => {
+              setError(void 0), setFlow(void 0);
+            } }, props.t("browserLoginCancel"))
+          ),
+          h(
+            "details",
+            null,
+            h("summary", null, props.t("browserHelp")),
+            h("button", { type: "button", onClick: async () => {
+              try {
+                await navigator.clipboard.writeText(flow.loginUrl), setCopyStatus(props.t("loginCopied"));
+              } catch {
+                setCopyStatus(props.t("loginCopyFailed"));
+              }
+            } }, props.t("copyLoginLink")),
+            h("span", { role: "status" }, copyStatus)
+          )
+        ) : h(
+          React.Fragment,
+          null,
+          props.welcome && h("h1", null, props.t("linkDevices")),
+          props.welcome && h("p", null, props.t("linkDevicesHint")),
+          h(
+            "button",
+            { type: "button", className: "xaPrimary", disabled: busy || props.disabled, onClick: () => void start() },
+            props.t(busy ? "signingIn" : "browserLoginOpen")
+          )
+        ),
+        error && h("p", { role: "alert", className: "xcodexRemoteError" }, error)
       );
     };
   }
@@ -1945,7 +1969,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
   // packages/plugin/src/client/device-management.ts
   function createDeviceManagement(React) {
     return function(props) {
-      let [devices, setDevices] = React.useState(void 0), [error, setError] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), [pendingAction, setPendingAction] = React.useState(void 0), [actionError, setActionError] = React.useState(void 0), [refreshing, setRefreshing] = React.useState(!1), describe = (reason2) => {
+      let [menu, setMenu] = React.useState(null), [devices, setDevices] = React.useState(void 0), [error, setError] = React.useState(void 0), [renaming, setRenaming] = React.useState(void 0), [pendingAction, setPendingAction] = React.useState(void 0), [actionError, setActionError] = React.useState(void 0), [refreshing, setRefreshing] = React.useState(!1), describe = (reason2) => {
         let code = typeof reason2 == "object" && reason2 !== null && "code" in reason2 ? reason2.code : void 0;
         return typeof code == "string" ? connectionErrorMessage(code, props.t) : messageOf(reason2, props.t);
       }, load = React.useCallback(async () => {
@@ -2009,27 +2033,55 @@ Minimum version required to store current data is: ` + bestVersion + `.
           "ul",
           { className: "xcodexRemoteDeviceList" },
           groups.map((group) => {
-            let identity = React.createElement(
+            let h = React.createElement, phone = isPhone(group.platform), identity = h(
               "div",
               { className: "xcodexRemoteDeviceIdentity" },
-              React.createElement("span", { className: `xcodexRemoteDeviceDot${group.online ? " isOnline" : ""}` }, ""),
-              React.createElement("strong", null, displayName(group)),
-              group.local ? React.createElement("em", null, props.t("thisDevice")) : null,
-              React.createElement(
-                "small",
-                null,
-                `${formatPlatform(group.platform)} \xB7 ${group.online ? props.t("online") : props.t("offline")}` + (group.lastSeenAt !== void 0 && !group.online ? ` \xB7 ${props.t("lastActive", { time: formatLocalTime(group.lastSeenAt) })}` : "")
-              )
-            ), pending = pendingAction?.key === group.key ? pendingAction : void 0, inFlight = pending !== void 0 && renaming === group.key, failed = pending !== void 0 && renaming !== group.key, actions = group.local ? null : React.createElement(
+              h(
+                "svg",
+                { width: 21, height: 21, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": !0 },
+                h("path", { d: phone ? "M6 2h12v20H6z M10 19h4" : "M3 4h18v13H3z M1 20h22" })
+              ),
+              h("div", null, h("strong", null, displayName(group)), " ", h("small", null, group.local ? props.t("thisDevice") : formatPlatform(group.platform))),
+              h(
+                "span",
+                { className: "xaDeviceStatus" },
+                h("span", { className: "xcodexRemoteDeviceDot" + (group.online ? " isOnline" : "") }),
+                props.t(group.online ? "online" : "offline")
+              ),
+              !group.online && group.lastSeenAt && group.lastSeenAt > 0 ? h("small", null, props.t("lastActive", { time: formatLocalTime(group.lastSeenAt) })) : null
+            ), pending = pendingAction?.key === group.key ? pendingAction : void 0, inFlight = pending !== void 0 && renaming === group.key, failed = pending !== void 0 && renaming !== group.key, locked = props.busy || renaming !== void 0, actions = group.local ? null : h(
               "div",
-              { className: "xcodexRemoteDeviceActions" },
-              inFlight ? [
-                React.createElement("button", { key: "rename", type: "button", disabled: !0 }, props.t("rename")),
-                React.createElement("button", { key: "remove", type: "button", disabled: !0, className: "isDanger" }, props.t("removeDevice"))
-              ] : failed ? React.createElement("button", { type: "button", disabled: props.busy, onClick: () => void runAction(pending) }, props.t("deviceActionRetry")) : [
-                React.createElement("button", { key: "rename", type: "button", disabled: props.busy || renaming === group.key, onClick: () => renameDevice(group) }, props.t("rename")),
-                React.createElement("button", { key: "remove", type: "button", disabled: props.busy || renaming === group.key, className: "isDanger", onClick: () => removeDevice(group) }, props.t("removeDevice"))
-              ]
+              {
+                className: "xcodexRemoteDeviceActions",
+                onBlur: (event) => {
+                  event.currentTarget.contains(event.relatedTarget) || setMenu(null);
+                },
+                onKeyDown: (event) => {
+                  event.key === "Escape" && (setMenu(null), event.currentTarget.querySelector("[aria-expanded]")?.focus());
+                }
+              },
+              !phone && group.online && props.onConnect && h("button", {
+                type: "button",
+                disabled: locked,
+                onClick: () => void props.onConnect?.(group.deviceIds)
+              }, props.t("connectComputer") + " \u2192"),
+              inFlight ? h("span", { role: "status" }, "\u2026") : failed ? h("button", { type: "button", disabled: locked, onClick: () => void runAction(pending) }, props.t("deviceActionRetry")) : h("button", {
+                type: "button",
+                disabled: locked,
+                "aria-expanded": menu === group.key,
+                "aria-label": props.t("deviceManagement") + " \xB7 " + displayName(group),
+                onClick: () => setMenu(menu === group.key ? null : group.key)
+              }, "\u2022\u2022\u2022"),
+              menu === group.key && h(
+                "div",
+                { className: "xaDeviceMenu" },
+                h("button", { type: "button", disabled: locked, onClick: () => {
+                  setMenu(null), renameDevice(group);
+                } }, props.t("rename")),
+                h("button", { type: "button", disabled: locked, className: "isDanger", onClick: () => {
+                  setMenu(null), removeDevice(group);
+                } }, props.t("removeDevice"))
+              )
             ), rowError = failed && actionError !== void 0 ? React.createElement("li", { key: `error-${group.key}`, className: "xcodexRemoteError", role: "alert", style: { padding: "8px 14px", margin: 0 } }, actionError) : null;
             return [React.createElement("li", { key: group.key, className: "xcodexRemoteDeviceRow" }, identity, actions), rowError];
           }).flat(),
@@ -2251,8 +2303,8 @@ Minimum version required to store current data is: ` + bestVersion + `.
         ))
       );
     }
-    function Devices({ onBack, localId }) {
-      let devices = useRead(() => call("devices"), []), hosts = devices.data?.filter((d) => d.deviceId !== localId) ?? [], [id, setId] = React.useState(""), host = hosts.find((d) => d.deviceId === id) ?? hosts.find((d) => d.online) ?? hosts[0], [chat, setChat] = React.useState(null), tree = host?.online ? h(Tree, {
+    function Devices({ onBack, localId, targets }) {
+      let devices = useRead(() => call("devices"), []), hosts = devices.data?.filter((d) => d.deviceId !== localId) ?? [], [id, setId] = React.useState(""), matches = hosts.filter((d) => targets.includes(d.deviceId)), host = id ? hosts.find((d) => d.deviceId === id) : targets.length ? matches.length === 1 ? matches[0] : void 0 : hosts.find((d) => d.online) ?? hosts[0], [chat, setChat] = React.useState(null), tree = host?.online ? h(Tree, {
         key: host.deviceId,
         host,
         selected: chat?.s.sessionId,
@@ -2279,6 +2331,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
             !hosts.length && !devices.error && h("p", null, devices.data ? l("\u6CA1\u6709\u5176\u4ED6\u7535\u8111", "No other computers") : l("\u6B63\u5728\u67E5\u627E\u8BBE\u5907\u2026", "Finding devices\u2026")),
             ...hosts.map((d) => h("button", { type: "button", key: d.deviceId, "aria-pressed": host?.deviceId === d.deviceId, onClick: () => setId(d.deviceId) }, icon(), h("span", null, d.name, state(d.online))))
           ),
+          !host && hosts.length > 0 && h("p", null, l("\u8BF7\u91CD\u65B0\u9009\u62E9\u7535\u8111", "Select a computer again")),
           host && (host.online ? tree : h("section", { className: "xaCard" }, h("h2", null, host.name), state(!1), h("p", null, l("\u8BF7\u786E\u8BA4\u8FDC\u7A0B\u7535\u8111\u5DF2\u5F00\u673A\u5E76\u767B\u5F55 Xagent\u3002", "Check that the computer is on and signed in to Xagent.")), retry(devices.reload)))
         )
       );
@@ -2344,90 +2397,87 @@ Minimum version required to store current data is: ` + bestVersion + `.
         }
       };
       if (loadError && !preference) return h("section", { className: "xaCard" }, h("h3", null, t2("phoneNotifications")), errorBox(loadError), retry(load));
-      if (!draft) return null;
+      if (!draft) return h("p", { role: "status" }, t2("loadingSettings"));
       let events = [
         { key: "approval", label: t2("phoneNotificationsEventApproval") },
         { key: "question", label: t2("phoneNotificationsEventQuestion") },
         { key: "done", label: t2("phoneNotificationsEventDone") },
         { key: "failed", label: t2("phoneNotificationsEventFailed") }
-      ];
+      ], clean = JSON.stringify(draft) === JSON.stringify(preference);
       return h(
         "section",
-        { className: "xaCard" },
-        h("h3", null, t2("phoneNotifications")),
+        { className: "xaPreferences" },
         h(
           "label",
-          { className: "xaSwitch" },
-          t2("phoneNotificationsTitle"),
-          h("input", {
+          { className: "xaRow" },
+          h("h2", null, t2("phoneNotificationsTitle")),
+          h("span", { className: "xaSwitch" }, h("input", {
             type: "checkbox",
             role: "switch",
             checked: draft.enabled,
             disabled: saving,
             onChange: (e) => set({ enabled: e.target.checked })
-          })
+          }))
         ),
         h("p", null, t2("phoneNotificationsHint")),
-        draft.enabled ? h(
+        draft.enabled && h(
           React.Fragment,
           null,
-          phones.length ? h(
-            React.Fragment,
-            null,
-            h(
-              "div",
-              { className: "xaPhoneListHead" },
-              h("p", null, t2("phoneNotificationsChoose")),
-              button(t2("refreshDevices"), () => void refreshPhones(), refreshing || saving, "xaLink xaSmallButton")
-            ),
-            h("ul", { className: "xaPhoneList" }, phones.map((phone) => h(
-              "li",
-              { key: phone.deviceId },
-              h(
-                "label",
-                null,
-                h("input", { type: "checkbox", checked: draft.devices.some((d) => d.deviceId === phone.deviceId), disabled: saving, onChange: () => togglePhone(phone.deviceId) }),
-                h(
-                  "span",
-                  null,
-                  `${phone.name}\uFF08\u2026${phone.deviceId.slice(-4)}\uFF09`,
-                  preference?.devices.find((d) => d.deviceId === phone.deviceId)?.pushReady === !1 ? h("small", null, t2("phoneNotificationsNotReady")) : null
-                )
-              )
-            )))
-          ) : h("p", null, t2("phoneNotificationsNone")),
-          h("div", null, events.map((e) => h(
+          h(
+            "div",
+            { className: "xaPhoneListHead" },
+            h("h3", null, t2("phoneNotificationsChoose")),
+            button(t2("refreshDevices"), () => void refreshPhones(), refreshing || saving, "xaLink")
+          ),
+          phones.length ? phones.map((phone) => h(
+            "label",
+            { key: phone.deviceId, className: "xaCheck" },
+            h("input", { type: "checkbox", checked: draft.devices.some((d) => d.deviceId === phone.deviceId), disabled: saving, onChange: () => togglePhone(phone.deviceId) }),
+            icon(!0),
+            phone.name,
+            h("small", null, "\u2026" + phone.deviceId.slice(-4)),
+            preference?.devices.find((d) => d.deviceId === phone.deviceId)?.pushReady === !1 && h("small", null, t2("phoneNotificationsNotReady"))
+          )) : h("p", null, t2("phoneNotificationsNone")),
+          h("h3", null, l("\u901A\u77E5\u4E8B\u4EF6", "Events")),
+          events.map((e) => h(
             "label",
             { key: e.key, className: "xaCheck" },
+            e.label,
             h("input", {
               type: "checkbox",
               checked: draft.events[e.key],
               disabled: saving,
               onChange: () => set((prev) => ({ events: { ...prev.events, [e.key]: !prev.events[e.key] } }))
-            }),
-            e.label
-          ))),
-          errorBox(saveError),
-          button(t2("phoneNotificationsSave"), () => void save(), saving || JSON.stringify(draft) === JSON.stringify(preference))
-        ) : null
+            })
+          ))
+        ),
+        errorBox(saveError || loadError),
+        h(
+          "footer",
+          null,
+          button(l("\u53D6\u6D88", "Cancel"), () => {
+            setDraft(preference && { ...preference, devices: preference.devices.filter((d) => phones.some((p) => p.deviceId === d.deviceId)) }), setSaveError("");
+          }, saving || refreshing || clean),
+          button(t2("phoneNotificationsSave"), () => void save(), saving || refreshing || clean, "xaPrimary")
+        )
       );
     }
     return function() {
       let [status, setStatus] = React.useState(void 0);
       React.useEffect(() => feed.subscribe(setStatus), []);
-      let info = useRead(() => call("settings.get"), [status?.serverUrl, status?.deviceId, status?.host?.account, status?.host?.authorized]), [remote, setRemote] = React.useState(!1), [rosterVersion, setRosterVersion] = React.useState(0), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(""), invoke = async (action, payload) => {
+      let info = useRead(() => call("settings.get"), [status?.serverUrl, status?.deviceId, status?.host?.account, status?.host?.authorized]), [remote, setRemote] = React.useState(null), [tab, setTab] = React.useState("devices"), [rosterVersion, setRosterVersion] = React.useState(0), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(""), invoke = async (action, payload) => {
         setError(""), setBusy(!0);
         try {
-          await call(action, payload), setStatus(await call("status")), info.reload();
+          await call(action, payload), action === "settings.logout" && setTab("devices"), setStatus(await call("status")), info.reload();
         } catch (e) {
           setError(reason(e));
         } finally {
           setBusy(!1);
         }
-      }, enterDevices = async () => {
+      }, enterDevices = async (targets = []) => {
         setError(""), setBusy(!0);
         try {
-          !info.data?.associations?.client && info.data?.associations?.host && await call("settings.role.set", { role: "client" }), setRemote(!0);
+          !info.data?.associations?.client && info.data?.associations?.host && await call("settings.role.set", { role: "client" }), setRemote(targets);
         } catch (e) {
           setError(reason(e));
         } finally {
@@ -2468,38 +2518,83 @@ Minimum version required to store current data is: ` + bestVersion + `.
           return button(l("\u66F4\u65B0\u5931\u8D25", "Update failed") + (reason2 === void 0 ? "" : ` (${reason2})`), () => void onUpdateClick(), updateBusy);
         }
         return localUpdateAvailable ? button(l("\u66F4\u65B0", "Update"), () => void onUpdateClick(), updateBusy) : button(updateInfo !== void 0 ? l("\u5DF2\u662F\u6700\u65B0\u7248", "Up to date") : l("\u68C0\u67E5\u66F4\u65B0", "Check for updates"), () => void onUpdateClick(), updateBusy);
-      })();
+      })(), brand = h("header", { className: "xaBrand" }, h("img", { src: brandIcon, alt: "", width: 32, height: 32 }), "Xagent"), guide = h(
+        "details",
+        { className: "xaGuide" },
+        h("summary", null, l("\u624B\u673A\u8FDE\u63A5\u6307\u5357", "Connect a phone")),
+        h("p", null, l("\u5728\u624B\u673A\u4E0A\u767B\u5F55\u540C\u4E00\u8D26\u53F7\uFF0C\u9009\u62E9\u300C" + name + "\u300D\u5373\u53EF\u8FDE\u63A5\u3002", "Sign in on your phone and select " + name + "."))
+      ), tabs = [["devices", l("\u8BBE\u5907", "Devices")], ["notifications", t("phoneNotifications")], ["settings", t("settings")]];
       return h("main", { className: "xaPanel" }, h(
         "div",
         { className: "xaContent" },
-        loading ? h("div", null, info.error ? errorBox(info.error) : l("\u6B63\u5728\u8BFB\u53D6\u8BBE\u5907\u4FE1\u606F\u2026", "Loading device\u2026"), info.error && retry(info.reload)) : status.startupError || status.controlUnavailable ? h("section", { className: "xaCard" }, errorBox(status.startupError?.message || t("remoteControlUnavailable")), retry(() => void invoke("settings.startup.retry"))) : !account && !status.host?.account ? h("section", { className: "xaLogin" }, h("div", null, h("h1", null, "Xagent"), h(Login, { t, control: call, serverUrl: status.serverUrl, hostOnly: status.host?.pairingHostOnly === !0, onComplete: info.reload })), h("aside", null, icon(), h("h3", null, name), state(!1, l("\u5F85\u6388\u6743", "Awaiting authorization")))) : remote ? h(Devices, { localId: status.host?.deviceId ?? status.deviceId, onBack: () => setRemote(!1) }) : h(
-          React.Fragment,
-          null,
-          h("h1", null, "Xagent"),
+        loading ? h("div", null, info.error ? errorBox(info.error) : l("\u6B63\u5728\u8BFB\u53D6\u8BBE\u5907\u4FE1\u606F\u2026", "Loading device\u2026"), info.error && retry(info.reload)) : status.startupError || status.controlUnavailable ? h("section", { className: "xaCard" }, errorBox(status.startupError?.message || t("remoteControlUnavailable")), retry(() => void invoke("settings.startup.retry"))) : !account && !status.host?.account ? h(
+          "section",
+          { className: "xaWelcome" },
+          brand,
+          h(Login, { t, welcome: !0, control: call, serverUrl: status.serverUrl, hostOnly: status.host?.pairingHostOnly === !0, onComplete: info.reload }),
+          h("small", null, name, " \xB7 ", l("\u672A\u767B\u5F55", "Signed out"))
+        ) : remote ? h(Devices, { targets: remote, localId: status.host?.deviceId ?? status.deviceId, onBack: () => setRemote(null) }) : h(
+          "div",
+          { className: "xaHome" },
           h(
-            "section",
-            { className: "xaCard xaRow" },
-            icon(),
-            h("div", null, h("h2", null, name), state(!!status.host?.online)),
-            status.hostAuthorizationAvailable && h("label", { className: "xaSwitch" }, l("\u5141\u8BB8\u5176\u4ED6\u8BBE\u5907\u8FDE\u63A5", "Allow other devices to connect"), h("input", { type: "checkbox", role: "switch", checked: !!status.host?.authorized, disabled: busy, onChange: (e) => void invoke("host.authorization.set", { enabled: e.target.checked }) }))
+            "div",
+            { className: "xaRow" },
+            brand,
+            !status.host?.pairingHostOnly && button(l("\u8FDE\u63A5\u5176\u4ED6\u7535\u8111 \u2197", "Connect to a computer \u2197"), () => void enterDevices(), busy, "xaPrimary")
           ),
+          h("nav", null, tabs.map(([key, label]) => h("button", { type: "button", key, "aria-pressed": tab === key, onClick: () => setTab(key) }, label))),
+          errorBox(error),
           h(
             "section",
-            { className: "xaCard" },
+            { hidden: tab !== "devices" },
+            h(
+              "div",
+              { className: "xaRow xaMachine" },
+              icon(),
+              h("h2", null, name),
+              state(!!status.host?.online),
+              status.hostAuthorizationAvailable && h(
+                "label",
+                { className: "xaSwitch" },
+                l("\u5141\u8BB8\u5176\u4ED6\u8BBE\u5907\u8FDE\u63A5", "Allow other devices to connect"),
+                h("input", {
+                  type: "checkbox",
+                  role: "switch",
+                  checked: !!status.host?.authorized,
+                  disabled: busy,
+                  onChange: (e) => void invoke("host.authorization.set", { enabled: e.target.checked })
+                })
+              )
+            ),
             h("h3", null, l("\u5DF2\u8FDE\u63A5\u8BBE\u5907", "Connected devices") + " \xB7 " + clients.length),
-            clients.length ? clients.map((d) => h("div", { className: "xaClient", key: d.deviceId }, icon(/android|ios|iphone|ipad/i.test(d.platform ?? "")), h("span", null, d.name), state(!0, d.mode ?? t("connected")))) : h("p", null, l("\u5728\u624B\u673A\u4E0A\u767B\u5F55\u540C\u4E00\u8D26\u53F7\uFF0C\u9009\u62E9\u300C" + name + "\u300D\u5373\u53EF\u8FDE\u63A5\u3002", "Sign in on your phone and select " + name + " to connect.")),
-            !status.host?.pairingHostOnly && button(l("\u8FDE\u63A5\u5176\u4ED6\u7535\u8111 \u2192", "Connect to another computer \u2192"), () => {
-              enterDevices();
-            }, busy, "xaLink")
+            clients.length ? clients.map((d) => h("div", { className: "xaClient", key: d.deviceId }, icon(/android|ios|iphone|ipad/i.test(d.platform ?? "")), h("span", null, d.name), state(!0, d.mode ?? t("connected")))) : h("p", null, l("\u6682\u65E0\u8BBE\u5907\u8FDE\u63A5\u672C\u673A", "No devices connected")),
+            h(DeviceManagement, {
+              control: call,
+              t,
+              busy,
+              localDeviceIds: [status.host?.deviceId, status.deviceId].filter((id) => !!id),
+              onConnect: status.host?.pairingHostOnly ? void 0 : enterDevices,
+              onDevicesChanged: () => setRosterVersion((v) => v + 1)
+            }),
+            h("footer", null, guide, updateButton)
           ),
-          h(DeviceManagement, { control: call, t, busy, localDeviceIds: [status.host?.deviceId, status.deviceId].filter((id) => !!id), onDevicesChanged: () => setRosterVersion((v) => v + 1) }),
-          h(PhoneNotificationSettings, { control: call, t, rosterVersion }),
-          updateButton !== null && h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u63D2\u4EF6\u66F4\u65B0", "Plugin update")), updateButton)),
-          h("section", { className: "xaCard xaRow" }, h("div", null, h("h3", null, l("\u8D26\u53F7", "Account")), account?.account ?? status.host?.account ?? t("connected")), button(l("\u9000\u51FA\u767B\u5F55", "Sign out"), () => void invoke("settings.logout"), busy)),
-          status.mode === "remote" && button(l("\u9000\u51FA\u65E7\u7248\u8FDC\u7A0B\u6A21\u5F0F", "Leave remote desktop mode"), () => {
-            call("mode.set", { mode: "local" }).then(() => window.location.reload(), (e) => setError(reason(e)));
-          }),
-          errorBox(error)
+          h("section", { hidden: tab !== "notifications" }, h(PhoneNotificationSettings, { control: call, t, rosterVersion })),
+          h(
+            "section",
+            { hidden: tab !== "settings" },
+            h(
+              "div",
+              { className: "xaRow xaMachine" },
+              l("\u8D26\u53F7", "Account"),
+              account?.account ?? status.host?.account ?? t("connected"),
+              button(l("\u9000\u51FA\u767B\u5F55", "Sign out"), () => void invoke("settings.logout"), busy)
+            ),
+            h("div", { className: "xaRow xaMachine" }, t("serverUrl"), status.serverUrl),
+            updateButton && h("div", { className: "xaRow xaMachine" }, l("\u63D2\u4EF6\u66F4\u65B0", "Plugin update"), updateInfo?.currentVersion, updateButton),
+            status.mode === "remote" && button(l("\u9000\u51FA\u65E7\u7248\u8FDC\u7A0B\u6A21\u5F0F", "Leave remote desktop mode"), () => {
+              call("mode.set", { mode: "local" }).then(() => window.location.reload(), (e) => setError(reason(e)));
+            })
+          )
         )
       ));
     };
@@ -2812,8 +2907,19 @@ Minimum version required to store current data is: ` + bestVersion + `.
     xcodexGoogleLogin: "Sign in with Google",
     xcodexInvalidLogin: "Email or password is incorrect. If you registered with Google, use Google sign-in or set a password on Xcodex.",
     browserLoginStart: "Sign in with your Xcodex account",
-    browserLoginOpen: "Open browser to sign in",
-    browserLoginWaiting: "Sign in to the same xcodex account as your phone. This computer will connect automatically.",
+    browserLoginOpen: "Sign in via browser \u2197",
+    browserLoginWaiting: "Waiting for browser authorization\u2026",
+    browserHelp: "Browser did not open?",
+    copyLoginLink: "Copy login link",
+    loginCopied: "Copied",
+    loginCopyFailed: "Use the link above to reopen the browser.",
+    browserReopen: "Reopen browser \u2197",
+    linkDevices: "Connect your devices",
+    linkDevicesHint: "Continue your session on a phone or another computer.",
+    connectComputer: "Connect",
+    installGuide: "Installation and upgrades",
+    releaseHistory: "Releases",
+    projectLicense: "Project and licenses",
     browserLoginCancel: "Cancel login",
     browserLoginExpired: "Login expired or cancelled. Start again.",
     serverSavedLive: "Server address saved and applied.",
@@ -2874,6 +2980,7 @@ If a code was sent, recover the original submission without changing it.`,
     host: "Host",
     client: "Client",
     authorization: "Authorization",
+    accountLabel: "Account",
     account: "Email address",
     hostRegistrationCode: "One-time device authorization code",
     ownedDeviceAuthorization: "Owned device",
@@ -2954,7 +3061,7 @@ If a code was sent, recover the original submission without changing it.`,
     deviceActionFailed: "The operation failed: {error}. The device list was not changed; retry when ready.",
     phoneNotifications: "Phone notifications",
     phoneNotificationsTitle: "Notify my phone about this computer's tasks",
-    phoneNotificationsHint: "When on, the phones you pick below get a banner for the ticked events of this computer's tasks, whether the task was started here or from a phone \u2014 even if that phone never opened the session. Off means only phones already tracking a turn get the live card. iPhones keep receiving their own alerts with the switch off.",
+    phoneNotificationsHint: "Includes tasks started here or on a phone. Turning this off keeps tracked live activities and iPhone alerts enabled by your own settings.",
     phoneNotificationsNone: "No phones are signed in on this account yet. Sign in on a phone and allow notifications first.",
     phoneNotificationsChoose: "Send to",
     phoneNotificationsEventApproval: "Needs approval",
@@ -3208,8 +3315,19 @@ If a code was sent, recover the original submission without changing it.`,
     xcodexGoogleLogin: "\u4F7F\u7528 Google \u767B\u5F55",
     xcodexInvalidLogin: "\u90AE\u7BB1\u6216\u5BC6\u7801\u4E0D\u6B63\u786E\u3002\u5982\u679C\u4F60\u4F7F\u7528 Google \u6CE8\u518C\uFF0C\u8BF7\u9009\u62E9 Google \u767B\u5F55\uFF0C\u6216\u5148\u5728 Xcodex \u8BBE\u7F6E\u5BC6\u7801\u3002",
     browserLoginStart: "\u4F7F\u7528 Xcodex \u8D26\u53F7\u767B\u5F55",
-    browserLoginOpen: "\u6253\u5F00\u6D4F\u89C8\u5668\u767B\u5F55",
-    browserLoginWaiting: "\u8BF7\u767B\u5F55\u4E0E\u624B\u673A\u76F8\u540C\u7684 xcodex \u8D26\u53F7\uFF0C\u5B8C\u6210\u540E\u7535\u8111\u4F1A\u81EA\u52A8\u4E0A\u7EBF\u3002",
+    browserLoginOpen: "\u5728\u6D4F\u89C8\u5668\u4E2D\u767B\u5F55 \u2197",
+    browserLoginWaiting: "\u7B49\u5F85\u6D4F\u89C8\u5668\u6388\u6743\u2026",
+    browserHelp: "\u6D4F\u89C8\u5668\u6CA1\u6709\u6253\u5F00\uFF1F",
+    copyLoginLink: "\u590D\u5236\u767B\u5F55\u94FE\u63A5",
+    loginCopied: "\u5DF2\u590D\u5236",
+    loginCopyFailed: "\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u4F7F\u7528\u4E0A\u65B9\u94FE\u63A5\u91CD\u65B0\u6253\u5F00\u6D4F\u89C8\u5668\u3002",
+    browserReopen: "\u91CD\u65B0\u6253\u5F00\u6D4F\u89C8\u5668 \u2197",
+    linkDevices: "\u8FDE\u63A5\u4F60\u7684\u8BBE\u5907",
+    linkDevicesHint: "\u5728\u624B\u673A\u6216\u53E6\u4E00\u53F0\u7535\u8111\u4E0A\u7EE7\u7EED\u5F53\u524D\u4F1A\u8BDD\u3002",
+    connectComputer: "\u8FDE\u63A5",
+    installGuide: "\u5B89\u88C5\u4E0E\u5347\u7EA7\u6307\u5357",
+    releaseHistory: "\u53D1\u5E03\u8BB0\u5F55",
+    projectLicense: "\u9879\u76EE\u4E0E\u8BB8\u53EF",
     browserLoginCancel: "\u53D6\u6D88\u767B\u5F55",
     browserLoginExpired: "\u767B\u5F55\u5DF2\u8FC7\u671F\u6216\u53D6\u6D88\uFF0C\u8BF7\u91CD\u65B0\u53D1\u8D77\u3002",
     serverSavedLive: "\u670D\u52A1\u5668\u5730\u5740\u5DF2\u4FDD\u5B58\u5E76\u751F\u6548\u3002",
@@ -3271,6 +3389,7 @@ If a code was sent, recover the original submission without changing it.`,
     host: "\u4E3B\u673A",
     client: "Client",
     authorization: "\u6388\u6743",
+    accountLabel: "\u8D26\u53F7",
     account: "\u90AE\u7BB1\u5730\u5740",
     hostRegistrationCode: "\u4E00\u6B21\u6027\u8BBE\u5907\u6388\u6743\u7801",
     ownedDeviceAuthorization: "\u81EA\u6709\u8BBE\u5907",
@@ -3351,7 +3470,7 @@ If a code was sent, recover the original submission without changing it.`,
     deviceActionFailed: "\u64CD\u4F5C\u5931\u8D25\uFF1A{error}\u3002\u8BBE\u5907\u5217\u8868\u672A\u6539\u52A8\uFF0C\u53EF\u91CD\u8BD5\u3002",
     phoneNotifications: "\u624B\u673A\u901A\u77E5",
     phoneNotificationsTitle: "\u5C06\u672C\u673A\u7684\u4EFB\u52A1\u901A\u77E5\u5230\u624B\u673A",
-    phoneNotificationsHint: "\u5F00\u542F\u540E\uFF0C\u4E0B\u65B9\u9009\u4E2D\u7684\u624B\u673A\u4F1A\u6536\u5230\u672C\u673A\u4EFB\u52A1\uFF08\u65E0\u8BBA\u4ECE\u7535\u8111\u8FD8\u662F\u624B\u673A\u53D1\u8D77\uFF09\u4E2D\u5DF2\u52FE\u9009\u4E8B\u4EF6\u7684\u6A2A\u5E45\uFF0C\u5373\u4F7F\u8BE5\u624B\u673A\u4ECE\u672A\u6253\u5F00\u8FC7\u8FD9\u4E2A\u4F1A\u8BDD\u3002\u5173\u95ED\u65F6\uFF0C\u53EA\u6709\u5DF2\u5728\u8DDF\u8E2A\u67D0\u8F6E\u6B21\u7684\u624B\u673A\u624D\u4F1A\u6536\u5230\u5B9E\u65F6\u5361\u7247\uFF1BiPhone \u5F00\u5173\u5173\u95ED\u65F6\u4ECD\u6309\u81EA\u8EAB\u7684\u901A\u77E5\u8BBE\u7F6E\u6536\u5230\u63D0\u9192\u3002",
+    phoneNotificationsHint: "\u5305\u62EC\u7535\u8111\u548C\u624B\u673A\u53D1\u8D77\u7684\u4EFB\u52A1\u3002\u5173\u95ED\u540E\uFF0C\u5DF2\u8DDF\u8E2A\u4EFB\u52A1\u7684\u5B9E\u65F6\u5361\u7247\u548C iPhone \u81EA\u8EAB\u7684\u901A\u77E5\u8BBE\u7F6E\u4ECD\u7136\u751F\u6548\u3002",
     phoneNotificationsNone: "\u8BE5\u8D26\u53F7\u8FD8\u6CA1\u6709\u767B\u5F55\u8FC7\u624B\u673A\u3002\u8BF7\u5148\u5728\u624B\u673A\u4E0A\u767B\u5F55\u5E76\u5141\u8BB8\u901A\u77E5\u3002",
     phoneNotificationsChoose: "\u53D1\u9001\u5230",
     phoneNotificationsEventApproval: "\u9700\u8981\u5BA1\u6279",
@@ -4514,24 +4633,31 @@ If a code was sent, recover the original submission without changing it.`,
           "data-xcodex-remote-settings": ""
         },
         startupErrorBanner,
-        association && props.legacyPicker?.(),
-        association === void 0 ? React.createElement(BrowserLogin, { control: props.control, t, serverUrl, disabled: busy, onComplete: load }) : React.createElement(
+        React.createElement(
           "div",
-          { className: "xcodexRemoteAssociation" },
-          React.createElement("span", null, t("account")),
-          React.createElement("strong", null, association.account === void 0 ? t("authorizationComplete") : displayRemoteAccount(association.account)),
-          React.createElement(
-            "dl",
-            { className: "xagentAccountFacts" },
-            React.createElement("div", null, React.createElement("dt", null, t("hostName")), React.createElement("dd", null, hostName || "\u2014")),
-            React.createElement("div", null, React.createElement("dt", null, t("connection")), React.createElement("dd", null, connectionStatusLabel(hostStatus, t))),
-            React.createElement("div", null, React.createElement("dt", null, t("serverUrl")), React.createElement("dd", null, serverUrl))
-          ),
-          React.createElement("button", { type: "button", disabled: busy, onClick: () => {
-            logout();
-          } }, t(busy ? "signingOut" : "signOut"))
+          { className: "xaAccountLine" },
+          React.createElement("span", null, t("accountLabel")),
+          association === void 0 ? React.createElement(BrowserLogin, { control: props.control, t, serverUrl, hostOnly: hostStatus?.pairingHostOnly === !0, disabled: busy, onComplete: load }) : React.createElement(
+            React.Fragment,
+            null,
+            React.createElement("strong", null, association.account === void 0 ? t("authorizationComplete") : displayRemoteAccount(association.account)),
+            React.createElement("button", { type: "button", disabled: busy, onClick: () => void logout() }, t(busy ? "signingOut" : "signOut"))
+          )
         ),
+        React.createElement(
+          "dl",
+          { className: "xagentAccountFacts" },
+          React.createElement("div", null, React.createElement("dt", null, t("hostName")), React.createElement("dd", null, hostName || "\u2014")),
+          association && React.createElement("div", null, React.createElement("dt", null, t("connection")), React.createElement("dd", null, connectionStatusLabel(hostStatus, t))),
+          React.createElement("div", null, React.createElement("dt", null, t("serverUrl")), React.createElement("dd", null, serverUrl))
+        ),
+        association && props.legacyPicker?.(),
         association !== void 0 ? deviceManagementSection : null,
+        React.createElement(
+          "nav",
+          { className: "xaResources" },
+          ...[["installGuide", "#readme"], ["releaseHistory", "/releases"], ["projectLicense", "/blob/main/LICENSE"]].map(([label, path]) => React.createElement("a", { key: label, href: "https://github.com/XAgent-Xcoder/Xagent" + path, target: "_blank", rel: "noopener noreferrer" }, t(label), " \u2197"))
+        ),
         error === void 0 ? null : React.createElement("p", { role: "alert" }, error)
       );
       let orderedQrProviders = [...oauthProviders].sort((a, b) => +(b.id === props.preferredQrProvider) - +(a.id === props.preferredQrProvider)), selectedProvider = oauthProviders.find((item) => `oauth:${item.id}` === loginMethod), scanLabel = t("scanWithProvider", { provider: selectedProvider?.displayName ?? "" }), passwordVisible = !savingServer && !serverDirty && loginMethod === "password" && (loginMethodManuallySelected.current || !providersLoading && oauthProviders.length === 0), qrLoginTab = (provider) => React.createElement("button", {
@@ -4821,18 +4947,44 @@ If a code was sent, recover the original submission without changing it.`,
   var panelStyle = `
 .xaPanel{height:100%;min-height:0;overflow:auto;box-sizing:border-box;background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);font:inherit;container-type:inline-size;--xa-edge:var(--dsw-alias-border-l2,ButtonBorder);--xa-surface:var(--dsw-alias-bg-layer-2,Canvas);--xa-muted:var(--dsw-alias-label-secondary,CanvasText);--xa-accent:var(--dsw-alias-brand-primary,Highlight)}
 .xaContent{box-sizing:border-box;max-width:1060px;margin:0 auto;padding:clamp(20px,4cqw,52px);display:grid;align-content:start;gap:16px;min-height:100%}
-.xaPanel h1,.xaPanel h2,.xaPanel h3,.xaPanel p{margin:0}.xaPanel h1{font-size:27px;letter-spacing:-.035em;margin-bottom:8px}.xaPanel h2{font-size:18px}.xaPanel h3{font-size:14px}.xaPanel small,.xaPanel p{color:var(--xa-muted)}.xaPanel small{font-size:12px}.xaCard,.xaLogin,.xaComposer{min-width:0;border:1px solid var(--xa-edge);border-radius:12px;background:var(--xa-surface);padding:20px}.xaCard{display:grid;align-content:start;gap:16px}
+.xaPanel h1,.xaPanel h2,.xaPanel h3,.xaPanel p{margin:0}.xaPanel h1{font-size:27px;letter-spacing:-.035em;margin-bottom:8px}.xaPanel h2{font-size:18px}.xaPanel h3{font-size:14px}.xaPanel small,.xaPanel p{color:var(--xa-muted)}.xaPanel small{font-size:12px}.xaCard,.xaComposer{min-width:0;border:1px solid var(--xa-edge);border-radius:12px;background:var(--xa-surface);padding:20px}.xaCard{display:grid;align-content:start;gap:16px}
 .xaRow,.xaClient,.xaSwitch,.xaPanel form{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.xaRow>button:last-child,.xaSwitch{margin-inline-start:auto}.xaPanel button,.xaPanel select,.xaPanel input,.xaPanel textarea{font:inherit;color:inherit}.xaPanel button,.xaPanel select{border:1px solid var(--xa-edge);border-radius:7px;background:var(--xa-surface);padding:7px 11px;cursor:pointer}.xaPanel button:hover:enabled{background:var(--dsw-alias-interactive-bg-hover)}.xaPanel button:disabled{opacity:.5;cursor:default}.xaPanel :focus-visible{outline:2px solid var(--xa-accent);outline-offset:2px}.xaPanel .xaBack,.xaPanel .xaLink{justify-self:start;background:transparent;border:0;padding-inline:0}.xaPanel .xaLink{color:var(--xa-accent)}.xaPanel .xaBack{color:var(--xa-muted)}
 .xaPhoneList{list-style:none;margin:0;padding:0;border:1px solid var(--xa-edge);border-radius:10px;overflow:hidden}.xaPhoneList li{padding:10px 14px;border-top:1px solid var(--xa-edge);background:var(--dsw-alias-bg-layer-1)}.xaPhoneList li:first-child{border-top:0}.xaCheck{display:flex;align-items:center;gap:10px}.xaCheck input{appearance:auto;width:16px;height:16px;flex:0 0 auto;margin:0}
 .xaPhoneListHead{display:flex;align-items:center;justify-content:space-between;gap:12px}.xaPhoneListHead p{margin:0}.xaSmallButton{font-size:12px}
 .xaSwitch input{appearance:none;width:34px;height:20px;position:relative;background:var(--xa-edge);border:0;border-radius:12px;cursor:pointer}.xaSwitch input:checked{background:var(--xa-accent)}.xaSwitch input:before{content:'';position:absolute;inset:3px auto 3px 3px;width:14px;border-radius:50%;background:var(--dsw-alias-label-primary,CanvasText)}.xaSwitch input:checked:before{background:var(--dsw-alias-label-primary-inverted,Canvas);transform:translateX(14px)}.xaState{display:flex;align-items:center;gap:6px;margin-top:3px}.xaState:before{content:'';width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-tertiary,GrayText)}.xaState[data-online=true]:before{background:var(--dsw-alias-state-success-primary,currentColor)}
-.xaLogin{align-self:center;display:grid;grid-template-columns:minmax(0,360px) 1fr;align-items:center;gap:36px;padding:clamp(20px,5cqw,60px)}.xaLogin h1{margin-bottom:20px}.xaLogin aside{display:grid;justify-items:center;gap:10px}.xaLogin aside svg{width:44px;height:44px}.xaLogin .xcodexRemoteClientLogin{display:grid}
+.xaContent { grid-template-columns:minmax(0,1fr); }
+.xaWelcome { display:grid; grid-template-rows:auto 1fr auto; min-height:calc(100% - 4px); gap:40px; align-self:stretch; }
+.xaContent:has(>.xaWelcome) { grid-template-rows:1fr; align-content:stretch; }
+.xaWelcome .xcodexRemoteBrowserLogin { justify-self:center; align-self:center; justify-items:center; text-align:center; padding:32px 0; }
+.xaWelcome svg { margin-bottom:20px; max-width:100%; }
+.xaWelcome h1 { margin:0; }
+.xaWelcome button.xaPrimary { margin-top:14px; padding:10px 20px; width:auto; }
+.xaBrand { display:flex; align-items:center; gap:12px; font-size:22px; letter-spacing:-.03em; font-weight:600; }
+.xaBrand img { border-radius:20%; }
+.xaHome { line-height:1.55; overflow-wrap:anywhere; font-size:14px; }
+.xaHome>nav { display:flex; gap:26px; border-bottom:1px solid var(--xa-edge); margin:18px 0 24px; }
+.xaHome>nav button { border:0; border-radius:0; background:none; padding:12px 0; color:var(--xa-muted); }
+.xaHome>nav button[aria-pressed=true] { color:inherit; box-shadow:inset 0 -2px currentColor; font-weight:600; }
+.xaHome>section[hidden] { display:none; }
+.xaHome h3 { margin:22px 0 12px; font-size:15px; }
+.xaHome .xaMachine { padding:8px 0 22px; margin-bottom:18px; border-bottom:1px solid var(--xa-edge); }
+.xaHome .xaClient { padding:8px 0; }
+.xaHome .xaClient small { margin-inline-start:auto; }
+.xaHome footer { display:flex; flex-wrap:wrap; gap:14px; align-items:baseline; justify-content:space-between; padding:18px 0; }
+.xaGuide { flex:1; }
+.xaGuide summary { cursor:pointer; }
+.xaGuide p { margin-top:10px; }
+.xaPreferences p { margin:10px 0 18px; font-size:13px; }
+.xaPreferences .xaCheck { border-bottom:1px solid var(--xa-edge); padding:13px 0; cursor:pointer; }
+.xaPreferences .xaCheck input:last-child { margin-inline-start:auto; }
+.xaPreferences footer { justify-content:flex-end; }
+.xaHome input { accent-color:var(--xa-accent); }
 .xaSplit{display:grid;grid-template-columns:minmax(160px,1fr) minmax(0,2.4fr);gap:14px;align-items:start}.xaHosts{gap:5px;padding:10px}.xaHosts .xaRow{padding:4px}.xaHosts>button,.xaPanel .xaSession{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:12px;width:100%}.xaHosts>button[aria-pressed=true]{background:color-mix(in srgb,var(--xa-accent) 21%,transparent)}.xaTree header{padding-bottom:16px;border-bottom:1px solid var(--xa-edge)}.xaTree details{border-top:1px solid var(--xa-edge);padding-top:10px}.xaTree summary{cursor:pointer;font-weight:600;padding:6px}.xaTree summary small{float:right}.xaSession small{margin-left:auto;border-radius:5px;background:var(--xa-edge);padding:2px 6px}.xaSession [data-agent=codex]{color:var(--xa-accent)}.xaSession [data-agent^=claude]{color:var(--dsw-alias-state-warn-label,var(--xa-muted))}.xaSession span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.xaPanel .xaError{color:var(--dsw-alias-state-error-primary,CanvasText);overflow-wrap:anywhere}
 .xaChat{display:flex;flex-direction:column;gap:16px;min-height:0;height:calc(100dvh - 145px)}.xaChat>.xaBack{align-self:flex-start}.xaTranscript{flex:1;min-height:70px;overflow:auto;display:flex;flex-direction:column;gap:16px}.xaTranscript article{border-radius:10px;padding:12px 15px;max-width:86%;background:var(--xa-surface);align-self:flex-start}.xaTranscript article[data-role=user]{align-self:flex-end;background:color-mix(in srgb,var(--xa-accent) 22%,var(--xa-surface))}.xaTranscript article p{color:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:5px}.xaComposer{padding:12px}.xaComposer textarea,.xaTree input{box-sizing:border-box;background:transparent;border:0;padding:6px}.xaComposer textarea{width:100%;resize:vertical;min-height:50px}.xaPanel .xaPrimary{background:var(--dsw-alias-label-primary,ButtonText);color:var(--dsw-alias-label-primary-inverted,ButtonFace)}.xaPanel .xaPrimary:hover:enabled{background:color-mix(in srgb,var(--dsw-alias-label-primary,ButtonText) 90%,var(--xa-surface))}.xaTree input{border:1px solid var(--xa-edge);border-radius:5px;min-width:0}
 .xcodexManagedAgentButton[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover,ButtonFace);color:var(--dsw-alias-label-primary,ButtonText)}.xcodexManagedAgentMenu{padding:10px}.xcodexManagedAgentItemIcon,.xcodexManagedAgentItemAvatar{width:22px;height:22px;flex-basis:22px}
 .xaConversation{display:grid;grid-template-columns:minmax(170px,1fr) minmax(0,2.5fr);gap:18px;align-items:start}.xaConversation>.xaTree{max-height:calc(100dvh - 145px);overflow:auto}.xaPanel .xaSession[aria-current=page]{background:color-mix(in srgb,var(--xa-accent) 20%,transparent)}
 @container(max-width:750px){.xaConversation{display:block}.xaConversation>.xaTree{display:none}}
-@container(max-width:600px){.xaSplit,.xaLogin{grid-template-columns:1fr}.xaLogin aside{display:none}.xaContent{padding:16px}.xaSwitch{margin-left:0}.xaHosts{max-height:200px;overflow:auto}.xaCard{padding:14px}}
+@container(max-width:600px){.xaSplit{grid-template-columns:1fr}.xaContent{padding:16px}.xaSwitch{margin-left:0}.xaHosts{max-height:200px;overflow:auto}.xaCard{padding:14px}}
 `;
 
   // packages/plugin/src/client/shell.ts
@@ -4970,53 +5122,57 @@ If a code was sent, recover the original submission without changing it.`,
       ".xcodexRemoteConnection{border-top:1px solid var(--dsw-alias-border-l2);display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0}.xcodexRemoteConnectionSummary{min-width:0;display:flex;flex-direction:column;gap:4px}.xcodexRemoteConnectionSummary>span{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:1.5}.xcodexRemoteConnectionSummary strong{display:flex;align-items:center;gap:7px;color:var(--dsw-alias-label-primary);font-size:14px;font-weight:500;line-height:1.5}.xcodexRemoteConnectionSummary p,.xcodexRemoteConnectionIssue{color:var(--dsw-alias-label-tertiary);margin:0;font-size:12px;line-height:1.5}.xcodexRemoteConnectionDot{width:8px;height:8px;flex:0 0 auto;border-radius:999px;background:var(--dsw-alias-label-tertiary)}.xcodexRemoteConnectionDot.isOnline{background:var(--dsw-alias-state-success-primary)}.xcodexRemoteConnectionDot.isReconnecting{background:var(--dsw-alias-state-warn-primary)}.xcodexRemoteConnectionDot.isOffline{background:var(--dsw-alias-state-error-primary)}.xcodexRemoteConnectionIssue{color:var(--dsw-alias-state-error-primary);padding:0 0 12px}.xcodexRemoteReconnect{appearance:none;flex:0 0 auto;font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);min-height:34px;padding:5px 14px;font-size:13px;line-height:1.5}.xcodexRemoteReconnect:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-label-dimmed);background:var(--dsw-alias-interactive-bg-hover)}.xcodexRemoteReconnect:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}.xcodexRemoteReconnect:disabled{opacity:.4;cursor:default}",
       ".xcodexRemoteSettingsFooter{border-top:1px solid var(--dsw-alias-border-l2);display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:12px 0 4px}.xcodexRemoteSettingsFooter .xcodexRemoteError,.xcodexRemoteNotice{min-width:0;flex:1;margin:0;font-size:12px;line-height:1.5}.xcodexRemoteNotice{color:var(--dsw-alias-label-tertiary)}.xcodexRemoteDiscard,.xcodexRemoteSave{appearance:none;font:inherit;cursor:pointer;border:1px solid transparent;border-radius:8px;padding:5px 14px;font-size:13px;line-height:1.5}.xcodexRemoteDiscard{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);background:transparent}.xcodexRemoteDiscard:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-label-dimmed)}.xcodexRemoteSave{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-layer-3)}.xcodexRemoteDiscard:disabled,.xcodexRemoteSave:disabled{opacity:.4;cursor:default}.xcodexRemoteDiscard:focus-visible,.xcodexRemoteSave:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}",
       "@media(max-width:620px){.xcodexRemotePluginCardStatus{display:none}.xcodexRemoteSettingsTop{gap:10px}.xcodexRemoteConnection{align-items:flex-start}.xcodexRemoteReconnect{min-height:40px}.xcodexRemotePortsRow{flex-direction:column}.xcodexRemoteAcpAddForm{grid-template-columns:1fr}.xcodexRemoteAcpAddForm button{min-height:40px}}",
-      ".xcodexRemoteBrowserLogin{display:flex;flex-direction:column;gap:14px;width:100%;min-width:0}.xcodexRemoteBrowserLogin>.xcodexRemoteClientLogin{height:auto;min-height:0;padding:0;gap:10px}.xcodexRemoteBrowserLogin>button{box-sizing:border-box;width:100%;min-height:40px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font:inherit;padding:8px 14px;cursor:pointer}.xcodexRemoteBrowserLogin button:disabled{opacity:.5;cursor:default}",
       `
-    .xcodexRemotePluginCard.xagentAccountPanel, .xcodexRemotePluginCard.xagentAccountPanel:hover {
-      width: min(100%, 600px); padding: 0; border: 0; background: transparent;
-      color: var(--dsw-alias-label-primary);
+    .xcodexRemotePluginCard.xagentAccountPanel {
+      width:100%; padding:0; color:var(--dsw-alias-label-primary); overflow-wrap:anywhere;
     }
-    .xagentAccountPanel .xagentAccountFacts {
-      padding-inline: 16px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2);
+    .xaAccountLine,.xagentAccountFacts div,.xaLoginActions,.xaResources {
+      display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center;
     }
-    .xagentAccountPanel .xagentAccountFacts div:first-child { border: 0; }
-    .xagentAccountPanel > .xcodexRemoteAssociation > span { color: var(--dsw-alias-label-secondary); font-size: 12px; }
-    .xagentAccountPanel > .xcodexRemoteAssociation > strong { font-size: 18px; line-height: 1.4; }
-    .xagentAccountPanel > .xcodexRemoteBrowserLogin, .xagentAccountPanel > .xcodexRemoteAssociation {
-      box-sizing: border-box; width: 100%; padding: 8px 0 16px; margin: 0;
+    .xaAccountLine>span,.xagentAccountFacts dt { flex:0 0 112px; color:var(--dsw-alias-label-secondary); }
+    .xaAccountLine>strong { font-weight:500; min-width:0; }
+    .xaAccountLine>button { margin-inline-start:auto; }
+    .xagentAccountFacts { margin:10px 0 24px; }
+    .xagentAccountFacts div { padding:9px 0; }
+    .xagentAccountFacts dd { min-width:0; margin:0; }
+    .xaResources { padding:20px 0; border-top:1px solid var(--dsw-alias-border-l2); }
+    .xaResources a,.xaLoginActions a { color:inherit; text-decoration:none; font-size:13px; }
+    .xaResources a:hover,.xaLoginActions a:hover { text-decoration:underline; }
+    .xcodexRemoteBrowserLogin { display:grid; gap:12px; justify-items:start; min-width:0; }
+    .xaAccountLine button,.xcodexRemoteBrowserLogin button,.xcodexRemoteDeviceManagement button {
+      font:inherit; font-size:13px; cursor:pointer; background:transparent; color:inherit;
+      padding:7px 12px; border:1px solid var(--dsw-alias-border-l2); border-radius:7px;
     }
-    .xagentAccountPanel > .xcodexRemoteAssociation { display: grid; gap: 7px; overflow-wrap: anywhere; }
-    .xagentAccountPanel > .xcodexRemoteAssociation > button {
-      justify-self: start; padding: 6px 12px; font: inherit; font-size: 13px;
-      border-radius: 7px; color: var(--dsw-alias-label-secondary);
-      border: 1px solid var(--dsw-alias-border-l2); background: transparent; cursor: pointer;
+    .xcodexRemoteBrowserLogin summary { cursor:pointer; color:var(--dsw-alias-label-secondary); font-size:12px; }
+    .xcodexRemoteBrowserLogin details button { margin:8px 8px 0 0; }
+    .xcodexRemoteBrowserLogin button:disabled,.xcodexRemoteDeviceManagement button:disabled { opacity:.55; cursor:default; }
+    .xcodexRemoteDeviceManagement { container-type:inline-size; margin:26px 0; padding-top:20px; border-top:1px solid var(--dsw-alias-border-l2); }
+    .xcodexRemoteDeviceManagement h3,.xcodexRemoteDeviceRow,.xcodexRemoteDeviceActions,.xaDeviceStatus {
+      display:flex; align-items:center; gap:10px;
     }
-    .xagentAccountFacts { display: grid; gap: 0; margin: 8px 0; }
-    .xagentAccountFacts div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l2); }
-    .xagentAccountFacts dt { color: var(--dsw-alias-label-secondary); }
-    .xagentAccountFacts dd { min-width: 0; margin: 0; }
-    .xcodexRemoteDeviceManagement { margin: 20px 0 8px; padding: 16px 16px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); }
-    .xcodexRemoteDeviceManagement h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 600; }
-    .xcodexRemoteDeviceManagement h3 .xcodexRemoteDeviceRefresh { border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 5px 12px; font-size: 12px; font-weight: 500; cursor: pointer; }
-    .xcodexRemoteDeviceManagement h3 .xcodexRemoteDeviceRefresh:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-tertiary); }
-    .xcodexRemoteDeviceManagement h3 .xcodexRemoteDeviceRefresh:disabled { cursor: default; opacity: 0.6; }
-    .xcodexRemoteDeviceList { list-style: none; margin: 0; padding: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; overflow: hidden; background: var(--dsw-alias-bg-layer-1); }
-    .xcodexRemoteDeviceRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--dsw-alias-border-l2); }
-    .xcodexRemoteDeviceRow:first-child { border-top: 0; }
-    .xcodexRemoteDeviceIdentity { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; column-gap: 10px; row-gap: 2px; min-width: 0; }
-    .xcodexRemoteDeviceDot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
-    .xcodexRemoteDeviceDot.isOnline { background: var(--dsw-alias-state-success-primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-success-primary) 22%, transparent); }
-    .xcodexRemoteDeviceIdentity strong { grid-column: 2; min-width: 0; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
-    .xcodexRemoteDeviceIdentity em { grid-column: 2; margin: 0; color: var(--dsw-alias-label-secondary); font-size: 11px; font-style: normal; }
-    .xcodexRemoteDeviceIdentity small { grid-column: 2; min-width: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; overflow-wrap: anywhere; }
-    .xcodexRemoteDeviceActions { display: flex; gap: 8px; flex-shrink: 0; }
-    .xcodexRemoteDeviceActions button { border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 5px 12px; font-size: 12px; font-weight: 500; cursor: pointer; }
-    .xcodexRemoteDeviceActions button:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-tertiary); }
-    .xcodexRemoteDeviceActions button.isDanger { color: var(--dsw-alias-danger, #d33); }
-    .xcodexRemoteDeviceActions button.isDanger:hover { border-color: var(--dsw-alias-danger, #d33); }
-    .xcodexRemoteDeviceEmpty { padding: 12px 14px; color: var(--dsw-alias-label-tertiary); font-size: 12px; text-align: center; }
-    .xcodexRemoteBrowserLogin > .xcodexRemoteClientLogin { width: 100%; }
-    .xcodexRemoteBrowserLogin .xcodexRemoteClientLogin > button { color: var(--dsw-alias-label-primary-inverted,ButtonFace); background: var(--dsw-alias-label-primary,ButtonText); font-weight: 600; }
+    .xcodexRemoteDeviceManagement h3 { justify-content:space-between; font-size:15px; margin:0 0 10px; }
+    .xcodexRemoteDeviceList { list-style:none; padding:0; margin:0; }
+    .xcodexRemoteDeviceRow { padding:11px 0; font-size:14px; border-bottom:1px solid var(--dsw-alias-border-l2); }
+    .xcodexRemoteDeviceIdentity { flex:1; min-width:0; display:grid; align-items:center; gap:6px 12px;
+      grid-template-columns:22px minmax(0,1.4fr) minmax(72px,.6fr) minmax(0,1fr); overflow-wrap:anywhere; }
+    .xcodexRemoteDeviceIdentity strong { font-weight:500; }
+    .xcodexRemoteDeviceIdentity small,.xcodexRemoteDeviceEmpty { color:var(--dsw-alias-label-secondary); font-size:12px; }
+    .xaDeviceStatus { gap:6px; font-size:13px; }
+    .xcodexRemoteDeviceDot { width:7px; height:7px; border-radius:50%; background:var(--dsw-alias-label-tertiary,GrayText); }
+    .xcodexRemoteDeviceDot.isOnline { background:var(--dsw-alias-state-success-primary,green); }
+    .xcodexRemoteDeviceActions { position:relative; justify-content:flex-end; min-width:134px; gap:4px; }
+    .xcodexRemoteDeviceManagement button { border:0; padding:6px 9px; background:transparent; }
+    .xcodexRemoteDeviceManagement button:hover:enabled,.xaAccountLine button:hover:enabled { background:var(--dsw-alias-interactive-bg-hover); }
+    .xaDeviceMenu { position:absolute; inset-inline-end:0; bottom:100%; z-index:3; padding:5px; min-width:128px;
+      display:grid; background:var(--dsw-alias-bg-layer-3,Canvas); border:1px solid var(--dsw-alias-border-l2);
+      border-radius:9px; box-shadow:0 4px 18px #0002; }
+    .xaDeviceMenu button { text-align:start; }
+    .xaDeviceMenu .isDanger { color:var(--dsw-alias-state-error-primary,#d44); }
+    @container(max-width:660px) {
+      .xcodexRemoteDeviceIdentity { grid-template-columns:22px minmax(0,1fr); }
+      .xcodexRemoteDeviceIdentity>:nth-child(n+3) { grid-column:2; }
+      .xcodexRemoteDeviceActions { min-width:0; flex-wrap:wrap; }
+    }
     .xcodexRemotePage .xcodexRemoteHostList { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
     .xcodexRemoteHostList > button { padding-inline: 14px; }
     .xcodexRemoteHostList > button:last-child { border-bottom: 0; }
@@ -7105,13 +7261,13 @@ If a code was sent, recover the original submission without changing it.`,
           id: "xagent",
           order: -10,
           label: () => "Xagent"
-        }, ({ size = 18 }) => React.createElement("svg", {
+        }, ({ size = 18 }) => React.createElement("img", {
           width: size,
           height: size,
-          viewBox: "0 0 24 24",
-          fill: "none",
-          "aria-hidden": !0
-        }, React.createElement("path", { d: "M5 4l14 16m0-16L5 20", stroke: "currentColor", strokeWidth: 3, strokeLinecap: "round" }))));
+          src: brandIcon,
+          alt: "",
+          style: { borderRadius: "20%" }
+        })));
         let legacyPicker = () => React.createElement(RemoteWorkspaceAction, {
           wide: !0,
           control,
