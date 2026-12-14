@@ -5,6 +5,7 @@
 | 安装插件或连接手机 | [快速开始](../README.md) · [iOS](https://github.com/XAgent-Xcoder/Xagent-IOS) · [Android](https://github.com/XAgent-Xcoder/Xagent-Android) |
 | 部署服务或升级插件 | [自部署](../apps/server/README.zh.md) · [插件发布与回退](plugin-release.md) · [版本记录](CHANGELOG.md) |
 | 了解系统 | [系统架构](architecture.md) · [通知规则](architecture.md#任务状态与手机通知) · [产品路线图](roadmap.md) |
+| 判断任务归属与技术取舍 | [范围与交接](development-workflow.md#任务归属) · [技术决策](decisions/README.md) |
 | 查任务或做验收 | [待办与验收](../TODO.md) · [任务详情](tasks.md) · [已关闭任务](../DONE.md) |
 | 参与开发 | [贡献指南](../CONTRIBUTING.md) · [研发规范](development-workflow.md) · [Agent 规则](../AGENTS.md) |
 
