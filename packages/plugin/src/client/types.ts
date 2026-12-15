@@ -69,6 +69,7 @@ export interface RemoteStatus {
   hostAuthorizationAvailable: boolean
   host?: {
     deviceId?: string
+    fingerprint?: string
     pairingHostOnly?: boolean
     configured: boolean
     online: boolean

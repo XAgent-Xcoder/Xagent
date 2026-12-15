@@ -211,6 +211,22 @@ export class Store {
     try { this.save() } catch (error) { this.state.tokens = before; throw error }
     return { accessToken, refreshToken, accessTokenExpiresAt, refreshTokenExpiresAt }
   }
+  // Never revoke the device as a whole: a later registration or refresh owns its own credentials.
+  abandonExchange(pair: { deviceId: string; accessToken: string; refreshToken: string }, created: boolean) {
+    const { deviceId } = pair
+    const a = hash(pair.accessToken), r = hash(pair.refreshToken)
+    const { tokens, devices } = this.state
+    const access = tokens[a], refresh = tokens[r], device = devices[deviceId]
+    if (!device || access?.kind !== 'access' || access.deviceId !== deviceId || refresh?.kind !== 'refresh'
+      || refresh.deviceId !== deviceId || refresh.used) throw new ApiError('DEVICE_LOGIN_CONFLICT', 409)
+    delete tokens[a]; delete tokens[r]
+    if (created && !device.lastSeenAt && !Object.values(tokens).some(t => t.deviceId === deviceId)) delete devices[deviceId]
+    try { this.save() } catch (error) {
+      tokens[a] = access; tokens[r] = refresh; devices[deviceId] = device
+      throw error
+    }
+    this.onInvalidate(deviceId)
+  }
   authenticate(token: string): SavedDevice {
     const record = this.state.tokens[hash(token)]
     if (!record || record.kind !== 'access') throw new ApiError('AUTH_INVALID', 401)

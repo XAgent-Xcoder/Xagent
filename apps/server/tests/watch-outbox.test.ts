@@ -1,0 +1,53 @@
+import { expect, it } from 'vitest'
+import { MAX_RELAY_FRAME_BYTES } from '@dsh-remote/protocol'
+import { WatchOutbox } from '../src/watch-outbox.js'
+
+it('replays unconfirmed frames in order and frees only acknowledged entries', () => {
+  const box = new WatchOutbox()
+  box.push('a'); box.push('b')
+  const first = box.read(0)
+  expect(first).toEqual([{ seq: 1, frame: 'a' }, { seq: 2, frame: 'b' }])
+  first.pop()
+  expect(box.read(0)).toHaveLength(2)
+  expect(box.read(1)).toEqual([{ seq: 2, frame: 'b' }])
+  expect(box.read(2)).toEqual([])
+  box.push('c')
+  expect(box.read(2)).toEqual([{ seq: 3, frame: 'c' }])
+})
+it('rejects skipped, stale and invalid cursors without dropping frames', () => {
+  const box = new WatchOutbox()
+  box.push('a')
+  expect(() => box.read(1)).toThrow('WATCH_CURSOR_INVALID')
+  expect(box.read(0)).toHaveLength(1)
+  box.push('b')
+  for (const ack of [2, -1, 0.5, NaN, Infinity]) expect(() => box.read(ack)).toThrow('WATCH_CURSOR_INVALID')
+  expect(box.read(1)).toHaveLength(1)
+  expect(() => box.read(0)).toThrow('WATCH_CURSOR_INVALID')
+  expect(box.read(1)[0]?.frame).toBe('b')
+})
+it('limits response and backlog separately, recovering byte budget after acknowledgement', () => {
+  const box = new WatchOutbox()
+  const full = 'x'.repeat(MAX_RELAY_FRAME_BYTES)
+  box.push(full); box.push(full)
+  expect(box.read(0).map(f => f.seq)).toEqual([1])
+  expect(() => box.read(2)).toThrow('WATCH_CURSOR_INVALID')
+  expect(box.read(1).map(f => f.seq)).toEqual([2])
+  box.push(full)
+  expect(() => box.push('x')).toThrow('WATCH_QUEUE_LIMIT')
+  expect(() => box.read(1)).toThrow('WATCH_CLOSED')
+})
+it('counts UTF-8 bytes and closes on oversize or excess frame count', () => {
+  const box = new WatchOutbox()
+  expect(() => box.push('表'.repeat(Math.ceil(MAX_RELAY_FRAME_BYTES / 3)))).toThrow('WATCH_QUEUE_LIMIT')
+  const small = new WatchOutbox()
+  for (let i = 0; i < 64; i++) small.push('x')
+  expect(small.read(0)).toHaveLength(16)
+  expect(() => small.push('x')).toThrow('WATCH_QUEUE_LIMIT')
+  expect(() => small.read(0)).toThrow('WATCH_CLOSED')
+})
+it('makes revocation terminal and idempotent', () => {
+  const box = new WatchOutbox()
+  box.push('pending'); box.close(); box.close()
+  expect(() => box.read(0)).toThrow('WATCH_CLOSED')
+  expect(() => box.push('late')).toThrow('WATCH_CLOSED')
+})

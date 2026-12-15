@@ -52,6 +52,7 @@ export interface HostConnectedClient {
 
 export interface HostRemoteStatus {
   deviceId?: string
+  fingerprint?: string
   configured: boolean
   online: boolean
   reconnecting: boolean
@@ -248,7 +249,7 @@ export class HostPluginRuntime {
     const error = this.serverConnection?.lastError()
     const authorization = this.serverApi?.currentAuthorization()
     return {
-      ...(this.identity === undefined ? {} : { deviceId: this.identity.deviceId }),
+      ...(this.identity === undefined ? {} : { deviceId: this.identity.deviceId, fingerprint: this.identity.fingerprint }),
       configured: this.serverApi !== undefined,
       online: this.serverConnection?.isOnline() ?? false,
       reconnecting: this.serverConnection?.isReconnecting() ?? false,

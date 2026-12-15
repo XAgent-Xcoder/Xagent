@@ -84,9 +84,9 @@ async function rawStatus(headerLines: string[]): Promise<number> {
     socket.on('error', error => { clearTimeout(timer); reject(error) })
   })
 }
-async function device(role: 'host' | 'client' = 'client') {
+async function device(role: 'host' | 'client' = 'client', platform = 'linux') {
   const keys = generateKeyPair()
-  const descriptor = { deviceId: randomUUID(), identityKey: keys.publicKey, name: 'test-device', role, platform: 'linux', clientVersion: '0.4.15' }
+  const descriptor = { deviceId: randomUUID(), identityKey: keys.publicKey, name: 'test-device', role, platform, clientVersion: '0.4.15' }
   const result = await request('/devices/register', 'POST', { v: 1, device: descriptor }, accountToken)
   expect(result.status).toBe(200)
   return { ...descriptor, keys, ...result.data }
@@ -474,6 +474,109 @@ describe('control authorization and encrypted relay', () => {
     const closed = once(old.ws, 'close'), current = await socket(d)
     await current.next('hello.ack'); expect((await closed)[0]).toBe(4003)
     current.send('ping', { nonce: 'new-socket' }); expect(await current.next('pong')).toEqual({ nonce: 'new-socket' })
+  })
+  it('bridges Watch HTTP requests to a WS host with a real Noise IK exchange only when enabled', async () => {
+    const path = '/watch/relay'
+    expect((await request(path, 'POST', { op: 'open' })).status).toBe(404)
+    await app.close(); await start(password, [], { watchRelay: true })
+    accountToken = (await request('/auth/login', 'POST', { email: account, password })).data.token
+    const h = await device('host'), w = await device('client', 'watchos'), phone = await device()
+    const host = await socket(h); await host.next('hello.ack')
+    const open = { op: 'open', hostId: h.deviceId }
+    expect((await request(path, 'POST', open)).status).toBe(401)
+    expect((await request(path, 'POST', open, phone.accessToken)).status).toBe(403)
+    const opened = await request(path, 'POST', open, w.accessToken)
+    expect(opened.status).toBe(200)
+    const channel = opened.data.channel
+    const call = (data: object) => request(path, 'POST', { channel, ...data }, w.accessToken)
+    const { connectionId } = await host.next('connect.incoming')
+    const flush = async () => { host.send('ping', { nonce: randomUUID() }); await host.next('pong') }
+    host.send('connect.accepted', { connectionId }); await flush()
+    expect((await call({ op: 'read', ack: 1 })).status).toBe(400)
+    expect((await call({ op: 'read', ack: 0 })).data.frames[0].seq).toBe(1)
+    const prologue = createNoisePrologue(connectionId, h.deviceId, w.deviceId)
+    const client = new NoiseIkSession({ role: 'initiator', localPrivateKey: w.keys.privateKey, localPublicKey: w.identityKey, remotePublicKey: h.identityKey, prologue })
+    const desktop = new NoiseIkSession({ role: 'responder', localPrivateKey: h.keys.privateKey, localPublicKey: h.identityKey, remotePublicKey: w.identityKey, prologue })
+    noiseSessions.push(client, desktop)
+    const send = (type: Parameters<typeof createControlFrame>[0], payload: object) => call({ op: 'send', frame: JSON.stringify(createControlFrame(type, payload)) })
+    expect((await send('connect.request', { hostDeviceId: h.deviceId, preferredTransports: ['relay'] })).status).toBe(400)
+    expect((await send('secure.handshake', { connectionId, targetDeviceId: h.deviceId, step: 1, data: toBase64Url(client.writeHandshake()) })).status).toBe(200)
+    desktop.readHandshake(fromBase64Url((await host.next('secure.handshake')).data))
+    host.send('secure.handshake', { connectionId, targetDeviceId: w.deviceId, step: 2, data: toBase64Url(desktop.writeHandshake()) }); await flush()
+    const response = await call({ op: 'read', ack: 1 })
+    client.readHandshake(fromBase64Url(JSON.parse(response.data.frames[0].frame).payload.data))
+    const payload = { connectionId, targetDeviceId: h.deviceId, counter: 0, ciphertext: toBase64Url(client.encrypt(Buffer.from('list'))) }
+    expect((await send('relay', payload)).status).toBe(200)
+    expect(Buffer.from(desktop.decrypt(fromBase64Url((await host.next('relay')).ciphertext))).toString()).toBe('list')
+    expect((await send('relay', payload)).status).toBe(400)
+    host.send('relay', { connectionId, targetDeviceId: w.deviceId, counter: 0, ciphertext: toBase64Url(desktop.encrypt(Buffer.from('watch-marker'))) }); await flush()
+    const result = await call({ op: 'read', ack: 2 })
+    expect(JSON.stringify(result.data)).not.toContain('watch-marker')
+    expect(Buffer.from(client.decrypt(fromBase64Url(JSON.parse(result.data.frames[0].frame).payload.ciphertext))).toString()).toBe('watch-marker')
+    expect((await call({ op: 'close' })).status).toBe(200)
+    expect((await call({ op: 'read', ack: 2 })).status).toBe(404)
+  })
+
+  it('binds Watch polling to the live Host and leaves the phone connected after Watch revocation', async () => {
+    const ctx = await connection(), watch = await device('client', 'watchos')
+    const gateway = app.gateway
+    expect(() => gateway.openWatch(ctx.c.deviceId, ctx.h.deviceId)).toThrow()
+    const channel = gateway.openWatch(watch.deviceId, ctx.h.deviceId)
+    const incoming = await ctx.host.next('connect.incoming')
+    expect(incoming).toMatchObject({ clientDeviceId: watch.deviceId, preferredTransports: ['relay'] })
+    expect(() => gateway.readWatch(ctx.c.deviceId, channel, 0)).toThrow()
+    ctx.host.send('connect.accepted', { connectionId: incoming.connectionId })
+    ctx.host.send('ping', { nonce: randomUUID() }); await ctx.host.next('pong')
+    const frames = gateway.readWatch(watch.deviceId, channel, 0)
+    expect(JSON.parse(frames[0]!.frame)).toMatchObject({ type: 'connect.accepted', payload: { connectionId: incoming.connectionId } })
+    expect(gateway.readWatch(watch.deviceId, channel, 0)).toEqual(frames)
+    expect((await request('/devices/self', 'DELETE', undefined, watch.accessToken)).status).toBe(200)
+    expect(() => gateway.readWatch(watch.deviceId, channel, 0)).toThrow()
+    expect(await ctx.host.next('error')).toMatchObject({ connectionId: incoming.connectionId })
+    await handshake(ctx)
+  })
+
+  it('allows the shipped Xagent host version but refuses legacy single-client hosts', async () => {
+    const h = await device('host'), watch = await device('client', 'watchos')
+    const legacy = await socket(h, { clientVersion: '0.2.14' }); await legacy.next('hello.ack')
+    expect(() => app.gateway.openWatch(watch.deviceId, h.deviceId)).toThrow()
+    expect(app.gateway.peers.has(watch.deviceId)).toBe(false)
+    const current = await socket(h, { clientVersion: '0.7.1-xagent.16' }); await current.next('hello.ack')
+    const channel = app.gateway.openWatch(watch.deviceId, h.deviceId)
+    expect(await current.next('connect.incoming')).toMatchObject({ clientDeviceId: watch.deviceId })
+    app.gateway.closeWatch(watch.deviceId, channel)
+  })
+
+  it('discards Watch queues on host replacement and rejects stale close', async () => {
+    const ctx = await connection(), watch = await device('client', 'watchos')
+    const gateway = app.gateway
+    const old = gateway.openWatch(watch.deviceId, ctx.h.deviceId)
+    await ctx.host.next('connect.incoming')
+    const replacement = await socket(ctx.h); await replacement.next('hello.ack')
+    expect(gateway.peers.has(watch.deviceId)).toBe(false)
+    const current = gateway.openWatch(watch.deviceId, ctx.h.deviceId)
+    expect(() => gateway.closeWatch(watch.deviceId, old)).toThrow()
+    expect(gateway.readWatch(watch.deviceId, current, 0)).toEqual([])
+    gateway.closeWatch(watch.deviceId, current)
+    expect(gateway.peers.has(watch.deviceId)).toBe(false)
+  })
+
+  it('disconnects an authenticated peer on exchange abandonment without affecting a newer registration', async () => {
+    const d = await device(), wire = await socket(d)
+    await wire.next('hello.ack')
+    const closed = once(wire.ws, 'close')
+    app.store.abandonExchange(d, true)
+    expect(app.store.get(d.deviceId).lastSeenAt).toBeGreaterThan(0)
+    expect(app.gateway.peers.has(d.deviceId)).toBe(false)
+    const [code, reason] = await closed
+    expect([code, reason.toString()]).toEqual([4001, 'AUTH_INVALID'])
+
+    const newer = app.store.register(app.store.get(d.deviceId).descriptor)
+    const current = await socket({ ...d, ...newer })
+    await current.next('hello.ack')
+    expect(() => app.store.abandonExchange(d, true)).toThrow('DEVICE_LOGIN_CONFLICT')
+    current.send('ping', { nonce: 'still-connected' })
+    expect(await current.next('pong')).toMatchObject({ nonce: 'still-connected' })
   })
   it('keeps concurrent clients isolated and tears down revoked connections', async () => {
     const ctx = await connection(), second = await device(), wire = await socket(second); await wire.next('hello.ack')

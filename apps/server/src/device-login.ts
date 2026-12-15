@@ -51,12 +51,13 @@ const startSchema = z.object({
   device: accountDeviceDescriptorSchema,
   codeChallenge: proof, state: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/),
   redirectUri: z.string().max(2048).optional(),
+  storefrontGroup: z.enum(['mainland', 'international', 'unknown']).optional(),
 }).strict()
 type Flow = z.infer<typeof startSchema> & {
   requestId: string; browserHash: string; pickupHash: string; expiresAt: number
-  ownerId?: string; code?: string; cancelled?: boolean
+  ownerId?: string; code?: string; cancelled?: boolean; approvingPhoneId?: string
   result?: ReturnType<Store['register']> & { deviceId: string; account: string }
-  exchangedAt?: number
+  exchangedAt?: number; createdDevice?: boolean
 }
 
 /** Ephemeral, device-bound browser handoff. No account or upstream tokens leave it. */
@@ -74,7 +75,7 @@ export class DeviceLogins {
   start(input: unknown) {
     const data = startSchema.parse(input)
     if (data.redirectUri && !this.redirects.has(data.redirectUri)) throw new ApiError('DEVICE_LOGIN_REDIRECT_DENIED', 400)
-    for (const [id, flow] of this.flows) if (flow.expiresAt <= this.now()) this.flows.delete(id)
+    for (const [id, flow] of this.flows) if (flow.expiresAt <= this.now() && (!flow.storefrontGroup || !flow.result || this.now() - flow.exchangedAt! > 60_000)) this.flows.delete(id)
     if (this.flows.size >= 256) throw new ApiError('RATE_LIMITED', 429)
     const requestId = secret(), pickupToken = secret(), browserToken = secret(), expiresAt = this.now() + 600_000
     this.flows.set(requestId, { ...data, requestId, pickupHash: hash(pickupToken), browserHash: hash(browserToken), expiresAt })
@@ -86,6 +87,25 @@ export class DeviceLogins {
     if (!flow) throw new ApiError('DEVICE_LOGIN_EXPIRED', 410)
     this.active(flow)
     return flow
+  }
+  /** Only legacy flows omit the group; invalid browser tokens still throw. */
+  storefrontGroup(browserToken: string) {
+    return this.browser(browserToken).storefrontGroup
+  }
+  /** The authenticated phone supplies the owner. Only the watch can finish pickup. */
+  approveWatch(input: unknown, phone: ReturnType<Store['authenticate']>) {
+    const data = z.object({ requestId: proof, deviceId: z.string().uuid(), identityKey: proof, codeChallenge: proof }).strict().parse(input)
+    if (phone.descriptor.role !== 'client' || phone.descriptor.platform !== 'dsh-app-ios') throw new ApiError('AUTH_INVALID', 403)
+    const flow = this.flows.get(data.requestId)
+    if (!flow || !flow.storefrontGroup || flow.redirectUri || flow.device.role !== 'client' || flow.device.platform !== 'watchos'
+      || flow.device.deviceId !== data.deviceId || !equal(flow.device.identityKey, data.identityKey)
+      || !equal(flow.codeChallenge, data.codeChallenge)) throw new ApiError('DEVICE_LOGIN_INVALID', 401)
+    this.active(flow)
+    if (flow.ownerId || flow.code || flow.result) throw new ApiError('DEVICE_LOGIN_CONFLICT', 409)
+    flow.approvingPhoneId = phone.descriptor.deviceId
+    flow.ownerId = phone.ownerId
+    flow.code = secret()
+    return { status: 'approved', requestId: flow.requestId }
   }
   complete(token: string, ownerId: string) {
     const flow = this.browser(token)
@@ -122,6 +142,16 @@ export class DeviceLogins {
     flow.cancelled = true
     return { status: 'cancelled' }
   }
+  abandon(input: unknown) {
+    const data = z.object({ requestId: proof, pickupToken: proof, accessToken: proof }).strict().parse(input)
+    const flow = this.lookup(data)
+    if (!flow.storefrontGroup || !flow.result || !equal(flow.result.accessToken, data.accessToken)) throw new ApiError('DEVICE_LOGIN_INVALID', 401)
+    if (this.now() - flow.exchangedAt! > 60_000) throw new ApiError('DEVICE_LOGIN_EXPIRED', 410)
+    this.store.abandonExchange(flow.result, flow.createdDevice === true)
+    flow.cancelled = true
+    delete flow.result
+    return { status: 'cancelled' }
+  }
   async exchange(input: unknown, ensure: (id: string) => Promise<unknown>) {
     const data = parseDeviceExchange(input)
     const flow = this.lookup(data)
@@ -135,6 +165,16 @@ export class DeviceLogins {
       if (this.now() - flow.exchangedAt! > 60_000) throw new ApiError('DEVICE_LOGIN_EXPIRED', 410)
       this.store.authenticate(flow.result.accessToken)
       return flow.result
+    }
+    if (flow.approvingPhoneId) {
+      const phone = this.store.owned(flow.approvingPhoneId, flow.ownerId)
+      if (phone.descriptor.role !== 'client' || phone.descriptor.platform !== 'dsh-app-ios') throw new ApiError('AUTH_INVALID', 403)
+    }
+    // A grouped sign-in is for a signed-out client with a fresh identity. Do
+    // not rotate a live registration before the final storefront check.
+    if (flow.storefrontGroup) {
+      if (this.store.list(flow.ownerId).some(d => d.descriptor.deviceId === flow.device.deviceId)) throw new ApiError('DEVICE_LOGIN_CONFLICT', 409)
+      flow.createdDevice = true
     }
     const result = this.store.register(flow.device, flow.ownerId)
     flow.result = { ...result, deviceId: flow.device.deviceId, account: this.store.user(flow.ownerId).account }

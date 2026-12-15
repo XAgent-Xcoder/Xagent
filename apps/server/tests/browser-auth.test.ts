@@ -17,7 +17,7 @@ const provider: IdentityProvider = {
 beforeEach(async () => {
   vi.clearAllMocks()
   dir = mkdtempSync(join(tmpdir(), 'remote-browser-'))
-  app = createRemoteServer({ account: 'admin@example.com', password: 'legacy-password', dataFile: join(dir, 'state.json'), publicUrl: origin, authMode: 'xcodex', xcodexCredentialKey: 'a'.repeat(64), identityProvider: provider, logLevel: 'silent' })
+  app = createRemoteServer({ account: 'admin@example.com', password: 'legacy-password', dataFile: join(dir, 'state.json'), publicUrl: origin, authMode: 'xcodex', xcodexCredentialKey: 'a'.repeat(64), identityProvider: provider, storefrontOAuth: ['apple', 'x'], logLevel: 'silent' })
   app.server.listen(0, '127.0.0.1'); await once(app.server, 'listening')
   base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`
 })
@@ -25,6 +25,24 @@ afterEach(async () => { vi.restoreAllMocks(); await app.close(); rmSync(dir, { r
 function post(path: string, body: unknown, headers: Record<string, string> = { Origin: origin }) {
   return fetch(base + '/api/v1/auth/supabase/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), redirect: 'manual' })
 }
+it.each(['mainland', 'international', 'unknown'] as const)('filters device methods and enforces %s on OAuth start', async storefrontGroup => {
+  const device = { deviceId: randomUUID(), role: 'host', name: 'computer', platform: 'linux', clientVersion: '0.6.4', identityKey: Buffer.alloc(32, 1).toString('base64url') }
+  const request = (action: string, data: unknown) => fetch(base + '/api/v1/auth/device/' + action, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+  const start = await request('start', { device, storefrontGroup, state: 's'.repeat(43), codeChallenge: 'c'.repeat(43) })
+  expect(start.status).toBe(200)
+  const deviceLogin = new URLSearchParams(new URL((await start.json()).loginUrl).hash.slice(1)).get('device_login')
+  const methods = await request('methods', { browserToken: deviceLogin })
+  expect(methods.status).toBe(200)
+  const abroad = storefrontGroup === 'international'
+  expect(await methods.json()).toEqual({ mode: 'supabase', storefrontGroup, apple: true, x: abroad, google: abroad, wechat: false, emailCode: false })
+  for (const channel of ['google', 'apple', 'x']) {
+    const allowed = abroad || channel === 'apple'
+    expect((await post(channel, { deviceLogin })).status).toBe(allowed ? 200 : 403)
+    if (allowed) expect(provider.oauthUrl).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), channel)
+  }
+  expect((await post('x', {})).status).toBe(403)
+  expect((await request('methods', { browserToken: 'invalid' })).ok).toBe(false)
+})
 async function begin() {
   const r = await post('google', { return_to: 'https://attacker.example' }); expect(r.status).toBe(200)
   const url = new URL((await r.json()).url), callback = new URL(url.searchParams.get('redirect_to')!)
@@ -111,6 +129,30 @@ it('preserves a device request through Google and requires a same-origin authent
     expect(completion.status).toBe(!('Origin' in headers) || headers.Origin !== origin ? 403 : !('Cookie' in headers) ? 401 : 200)
   }
   expect(app.store.list()).toHaveLength(0)
+})
+
+it('pairs a watch over HTTP using the signed-in phone and a separate watch exchange', async () => {
+  const send = (path: string, body: unknown, bearer?: string) => fetch(base + '/api/v1/auth/' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
+    body: JSON.stringify(body),
+  })
+  const login = await send('account/password', { email: grant.email, password: 'test-password' })
+  const { userId } = await login.json()
+  const device = { deviceId: randomUUID(), role: 'client' as const, name: 'Watch', platform: 'watchos', clientVersion: '1.0', identityKey: Buffer.alloc(32, 1).toString('base64url') }
+  const phone = app.store.register({ ...device, platform: 'dsh-app-ios', deviceId: randomUUID(), identityKey: Buffer.alloc(32, 2).toString('base64url') }, userId)
+  const codeVerifier = 'v'.repeat(43), codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url')
+  const { requestId, pickupToken } = await (await send('device/start', { device, codeChallenge, state: 's'.repeat(43), storefrontGroup: 'unknown' })).json()
+  const fields = { requestId, deviceId: device.deviceId, identityKey: device.identityKey, codeChallenge }
+  expect((await send('device/approve-watch', fields)).status).toBe(401)
+  const reply = await send('device/approve-watch', fields, phone.accessToken)
+  expect(reply.status).toBe(200)
+  expect(await reply.json()).toEqual({ requestId, status: 'approved' })
+  const { code } = await (await send('device/poll', { requestId, pickupToken })).json()
+  const exchange = await send('device/exchange', { requestId, pickupToken, code, codeVerifier })
+  expect(exchange.status).toBe(200)
+  const watch = app.store.authenticate((await exchange.json()).accessToken)
+  expect(watch.ownerId).toBe(userId)
+  expect(watch.descriptor.deviceId).toBe(device.deviceId)
 })
 
 it('native password login uses the same provider as web and rejects cross-origin callers', async () => {

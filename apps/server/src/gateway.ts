@@ -1,3 +1,4 @@
+import { WatchOutbox } from './watch-outbox.js'
 import { randomUUID } from 'node:crypto'
 import type { Server } from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -35,7 +36,8 @@ export interface GatewayOptions extends GatewayTimingOptions {
  */
 type ConnectionState = 'awaiting_hello' | 'authenticated' | 'closing' | 'closed'
 
-type Peer = { ws: WebSocket; id: string; role: 'host' | 'client'; capabilities: string[]; version: string; lastPong: number; nonce?: string; evictedTombstoneUntil?: number }
+type WatchChannel = { channel: string; host: Peer; outbox: WatchOutbox; expires: number }
+type Peer = ({ ws: WebSocket; watch?: never } | { watch: WatchChannel; ws?: never }) & { id: string; role: 'host' | 'client'; capabilities: string[]; version: string; lastPong: number; nonce?: string; evictedTombstoneUntil?: number }
 type Link = { id: string; host: string; client: string; stage: 'pending' | 'accepted' | 'handshake' | 'ready'; created: number; counters: Map<string, number>; preferredTransports: TransportName[]; iceCandidates: number }
 type DroppedLink = { host: string; client: string; expiresAt: number; droppedFrames: number }
 
@@ -53,6 +55,8 @@ const TRANSPORT_NAMES = ['lan', 'p2p', 'turn', 'relay'] as const
 type TransportName = (typeof TRANSPORT_NAMES)[number]
 
 function modernHost(version: string): boolean {
+  // The Xagent fork supports concurrent clients but uses a prerelease suffix.
+  if (version === '0.7.1-xagent.16') return true
   const match = /^v?(\d+)\.(\d+)\.(\d+)(?:\+.*)?$/.exec(version)
   if (!match) return false
   const [major, minor, patch] = match.slice(1).map(Number)
@@ -173,6 +177,10 @@ export class Gateway {
           this.disconnect(peer.id, 'CONNECTION_FAILED')
           continue
         }
+        if (peer.watch) {
+          if (Date.now() >= peer.watch.expires) this.disconnect(peer.id, 'CONNECTION_FAILED')
+          continue
+        }
         peer.nonce = randomUUID()
         this.send(peer, createControlFrame('ping', { nonce: peer.nonce }))
       }
@@ -257,7 +265,83 @@ export class Gateway {
     return this.droppedLinks.get(connectionId)?.droppedFrames ?? 0
   }
 
+  /** Internal only. The HTTP adapter must derive id from deviceAuth on every request. */
+  openWatch(id: string, hostId: string): string {
+    this.store.checkDevice(id)
+    const client = this.store.get(id).descriptor
+    if (client.role !== 'client' || client.platform !== 'watchos') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+    this.store.sameOwner(id, hostId)
+    this.store.checkDevice(hostId)
+    const host = this.peers.get(hostId)
+    if (this.closed || !host || host.role !== 'host' || host.ws?.readyState !== WebSocket.OPEN ||
+        Date.now() - host.lastPong > this.heartbeatDisconnectMs) throw new ApiError('CONNECTION_FAILED')
+    // Older hosts replace all other clients on connect. Never evict a phone for a Watch.
+    if (!modernHost(host.version) || !host.capabilities.includes('transport.relay')) throw new ApiError('CAPABILITY_NOT_SUPPORTED')
+    if (this.peers.has(id) || [...this.peers.values()].filter(p => p.watch).length >= 32) throw new ApiError('RATE_LIMITED', 429)
+    const watch = { channel: randomUUID(), host, outbox: new WatchOutbox(), expires: Date.now() + 300_000 }
+    const peer: Peer = { id, role: 'client', watch, capabilities: ['transport.relay'], version: client.clientVersion, lastPong: Date.now() }
+    this.peers.set(id, peer)
+    try {
+      this.handle(peer, createControlFrame('connect.request', { hostDeviceId: hostId, preferredTransports: ['relay'] }))
+      this.watchPeer(id, watch.channel)
+      return watch.channel
+    } catch (error) {
+      if (this.peers.get(id) === peer) this.disconnect(id, 'CONNECTION_FAILED')
+      throw error
+    }
+  }
+
+  private watchPeer(id: string, channel: string) {
+    const peer = this.peers.get(id)
+    if (!peer?.watch || peer.watch.channel !== channel) throw new ApiError('CONNECTION_NOT_FOUND', 404)
+    const { host, expires } = peer.watch
+    try {
+      if (this.closed || Date.now() >= expires || Date.now() - peer.lastPong > this.heartbeatDisconnectMs ||
+          this.peers.get(host.id) !== host || host.ws?.readyState !== WebSocket.OPEN ||
+          Date.now() - host.lastPong > this.heartbeatDisconnectMs) throw new ApiError('CONNECTION_FAILED')
+      this.store.checkDevice(id)
+      this.store.checkDevice(host.id)
+      this.store.sameOwner(id, host.id)
+      return peer
+    } catch (error) {
+      this.disconnect(id, 'CONNECTION_FAILED')
+      throw error
+    }
+  }
+
+  readWatch(id: string, channel: string, ack: number) {
+    const peer = this.watchPeer(id, channel)
+    let result
+    try { result = peer.watch.outbox.read(ack) }
+    catch (error) {
+      if (error instanceof Error && error.message === 'WATCH_CURSOR_INVALID') throw new ApiError('INVALID_MESSAGE')
+      throw error
+    }
+    peer.lastPong = Date.now()
+    return result
+  }
+
+  sendWatch(id: string, channel: string, text: string): void {
+    const peer = this.watchPeer(id, channel)
+    if (Buffer.byteLength(text) > MAX_CONTROL_FRAME_BYTES) throw new ApiError('FRAME_TOO_LARGE', 413)
+    let frame: ControlFrame
+    try { frame = decodeControlFrame(text) } catch { throw new ApiError('INVALID_MESSAGE') }
+    if (frame.type !== 'secure.handshake' && frame.type !== 'relay') throw new ApiError('INVALID_MESSAGE')
+    this.handle(peer, frame)
+    peer.lastPong = Date.now()
+  }
+
+  closeWatch(id: string, channel: string): void {
+    this.watchPeer(id, channel)
+    this.disconnect(id, 'CONNECTION_FAILED')
+  }
+
   private send(peer: Peer, frame: ControlFrame): void {
+    if (peer.watch) {
+      try { peer.watch.outbox.push(JSON.stringify(frame)) }
+      catch { if (this.peers.get(peer.id) === peer) this.disconnect(peer.id, 'SLOW_CONSUMER') }
+      return
+    }
     if (peer.ws.readyState !== WebSocket.OPEN) return
     if (peer.ws.bufferedAmount > 4 * MAX_RELAY_FRAME_BYTES) { this.disconnect(peer.id, 'SLOW_CONSUMER'); return }
     peer.ws.send(JSON.stringify(frame))
@@ -273,8 +357,12 @@ export class Gateway {
   disconnect(id: string, code: string): void {
     const peer = this.peers.get(id)
     this.peers.delete(id)
+    if (peer?.role === 'host') {
+      for (const client of this.peers.values()) if (client.watch?.host === peer) this.disconnect(client.id, code)
+    }
     for (const link of this.links.values()) if (link.host === id || link.client === id) this.drop(link, code)
     if (!peer) return
+    if (peer.watch) { peer.watch.outbox.close(); return }
     this.logger.info('ws_peer_disconnected', { peerId: id, code })
     try {
       peer.ws.close(code === 'CONNECTION_REPLACED' ? 4003 : 4001, code)
@@ -640,6 +728,7 @@ export class Gateway {
     if (this.closed) return
     this.closed = true
     clearInterval(this.heartbeat)
+    for (const peer of this.peers.values()) if (peer.watch) this.disconnect(peer.id, 'CONNECTION_FAILED')
     this.logger.info('ws_gateway_closing', { clientCount: this.wss.clients.size })
     for (const ws of this.wss.clients) {
       // Give resumable clients an explicit, unambiguous shutdown signal. A

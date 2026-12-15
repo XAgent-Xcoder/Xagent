@@ -30,6 +30,8 @@ import {
 } from './config.js'
 
 export interface Config {
+  /** Opt-in for isolated Watch relay integration tests. */
+  watchRelay?: boolean
   account: string
   password: string
   dataFile: string
@@ -52,6 +54,7 @@ export interface Config {
   identityProvider?: IdentityProvider
   wechat?: WechatAuthConfig
   wechatProvider?: WechatProvider
+  storefrontOAuth?: readonly ('apple' | 'x')[]
   deviceLoginRedirectUris?: readonly string[]
   allowLegacyLogin?: boolean
   ice?: IceConfig
@@ -261,6 +264,17 @@ export function createRemoteServer(config: Config) {
   const identities = config.authMode === 'xcodex' ? new IdentitySessions(store, provider, config.xcodexCredentialKey ?? '') : undefined
   if (!identities && store.users().some(([, u]) => u.provider === 'xcodex')) throw new Error('External identities require xcodex mode; restore the pre-migration backup to roll back')
   const deviceLogins = new DeviceLogins(store, url.origin, config.deviceLoginRedirectUris)
+  function loginMethods(token?: string) {
+    const storefrontGroup = token === undefined ? undefined : deviceLogins.storefrontGroup(token)
+    const oauth = !!identities && !!provider.oauthUrl
+    const mode = identities ? 'supabase' : 'local'
+    if (!storefrontGroup) return { mode, google: oauth, emailCode: !!identities && !!provider.sendOtp, wechat: Boolean(wechat) }
+    const international = storefrontGroup === 'international'
+    return { mode, storefrontGroup, emailCode: false,
+      wechat: storefrontGroup === 'mainland' && Boolean(wechat), google: international && oauth,
+      apple: oauth && !!config.storefrontOAuth?.includes('apple'),
+      x: international && oauth && !!config.storefrontOAuth?.includes('x') }
+  }
   const sessions = new Map<string, { userId: string; expires: number }>()
   store.onUserInvalidate = id => { for (const [key, session] of sessions) if (session.userId === id) sessions.delete(key) }
   const limits = new Map<string, { count: number; until: number }>()
@@ -364,6 +378,14 @@ export function createRemoteServer(config: Config) {
   function descriptor(d: ReturnType<Store['get']>) {
     return { ...d.descriptor, membershipId: `account:${d.ownerId === store.legacyUserId ? hash(store.account).slice(0, 16) : hash(d.ownerId).slice(0, 32)}`, online: gateway.peers.has(d.descriptor.deviceId), lastSeenAt: d.lastSeenAt }
   }
+  const watchReads = new Set<string>()
+  const channel = z.string().uuid()
+  const watchRequest = z.discriminatedUnion('op', [
+    z.object({ op: z.literal('open'), hostId: z.string().min(1).max(128) }).strict(),
+    z.object({ op: z.literal('read'), channel, ack: z.number().int().nonnegative() }).strict(),
+    z.object({ op: z.literal('send'), channel, frame: z.string().min(1) }).strict(),
+    z.object({ op: z.literal('close'), channel }).strict(),
+  ])
   async function route(req: IncomingMessage, res: ServerResponse) {
     const requestUrl = new URL(req.url ?? '/', url)
     const path = requestUrl.pathname
@@ -485,12 +507,19 @@ export function createRemoteServer(config: Config) {
     rate(`api:${client}`, 240)
     if (method === 'POST' && path.startsWith('/api/v1/auth/device/')) {
       const action = path.slice('/api/v1/auth/device/'.length)
-      if (action === 'complete' && req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
+      if ((action === 'complete' || action === 'methods') && req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
       if (action === 'start') rate(`device-start:${client}`, 10)
       const data = await body(req)
       let result: unknown
       if (action === 'start') result = deviceLogins.start(data)
-      else if (action === 'poll') result = deviceLogins.poll(data)
+      else if (action === 'approve-watch') {
+        rate(`watch-approval:${client}`, 10)
+        result = deviceLogins.approveWatch(data, await deviceAuth(req))
+      } else if (action === 'methods') {
+        const { browserToken } = z.object({ browserToken: z.string().min(1) }).strict().parse(data)
+        result = loginMethods(browserToken)
+      } else if (action === 'poll') result = deviceLogins.poll(data)
+      else if (action === 'abandon') result = deviceLogins.abandon(data)
       else if (action === 'cancel') result = deviceLogins.cancel(data)
       else if (action === 'exchange') result = await deviceLogins.exchange(data, async id => { await identities?.ensure(id) })
       else if (action === 'complete') {
@@ -500,7 +529,7 @@ export function createRemoteServer(config: Config) {
       json(res, 200, result); return
     }
     if (method === 'GET' && path === '/api/v1/auth/methods') {
-      json(res, 200, { mode: identities ? 'supabase' : 'local', google: !!identities && !!provider.oauthUrl, emailCode: !!identities && !!provider.sendOtp, wechat: Boolean(wechat) }); return
+      json(res, 200, loginMethods()); return
     }
     if (method === 'POST' && path === '/api/v1/auth/wechat/start') {
       if (!wechat) throw new ApiError('METHOD_NOT_FOUND', 404)
@@ -510,7 +539,7 @@ export function createRemoteServer(config: Config) {
       for (const [key, flow] of wechatFlows) if (flow.expires <= Date.now()) wechatFlows.delete(key)
       if (wechatFlows.size >= 256) throw new ApiError('RATE_LIMITED', 429)
       const { deviceLogin } = z.object({ deviceLogin: z.string().optional() }).parse(await body(req))
-      if (deviceLogin) deviceLogins.browser(deviceLogin)
+      if (!loginMethods(deviceLogin).wechat) throw new ApiError('AUTH_INVALID', 403)
       const state = secret()
       const destination = wechat.authorizeUrl(state, url.origin + wechatCallbackPath)
       wechatFlows.set(hash(state), { expires: Date.now() + 600000, deviceLogin })
@@ -562,15 +591,16 @@ export function createRemoteServer(config: Config) {
       // Browser-only BFF endpoints: reject login CSRF, including requests with no Origin.
       if (req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
       rate(`login:${client}`, 20)
-      if (path === '/api/v1/auth/supabase/google' && provider.oauthUrl) {
+      const channel = path.slice('/api/v1/auth/supabase/'.length)
+      if ((channel === 'google' || channel === 'apple' || channel === 'x') && provider.oauthUrl) {
         for (const [key, flow] of oauthFlows) if (flow.expires <= Date.now()) oauthFlows.delete(key)
         if (oauthFlows.size >= 256) throw new ApiError('RATE_LIMITED', 429)
         const { deviceLogin } = z.object({ deviceLogin: z.string().optional() }).parse(await body(req))
-        if (deviceLogin) deviceLogins.browser(deviceLogin)
+        if (!loginMethods(deviceLogin)[channel]) throw new ApiError('AUTH_INVALID', 403)
         const state = secret(), verifier = secret()
         const challenge = createHash('sha256').update(verifier).digest('base64url')
         const redirectTo = url.origin + callbackPath + '?remote_state=' + encodeURIComponent(state)
-        const destination = await provider.oauthUrl(redirectTo, challenge)
+        const destination = await provider.oauthUrl(redirectTo, challenge, channel)
         oauthFlows.set(hash(state), { verifier, expires: Date.now() + 600000, deviceLogin })
         res.setHeader('Set-Cookie', flowCookie(state, 600))
         json(res, 200, { url: destination }); return
@@ -632,6 +662,33 @@ export function createRemoteServer(config: Config) {
       store.revoke(store.authenticate(token(req)).descriptor.deviceId); json(res, 200, { status: 'revoked' }); return
     }
     if (method === 'GET' && path === '/api/v1/me') { json(res, 200, descriptor(await deviceAuth(req))); return }
+    if (config.watchRelay === true && method === 'POST' && path === '/api/v1/watch/relay') {
+      rate(`watch-ip:${clientAddress(req, trustedProxyIps)}`, 1200)
+      const input = watchRequest.parse(await body(req))
+      const { descriptor: device } = await deviceAuth(req)
+      if (device.role !== 'client' || device.platform !== 'watchos') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const id = device.deviceId
+      rate(`watch:${id}`, 240)
+      if (input.op === 'open') {
+        rate(`watch-open:${id}`, 12)
+        json(res, 200, { channel: gateway.openWatch(id, input.hostId) }); return
+      }
+      if (input.op === 'read') {
+        if (watchReads.has(id)) throw new ApiError('RATE_LIMITED', 429)
+        const frames = gateway.readWatch(id, input.channel, input.ack)
+        if (Buffer.byteLength(JSON.stringify({ frames })) > 2 * 1024 * 1024) {
+          gateway.closeWatch(id, input.channel)
+          throw new ApiError('FRAME_TOO_LARGE', 413)
+        }
+        watchReads.add(id)
+        const release = () => { watchReads.delete(id); res.off('close', release); res.off('finish', release) }
+        res.once('close', release); res.once('finish', release)
+        json(res, 200, { frames }); return
+      }
+      if (input.op === 'send') gateway.sendWatch(id, input.channel, input.frame)
+      else gateway.closeWatch(id, input.channel)
+      json(res, 200, { status: 'ok' }); return
+    }
     if (method === 'GET' && path === '/api/v1/turn/credentials') {
       const source = await deviceAuth(req)
       const connectionId = requestUrl.searchParams.get('connection_id') ?? ''

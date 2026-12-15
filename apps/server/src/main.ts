@@ -79,6 +79,7 @@ const app = createRemoteServer({
   maxFramesPerSec,
   logLevel,
   ice: parseIceConfig(process.env),
+  storefrontOAuth: (['apple', 'x'] as const).filter(id => process.env.DSH_SERVER_STOREFRONT_OAUTH?.split(',').map(v => v.trim()).includes(id)),
   ...(parseWechatConfig(process.env) === undefined ? {} : { wechat: parseWechatConfig(process.env) }),
   ...(apns === undefined ? {} : { liveActivityApns: apns }),
   ...(fcm === undefined ? {} : { liveActivityFcm: fcm }),

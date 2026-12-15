@@ -56,7 +56,7 @@ function App() {
     : path === '/app/remote' && account
       ? <DevicesPage account={account.account} onSignedOut={signedOut} />
       : path === '/app/login'
-        ? <LoginPanel onAuthSuccess={login} initialError={error} />
+        ? <LoginPanel key={deviceLogin} onAuthSuccess={login} initialError={error} />
         : <HomePage />
   return <ConfigProvider locale={zhCN} theme={{
     algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,

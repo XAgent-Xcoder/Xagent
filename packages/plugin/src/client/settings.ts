@@ -31,6 +31,22 @@ import type {
 
 type SettingsLoginMethod = LoginMethod | 'device_pairing'
 
+export function renderHostIdentity(React: ClientReact, t: Translate, name: string, host: RemoteStatus['host']) {
+  const fingerprint = host?.fingerprint
+  return React.createElement('div', { className: 'xcodexRemoteHostIdentity' },
+    React.createElement('div', null,
+      React.createElement('span', null, t('hostName')),
+      React.createElement('strong', null, name || '—')),
+    React.createElement('div', null,
+      React.createElement('span', null, t('deviceId')),
+      React.createElement('code', null, host?.deviceId || '—')),
+    host?.deviceId && typeof fingerprint === 'string' && /^[A-F0-9]{4}( [A-F0-9]{4}){2}$/.test(fingerprint)
+      ? React.createElement('div', { style: { gridColumn: '1 / -1' } },
+        React.createElement('span', null, t('localHostFingerprint')),
+        React.createElement('code', null, fingerprint))
+      : null)
+}
+
 export function createRemotePluginOptions(React: ClientReact) {
   const BrowserLogin = createBrowserLogin(React)
   const ServerNotice = createServerNotice(React)
@@ -80,7 +96,6 @@ export function createRemotePluginOptions(React: ClientReact) {
     const [reconnectBusy, setReconnectBusy] = React.useState(false)
     const [hostStatus, setHostStatus] = React.useState<RemoteStatus['host'] | undefined>(undefined)
     const [hostName, setHostName] = React.useState('')
-    const [hostDeviceId, setHostDeviceId] = React.useState('')
     const [clientDeviceId, setClientDeviceId] = React.useState('')
     const [notice, setNotice] = React.useState<LocalizedMessage | undefined>(undefined)
     const [error, setError] = React.useState<string | undefined>(undefined)
@@ -147,7 +162,6 @@ export function createRemotePluginOptions(React: ClientReact) {
       applyView(view, run === associationReadRun.current)
       setHostStatus(status?.host)
       setHostName(status?.deviceName ?? '')
-      setHostDeviceId(status?.host?.deviceId ?? '')
       setClientDeviceId(status?.deviceId ?? '')
     }
 
@@ -161,7 +175,6 @@ export function createRemotePluginOptions(React: ClientReact) {
       const unsubscribe = props.statusFeed.subscribe(status => {
         setHostStatus(status.host)
         setHostName(status.deviceName ?? '')
-        setHostDeviceId(status.host?.deviceId ?? '')
         setClientDeviceId(status.deviceId ?? '')
         // Either account entry point rotates these identities on sign-out.
         // Refresh the read-only settings snapshot on that change without
@@ -544,7 +557,6 @@ export function createRemotePluginOptions(React: ClientReact) {
         if (status !== undefined) {
           setHostStatus(status.host)
           setHostName(status.deviceName ?? '')
-          setHostDeviceId(status.host?.deviceId ?? '')
           setClientDeviceId(status.deviceId ?? '')
         }
         setSignInOpen(false)
@@ -571,7 +583,6 @@ export function createRemotePluginOptions(React: ClientReact) {
         applyView(view, run === associationReadRun.current)
         setHostStatus(status?.host)
         setHostName(status?.deviceName ?? '')
-        setHostDeviceId(status?.host?.deviceId ?? '')
         setClientDeviceId(status?.deviceId ?? '')
         setNotice({ key: 'retryStartupSuccess' })
       } catch (reason) {
@@ -770,13 +781,7 @@ export function createRemotePluginOptions(React: ClientReact) {
                   ? serverUrl
                   : t('authorizedOn', { role: 'Remote', serverUrl }))),
               deviceManagementSection,
-              React.createElement('div', { className: 'xcodexRemoteHostIdentity' },
-                React.createElement('div', null,
-                  React.createElement('span', null, t('hostName')),
-                  React.createElement('strong', null, hostName || '—')),
-                React.createElement('div', null,
-                  React.createElement('span', null, t('deviceId')),
-                  React.createElement('code', null, hostDeviceId || '—'))),
+              renderHostIdentity(React, t, hostName, hostStatus),
               startupErrorBanner,
               developmentSetting,
               props.legacyPicker?.(),
@@ -835,13 +840,7 @@ export function createRemotePluginOptions(React: ClientReact) {
               inlineSignIn)
             : React.createElement('div', { className: 'xcodexRemoteSettings' },
               startupErrorBanner,
-              React.createElement('div', { className: 'xcodexRemoteHostIdentity' },
-                React.createElement('div', null,
-                  React.createElement('span', null, t('hostName')),
-                  React.createElement('strong', null, hostName || '—')),
-                React.createElement('div', null,
-                  React.createElement('span', null, t('deviceId')),
-                  React.createElement('code', null, hostDeviceId || '—'))),
+              renderHostIdentity(React, t, hostName, hostStatus),
               developmentSetting,
               props.legacyPicker?.(),
               resetIdentitySetting,

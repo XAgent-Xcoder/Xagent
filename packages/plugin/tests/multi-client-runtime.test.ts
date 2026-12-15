@@ -31,6 +31,18 @@ describe('HostPluginRuntime multi-Client routing', () => {
     } finally { start.mockRestore() }
   })
 
+  it('reports only the local host fingerprint for Watch verification after startup', async () => {
+    const runtime = new HostPluginRuntime(config(), identities(), logger())
+    try {
+      expect(runtime.hostStatus()).not.toHaveProperty('fingerprint')
+      await runtime.start()
+      const status = runtime.hostStatus()
+      expect(status).toHaveProperty('fingerprint', 'HOST')
+      expect(status).not.toHaveProperty('publicKey')
+      expect(status).not.toHaveProperty('privateKey')
+    } finally { await runtime.close() }
+  })
+
   it('advertises CodeX readiness over the authenticated channel', async () => {
     const rows = [
       'ready',
