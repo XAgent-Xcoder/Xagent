@@ -24,7 +24,13 @@ function harness() {
       const i = index++
       if (!deps[i] || next.some((value, n) => value !== deps[i][n])) {
         deps[i] = next
-        effects.push(() => { const cleanup = effect(); if (typeof cleanup === 'function') cleanups.push(cleanup) })
+        effects.push(() => {
+          // React cleans up the previous session's effect before installing the next one.
+          cleanups[i]?.()
+          delete cleanups[i]
+          const cleanup = effect()
+          if (typeof cleanup === 'function') cleanups[i] = cleanup
+        })
       }
     },
   } as unknown as ClientReact
@@ -153,6 +159,19 @@ describe('managed composer body', () => {
     await flush(); root = f.render()
     expect(f.sendButton(root).props.disabled).toBe(true) // draft is empty now
     expect(f.textarea(root).props.value).toBe('')
+  })
+
+  it('does not carry text or a late send acknowledgement into another session', async () => {
+    let finish!: (value: unknown) => void
+    const f = fixture({ prompt: () => new Promise(resolve => { finish = resolve }) })
+    f.type(f.render(), 'first')
+    f.key(f.render(), { key: 'Enter' })
+    f.render('second')
+    expect(f.textarea(f.render('second')).props.value).toBe('')
+    f.type(f.render('second'), 'second draft')
+    finish({ accepted: true })
+    await flush()
+    expect(f.textarea(f.render('second')).props.value).toBe('second draft')
   })
 
   it('keeps the draft and shows the reason when the session is busy', async () => {

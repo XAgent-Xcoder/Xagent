@@ -1,3 +1,4 @@
+import { brandIcon } from '../brand.js'
 import type { ClientReact } from '../types.js'
 import { COMPOSER_IMAGE_MEDIA_TYPES, createPendingImages, imagesFromClipboard, imagesFromFileList, describeImageError, imageErrorId, isSupportedImageType, type ImageLimits, type ManagedImageBlock } from './composer-images.js'
 import { createModelPicker, type ModelDirectoryLike } from './composer-model.js'
@@ -17,6 +18,7 @@ export interface ManagedComposerDependencies {
   newRequestId(): string
   /** The Host's image limits for this session, as published in the agent's capabilities. Absent when the
    *  session's agent accepts no images; pasted images are then refused with a clear reason. */
+  subscribeCapabilities?(listener: () => void): () => void
   imageLimits?(sessionId: string): Promise<ImageLimits | undefined>
   /** The session's model directory, from `client/managed-model-directory.ts`. Resolves to undefined when
    *  the Host offers none for a session, and the composer then shows no model menu. */
@@ -55,14 +57,15 @@ function readChatState(value: unknown): ChatState {
   }
 }
 
-/**
- * Text composer body for managed sessions. Images, model selection and the
- * approval/question entries live in separate tasks and are not rendered here.
- *
- * Send idempotency: one draft text maps to one `requestId` until the send is
- * accepted, so a retry after a failure replays the same id and the Host
- * deduplicates it. Editing the draft produces a new id.
- */
+function glyph(React: ClientReact, name: 'attach' | 'send' | 'stop') {
+  return React.createElement('svg', {
+    width: 19, height: 19, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: name === 'attach' ? 1.7 : 2.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+  }, name === 'stop'
+    ? React.createElement('rect', { x: 6, y: 6, width: 12, height: 12, rx: 2, fill: 'currentColor', stroke: 'none' })
+    : React.createElement('path', { d: name === 'attach' ? 'M12 4v16M4 12h16' : 'M12 20V4m-7 7 7-7 7 7' }))
+}
+
 export function createComposerBody(React: ClientReact, chinese: boolean, dependencies: ManagedComposerDependencies) {
   const lookupDirectory = dependencies.modelDirectory
     ? (sessionId: string) => dependencies.modelDirectory!(sessionId) ?? undefined : undefined
@@ -73,7 +76,6 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
     const [sending, setSending] = React.useState(false)
     const [error, setError] = React.useState('')
     const [notice, setNotice] = React.useState('')
-    const [queued, setQueued] = React.useState(false)
     const [queueRunning, setQueueRunning] = React.useState(false)
     const [turnRunning, setTurnRunning] = React.useState(false)
     // Pending images live outside React state: the list owns the image bytes and drops them on
@@ -85,13 +87,28 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
     const [imageCount, setImageCount] = React.useState(0)
     const [imageError, setImageError] = React.useState('')
     const [dragging, setDragging] = React.useState(false)
-    // The Host's limits for this session, read once per session; the defaults apply until they arrive.
     const limits = React.useRef<ImageLimits | undefined>(undefined)
+    const [supportsImages, setSupportsImages] = React.useState(false)
+    const sessionEpoch = React.useRef(0)
+    const reading = React.useRef(false)
+    const [loadingImage, setLoadingImage] = React.useState(false)
     React.useEffect(() => {
-      let live = true
+      let revision = 0
+      const refresh = () => {
+        const current = ++revision
+        void dependencies.imageLimits?.(sessionId).then(value => {
+          if (current !== revision) return
+          limits.current = value
+          setSupportsImages(!!value)
+        }, () => {
+          if (current === revision) { limits.current = undefined; setSupportsImages(false) }
+        })
+      }
       limits.current = undefined
-      void (dependencies.imageLimits?.(sessionId) ?? Promise.resolve(undefined)).then(value => { if (live) limits.current = value }, () => undefined)
-      return () => { live = false }
+      setSupportsImages(false)
+      const unsubscribe = dependencies.subscribeCapabilities?.(refresh)
+      refresh()
+      return () => { revision++; unsubscribe?.() }
     }, [sessionId])
     const inFlight = React.useRef(false)
     // The idempotency key belongs to the draft text, not to the click: a retry
@@ -100,10 +117,13 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
 
     React.useEffect(() => {
       let live = true, pending = false, unavailable = false
-      setQueued(false); setQueueRunning(false); setTurnRunning(false); setError(''); setNotice('')
+      setQueueRunning(false); setTurnRunning(false); setError(''); setNotice('')
       setDragging(false)
+      setDraft(''); setSending(false); setLoadingImage(false)
+      inFlight.current = false; reading.current = false
+      images.current = createPendingImages()
       // Images belong to the session they were pasted into; never carry them into another one.
-      images.current!.clear(); setImageCount(0); setImageError('')
+      setImageCount(0); setImageError('')
       attempt.current = undefined
       const refresh = async () => {
         if (pending || unavailable) return
@@ -122,17 +142,18 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
       }
       void refresh()
       const timer = setInterval(() => { void refresh() }, CHAT_STATE_POLL_MS)
-      return () => { live = false; clearInterval(timer) }
+      return () => { live = false; sessionEpoch.current++; clearInterval(timer) }
     }, [sessionId])
 
     const hasImages = imageCount > 0
-    const canSend = (draft.trim() !== '' || hasImages) && !sending
+    const canSend = (draft.trim() !== '' || hasImages) && !sending && !loadingImage
     // The Host's running flag covers a turn that survives a page reload, when nothing is in
     // flight here. The other two signals keep Stop available on an older Host without the flag.
     const running = sending || queueRunning || turnRunning
 
     /** Add pasted or picked images. Each is checked against the session's limits before it is read. */
     const addImages = async (files: File[]) => {
+      if (inFlight.current || reading.current) return
       setError(''); setImageError('')
       // An agent without image support publishes no limits at all. A session that does publish them may
       // still be loading: saying "not supported" then would be wrong, and the paste can simply be retried.
@@ -146,11 +167,25 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
       }
       const supported = files.filter(file => isSupportedImageType(file.type, limits.current))
       if (supported.length === 0) { setImageError(describeImageError('unsupported-type', chinese, limits.current)); return }
-      for (const file of supported) {
-        const result = await images.current!.add(file, undefined, limits.current)
-        if (!result.ok) { setImageError(describeImageError(result.error, chinese, limits.current)); break }
+      const epoch = sessionEpoch.current
+      const pending = images.current!
+      reading.current = true
+      setLoadingImage(true)
+      try {
+        for (const file of supported) {
+          const result = await pending.add(file, undefined, limits.current)
+          if (epoch !== sessionEpoch.current) return
+          if (!result.ok) { setImageError(describeImageError(result.error, chinese, limits.current)); break }
+        }
+      } catch (reason) {
+        if (epoch === sessionEpoch.current) setImageError(describeImageError(imageErrorId(errorCode(reason)), chinese, limits.current))
+      } finally {
+        if (epoch === sessionEpoch.current) {
+          reading.current = false
+          setLoadingImage(false)
+          setImageCount(pending.count())
+        }
       }
-      setImageCount(images.current!.count())
     }
     const removeImage = (index: number) => {
       images.current!.remove(index)
@@ -165,7 +200,10 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
     }
     // A drag must be cancelled on dragover or the browser will not deliver a drop.
     const onDragOver = (event: Event) => {
-      if (imagesFromClipboard((event as DragEvent).dataTransfer, limits.current).length === 0) return
+      // Chromium protects file bytes until drop. Only inspect item metadata during dragover.
+      const transfer = (event as DragEvent).dataTransfer
+      if (!transfer || !Array.from(transfer.items ?? []).some(item => item.kind === 'file' && isSupportedImageType(item.type, limits.current))
+        && !imagesFromFileList(transfer.files, limits.current).length) return
       event.preventDefault()
       if (!dragging) setDragging(true)
     }
@@ -189,9 +227,10 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
 
     const send = async () => {
       const text = draft.trim()
-      if ((!text && !hasImages) || inFlight.current) return
+      if ((!text && !hasImages) || inFlight.current || reading.current) return
+      const epoch = sessionEpoch.current
       inFlight.current = true
-      setSending(true); setError(''); setNotice(''); setQueued(false)
+      setSending(true); setError(''); setNotice('')
       // Images lead, then the text, matching the DSH composer's order.
       const content: Array<ManagedImageBlock | { type: 'text'; text: string }> = [
         ...images.current!.blocks(),
@@ -204,13 +243,15 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
       const requestId = attempt.current.requestId
       try {
         const result = record(await dependencies.prompt({ sessionId, requestId, content }))
+        if (epoch !== sessionEpoch.current) return
         // Accepted, queued or dispatched: the message is now the Host's, so drop the draft,
         // the pending images and the attempt. A queued acceptance only means "waiting".
         attempt.current = undefined
         images.current!.clear(); setImageCount(0)
         setDraft('')
-        if (result.queued === true) { setQueued(true); setNotice(chinese ? '已排队' : 'Queued') }
+        if (result.queued === true) { setNotice(chinese ? '已排队' : 'Queued') }
       } catch (reason) {
+        if (epoch !== sessionEpoch.current) return
         const code = errorCode(reason)
         if (code.includes('MANAGED_SEND_OUTCOME_UNKNOWN')) {
           // Never resend automatically: the turn may already be running. Keep the
@@ -226,15 +267,15 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
           setError(code)
         }
       } finally {
-        inFlight.current = false
-        setSending(false)
+        if (epoch === sessionEpoch.current) { inFlight.current = false; setSending(false) }
       }
     }
 
     const stop = async () => {
       setError(''); setNotice('')
+      const epoch = sessionEpoch.current
       try { await dependencies.cancel(sessionId) }
-      catch (reason) { setError(errorCode(reason)) }
+      catch (reason) { if (epoch === sessionEpoch.current) setError(errorCode(reason)) }
     }
 
     const onKeyDown = (event: Event) => {
@@ -264,54 +305,56 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
             type: 'button',
             'data-testid': 'managed-composer-image-remove',
             'aria-label': chinese ? '移除图片' : 'Remove image',
-            onClick: () => removeImage(index),
+            disabled: sending, onClick: () => removeImage(index),
           }, '×')))) : null,
       React.createElement('textarea', {
         className: 'xcodexManagedComposerInput',
         'aria-label': chinese ? '消息' : 'Message',
-        placeholder: chinese ? '给托管会话发消息…' : 'Message the managed session…',
-        rows: 3,
+        placeholder: chinese ? '输入消息，或描述你想完成的任务…' : 'Send a message or describe a task…',
+        rows: 1,
         value: draft,
         disabled: sending,
         onChange: (event: Event) => {
           setDraft((event.target as HTMLTextAreaElement).value)
-          setError(''); setNotice(''); setQueued(false)
+          setError(''); setNotice('')
         },
         onKeyDown,
       }),
       React.createElement('div', { className: 'xcodexManagedComposerActions' },
         // An agent without image support publishes no limits; the picker is then not offered.
-        dependencies.imageLimits ? React.createElement('input', {
+        supportsImages ? React.createElement('input', {
           type: 'file', accept: COMPOSER_IMAGE_MEDIA_TYPES.join(','), multiple: true, hidden: true,
           'data-testid': 'managed-composer-image-input', 'aria-hidden': true, tabIndex: -1,
           ref: fileInput,
           onChange: onPick,
         }) : null,
-        dependencies.imageLimits ? React.createElement('button', {
+        supportsImages ? React.createElement('button', {
           type: 'button',
           'data-testid': 'managed-composer-image-pick', title: chinese ? '添加图片' : 'Add images',
           'aria-label': chinese ? '添加图片' : 'Add images',
+          className: 'xaAttach', disabled: sending || loadingImage,
           onClick: () => { fileInput.current?.click() },
-        }, chinese ? '添加图片' : 'Add images') : null,
+        }, glyph(React, 'attach')) : null,
         // The model menu sits where DSH's own composer had it; it is absent without a model directory.
         ModelPicker ? React.createElement(ModelPicker, { sessionId }) : null,
-        React.createElement('small', null, chinese ? 'Enter 发送，Shift+Enter 换行' : 'Enter sends, Shift+Enter adds a line'),
-        queued ? React.createElement('small', { 'data-state': 'queued' }, chinese ? '已排队' : 'Queued') : null,
+        React.createElement('span', { className: 'xaComposerSpace' }),
+        notice || loadingImage ? React.createElement('small', { role: 'status' },
+          loadingImage ? (chinese ? '读取图片…' : 'Reading…') : notice) : null,
+        React.createElement('span', { className: 'xaSignature', title: 'Xagent' },
+          React.createElement('img', { src: brandIcon, alt: '', width: 16, height: 16 }), 'Xagent'),
         running ? React.createElement('button', {
-          type: 'button',
-          'data-testid': 'managed-composer-stop',
-          disabled: false,
+          type: 'button', className: 'xaStop', 'aria-label': chinese ? '停止' : 'Stop',
+          'data-testid': 'managed-composer-stop', title: chinese ? '停止' : 'Stop',
           onClick: () => { void stop() },
-        }, chinese ? '停止' : 'Stop') : null,
+        }, glyph(React, 'stop')) : null,
         React.createElement('button', {
-          type: 'button',
-          className: 'xaPrimary',
-          'data-testid': 'managed-composer-send',
-          disabled: !canSend,
+          type: 'button', className: 'xaSend',
+          'data-testid': 'managed-composer-send', disabled: !canSend,
+          title: chinese ? 'Enter 发送，Shift + Enter 换行' : 'Enter to send, Shift + Enter for a new line',
           onClick: () => { void send() },
-        }, sending ? chinese ? '发送中…' : 'Sending…' : chinese ? '发送' : 'Send')),
+        }, glyph(React, 'send'), React.createElement('span', { className: 'xaSrOnly' },
+          sending ? chinese ? '发送中…' : 'Sending…' : chinese ? '发送' : 'Send'))),
       error ? React.createElement('p', { className: 'xaError', role: 'alert' }, error) : null,
-      imageError ? React.createElement('p', { className: 'xaError', role: 'alert' }, imageError) : null,
-      notice ? React.createElement('p', { role: 'status' }, notice) : null)
+      imageError ? React.createElement('p', { className: 'xaError', role: 'alert' }, imageError) : null)
   }
 }

@@ -1,3 +1,6 @@
+import { PluginControlRuntime } from '../src/control-runtime.js'
+import { resolveConfig } from '../src/config.js'
+import type { ControlResult } from '../src/control-result.js'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
@@ -643,6 +646,27 @@ describe('managed image prompts', () => {
   const imageFixture = (imagePrompts = true, other: ConstructorParameters<typeof ManagedAgentBackend>[4] = {}, limits?: Parameters<typeof attachments>[0]) =>
     fixture(undefined, other, { imagePrompts, attachments: attachments(limits) })
   const imagePrompt = (sessionId: string, requestId: string, text: string, data = PNG) => ({ sessionId, requestId, content: [{ type: 'text', text }, { type: 'image', mediaType: 'image/png', data }] })
+
+  it.each(['claude', 'codex'])('routes desktop control through the managed %s backend only', async agentId => {
+    const f = imageFixture()
+    const sessionId = await f.create('a', 'desktop', agentId)
+    const runtime = new PluginControlRuntime(resolveConfig({}), f.directory, undefined, undefined, undefined)
+    runtime.setManagedAgents(f.backend)
+    let call!: (method: string, payload: unknown, signal: AbortSignal) => Promise<ControlResult<unknown>>
+    runtime.register({ rpc: { handle: (_, handler) => { call = handler; return async () => {} } } })
+    const signal = new AbortController().signal
+    const prompt = { ...imagePrompt(sessionId, 'first', 'describe'), mode: 'queue' }
+    expect(await call('session/prompt', prompt, signal)).toMatchObject({ ok: true, value: { accepted: true } })
+    expect(f.send.mock.calls[0]![0].blocks).toEqual(prompt.content)
+    expect(await call('session/prompt', { ...prompt, requestId: 'next' }, signal)).toMatchObject({ ok: true, value: { queued: true } })
+    expect(f.send).toHaveBeenCalledTimes(1)
+    expect(await call('session/cancel', { sessionId }, signal)).toMatchObject({ ok: true })
+    expect(f.cancel).toHaveBeenCalledTimes(1)
+    expect(await call('session/rename', { sessionId, title: 'forbidden' }, signal)).toMatchObject({ ok: false })
+    f.setPrincipal({ ownerId: 'other', hostId: 'host' })
+    expect(await call('session/prompt', prompt, signal)).toMatchObject({ ok: false })
+    expect(await call('session/cancel', { sessionId }, signal)).toMatchObject({ ok: false })
+  })
 
   it.each(['claude', 'codex'] as const)('delivers ordered text and image blocks to %s on the first turn and a follow-up, and keeps only the reference in history', async agentId => {
     const f = imageFixture()

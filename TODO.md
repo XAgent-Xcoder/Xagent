@@ -21,3 +21,4 @@
 | [TASK-015](docs/tasks.md#task-015--托管会话输入框其余入口) | P1 托管会话输入框其余入口 | 已完成，已本地构建 .19，待真机验收 |
 | [TASK-016](docs/tasks.md#task-016--远程发现测试偶发失败) | P3 远程发现测试偶发失败 | 待定位，非本轮引入 |
 | [BUG-013](docs/tasks.md#bug-013--0x-harness-被误判为-legacy) | P1 0.x Harness 被误判为 legacy | 已改下界判定并入 .19，待真机复测 |
+| [BUG-017](docs/tasks.md#bug-017--托管会话发送与输入框) | P0 托管会话发送报错与输入框改版 | 待 DSH 实机回归图文、停止和新界面 |

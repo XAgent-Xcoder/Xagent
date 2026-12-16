@@ -49,13 +49,31 @@ export function createModelPicker(React: ClientReact, options: ModelPickerOption
   return function ModelPicker({ sessionId }: { sessionId: string }): unknown {
     const directory = options.directory(sessionId)
     const [state, setState] = React.useState<Record<string, unknown>>(() => directory?.store.getSnapshot() ?? {})
+    const picker = React.useRef<HTMLDivElement | null>(null)
     const [open, setOpen] = React.useState(false)
     React.useEffect(() => {
       setOpen(false)
       if (directory === undefined) return
       setState(directory.store.getSnapshot())
       return directory.store.subscribe(() => setState(directory.store.getSnapshot()))
-    }, [sessionId])
+    }, [sessionId, directory])
+    React.useEffect(() => {
+      if (!open || typeof document === 'undefined') return
+      const outside = (event: Event) => { if (!picker.current?.contains(event.target as Node)) setOpen(false) }
+      const escape = (event: KeyboardEvent) => {
+        if (event.key !== 'Escape') return
+        setOpen(false)
+        picker.current?.querySelector('button')?.focus()
+      }
+      document.addEventListener('pointerdown', outside)
+      document.addEventListener('focusin', outside)
+      document.addEventListener('keydown', escape)
+      return () => {
+        document.removeEventListener('pointerdown', outside)
+        document.removeEventListener('focusin', outside)
+        document.removeEventListener('keydown', escape)
+      }
+    }, [open])
     // No directory for this session: the Host offers no model choice here, so no menu is drawn.
     if (directory === undefined) return null
     const loading = state.status === 'loading' || state.status === 'selecting'
@@ -111,7 +129,7 @@ export function createModelPicker(React: ClientReact, options: ModelPickerOption
       }
     }
 
-    return React.createElement('div', { className: 'xcodexManagedComposerModel' },
+    return React.createElement('div', { className: 'xcodexManagedComposerModel', ref: picker },
       React.createElement('button', {
         type: 'button',
         className: 'xcodexManagedComposerModelButton',

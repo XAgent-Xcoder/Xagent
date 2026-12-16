@@ -44,7 +44,7 @@ const fileList = (files: unknown[]) => { const list = { length: files.length, it
 
 afterEach(() => { vi.useRealTimers() })
 
-function fixture(options: { imageLimits?: ImageLimits; prompt?: (payload: Record<string, unknown>) => Promise<unknown>; chinese?: boolean; onLimitsRequested?: (resolve: (value: ImageLimits) => void) => void } = {}) {
+function fixture(options: { subscribeCapabilities?: ManagedComposerDependencies['subscribeCapabilities']; imageLimits?: ImageLimits; prompt?: (payload: Record<string, unknown>) => Promise<unknown>; chinese?: boolean; onLimitsRequested?: (resolve: (value: ImageLimits) => void) => void } = {}) {
   // A managed agent that accepts images publishes limits; the fixture defaults to the standard set.
   const limits = options.imageLimits ?? { maxImageBytes: 8 * 1024 * 1024, maxImagesPerMessage: 4, maxMessageImageBytes: 32 * 1024 * 1024, mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] }
   const call = vi.fn(async (endpoint: string, payload: Record<string, unknown>): Promise<unknown> => {
@@ -58,6 +58,7 @@ function fixture(options: { imageLimits?: ImageLimits; prompt?: (payload: Record
     cancel: sessionId => call('session/cancel', { sessionId }),
     chatState: sessionId => call('managedAgent/chatState', { sessionId }),
     newRequestId: () => crypto.randomUUID(),
+    ...(options.subscribeCapabilities ? { subscribeCapabilities: options.subscribeCapabilities } : {}),
     imageLimits: () => new Promise(resolve => { if (options.onLimitsRequested) options.onLimitsRequested(resolve); else resolve(limits) }),
   }
   const h = harness()
@@ -143,6 +144,32 @@ describe('managed composer images', () => {
     expect(f.pending(root)).toHaveLength(0)
     expect(nodes(root).some(node => node.props.role === 'alert' && node.children.some(text => String(text).includes('单张图片不能超过 8 B')))).toBe(true)
     expect(f.call).not.toHaveBeenCalledWith('session/prompt', expect.anything())
+  })
+
+  it('activates the picker when the managed projection arrives after mount', async () => {
+    let refresh!: () => void
+    let release!: (value: ImageLimits) => void
+    const f = fixture({
+      subscribeCapabilities: listener => { refresh = listener; return () => {} },
+      onLimitsRequested: resolve => { release = resolve },
+    })
+    const picker = () => nodes(f.render()).find(node => node.props['data-testid'] === 'managed-composer-image-pick')
+    expect(picker()).toBeUndefined()
+    refresh()
+    release({ maxImagesPerMessage: 1, maxImageBytes: 1024, maxMessageImageBytes: 1024, mediaTypes: ['image/png'] })
+    await flush()
+    expect(picker()).toBeDefined()
+  })
+
+  it('allows an image drag before the browser exposes the file bytes', () => {
+    const f = fixture()
+    const preventDefault = vi.fn()
+    const getAsFile = vi.fn(() => null)
+    nodes(f.render()).find(node => node.props.onDragOver)!.props.onDragOver({
+      dataTransfer: { items: [{ kind: 'file', type: 'image/png', getAsFile }] }, preventDefault,
+    })
+    expect(preventDefault).toHaveBeenCalledOnce()
+    expect(getAsFile).not.toHaveBeenCalled()
   })
 
   it('accepts an image dropped on the composer and sends it with the text', async () => {

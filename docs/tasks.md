@@ -22,6 +22,7 @@
 | [TASK-015](#task-015--托管会话输入框其余入口) 托管会话输入框其余入口 | 已完成 | 自动化通过 | 待验收 | 已本地构建 .19，未发布 | 待验证 |
 | [TASK-016](#task-016--远程发现测试偶发失败) 远程发现测试偶发失败 | 待查 | 未复现 | 待定位 | 无 | 待验证 |
 | [BUG-013](#bug-013--0x-harness-被误判为-legacy) 0.x Harness 被误判为 legacy | 已完成 | 自动化通过 | 握手真机通过 | 已本地构建 .19，未发布 | 待验证 |
+| [BUG-017](#bug-017--托管会话发送与输入框) 托管会话发送与输入框 | 已修复 | 相关 241 项通过 | 待实机 | 未发布 | 待验证 |
 
 ## 验收与交接
 
@@ -185,3 +186,12 @@
 - **验证**。`tests/harness-version.test.ts` 14 项通过（新增 0.3.x/0.4.x 判 v3、0.1.4 判 legacy、跨主版本保守 legacy 用例）；类型检查通过；`harness-version`、`workspace-upload-authority`、`typert-gateway-switch`、`rpc-router`、`client-reconnect-relay` 共 39 项通过。协议[兼容矩阵](protocol.md)放宽 v3 行至“0.1.5 及以后所有 0.x”。
 - **真机复测（2026-12-15）**。安装 `.19` 后本机 DSH 0.3.0-rc.2 重新握手，手机可以连上，握手项通过。桌面 `commands/execute` 图文仍走 `submittedAttachments` 的回归未在本机实测，归入“上线验证”。
 - **并入构建**。本修复随 .19 本地包一并构建，见 [TASK-015](#task-015--托管会话输入框其余入口) 本地构建记录。
+
+### BUG-017 · 托管会话发送与输入框
+
+- P0 · 插件开发 · 2026-12-15 · 基线 `036834b` · 关联 BUG-012、TASK-013～015。
+- 用户在 .19 托管会话发送时遇到 The remote-mode control method does not exist.。控制层复现了发送和停止落入 ClientControl 的 METHOD_NOT_FOUND，纯 Host 也拒绝这两个方法。只允许这两项进入托管后端，保留归属检查。输入框沿用宿主主题及原生消息区。
+- 验收在 DSH 新建 Claude Code 和 Codex 对话，分别验证纯文本、图文首轮与续聊、忙时排队、停止、切换主机及原生会话不受影响，核对明暗主题、窄窗口、模型选择和审批。
+
+- 修复。插件控制层仅将 `session/prompt`、`session/cancel` 分发给 ManagedAgentBackend，沿用账号切换和会话归属检查。客户端按 queue 模式提交。托管输入框使用宿主颜色、紧凑模型菜单、品牌图标和圆形发送键，订阅图片能力变化，按会话隔离文件读取与发送回执。
+- 自测。新增 CC、Codex 控制层到托管后端的图文用例，修复前两例均失败，修复后均通过，覆盖排队、停止及换号拒绝。补测延迟能力、拖放和旧回执隔离。插件 `pnpm check` 通过。Node 26 不接受存储子进程测试的旧参数，改用 Node 24.24.0 串行运行 `vitest run tests/managed-*.test.ts tests/control-runtime.test.ts`，21 文件 241 项通过。模型与附件服务使用测试替身。未在 DSH 实机验证界面或真实模型，未重建发布包。

@@ -617,11 +617,12 @@ window.__ModuleLoader__.load({
         isManaged: managedUi.isManaged,
         chinese: ctx.locale.getLocale().active === 'zh',
         dependencies: {
-          prompt: payload => control('session/prompt', payload),
+          prompt: payload => control('session/prompt', { ...payload, mode: 'queue' }),
           cancel: sessionId => control('session/cancel', { sessionId }),
           chatState: sessionId => control('managedAgent.chatState', { sessionId }),
           newRequestId: () => crypto.randomUUID(),
           imageLimits: sessionId => managedUi.imageLimits(sessionId),
+          subscribeCapabilities: listener => ctx.sessions.list.subscribe(listener),
           modelDirectory: sessionId => managedModelResolver?.directoryFor(sessionId) as ModelDirectoryLike | undefined,
         },
       })
