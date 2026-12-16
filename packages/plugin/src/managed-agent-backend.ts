@@ -11,6 +11,7 @@ import { OrchestrationService } from './orchestration/service.js'
 import type { ManagedAgentConnection, ManagedAgentEvent, ManagedImageStore, ManagedImageReference, ManagedPromptBlock } from './managed-agents/types.js'
 import { isManagedImageMediaType } from './managed-agents/types.js'
 import type { TypertGatewayRequest, TypertRpcResult } from './typert-gateway-contract.js'
+import type { SafeLogger } from './logging.js'
 import { AsyncValueQueue, carrierArgs, requestArg } from './codex/virtual-contract.js'
 import { adaptEventData } from './codex/virtual-history.js'
 
@@ -92,6 +93,8 @@ export class ManagedAgentBackend {
     return typeof this.attachmentSource === 'function' ? this.attachmentSource() : this.attachmentSource
   }
 
+  /** Diagnostics only. The decision itself and any retry policy are unchanged. */
+private readonly logger?: SafeLogger
   constructor(
     readonly store: ManagedSessionStore,
     readonly runtime: ManagedAgentRuntime,
@@ -100,7 +103,9 @@ export class ManagedAgentBackend {
     private readonly services: { launches?: ManagedLaunchRegistry; idleTimeoutMs?: number; orchestrationMaxParallel?: number; nativeArchived?: (signal: AbortSignal) => Promise<string[]>; generateTitle?: (input: ManagedTitleInput) => Promise<string> } = {},
     /** Host attachment store. Absent when the Host composes none; image prompts are then not offered. */
     private readonly attachmentSource?: ManagedImageStore | (() => ManagedImageStore | undefined),
+    logger?: SafeLogger,
   ) {
+    this.logger = logger
     this.peerDeviceResolver = this.defaultPeerDeviceResolver
     runtime.startIdleMaintenance(services.idleTimeoutMs ?? 0, sessionId => {
       const session = this.sessions.get(sessionId)
@@ -597,10 +602,51 @@ export class ManagedAgentBackend {
     if (endpoint === 'managedAgent/agents') return { items: this.runtime.registry.definitions().map(definition => ({ id: definition.agent, profiles: this.services.launches?.options(definition.agent) ?? [{ id: 'host', label: 'Computer configuration' }], ...this.agentIdentity(definition.agent), available: true })) }
     if (endpoint.startsWith('managedAgent/orchestration/')) return this.orchestrationCall(endpoint, request, signal)
     if (endpoint === 'managedAgent/create') {
-      const input = createSchema.parse(request)
+      const created = performance.now()
+      // Log the received field names (values are safe: no secret matches) so a
+      // strict-schema rejection can be read against the client's request.
+      this.logger?.debug('managedAgent/create received', {
+        at: new Date().toISOString(),
+        fields: Object.keys(request),
+        agentId: request.agentId,
+        wsId: request.workspaceId,
+        profileId: request.profileId,
+        operationId: request.operationId,
+      })
+      let input
+      try {
+        input = createSchema.parse(request)
+      } catch (error) {
+        this.logger?.warn('managedAgent/create request rejected before workspace lookup', {
+          at: new Date().toISOString(),
+          elapsedMs: Math.round(performance.now() - created),
+          fields: Object.keys(request),
+          code: 'CREATE_SCHEMA_REJECTED',
+          issues: error instanceof z.ZodError ? error.issues.map(issue => issue.path.join('.')) : undefined,
+        })
+        throw error
+      }
       if (!this.runtime.registry.definition(input.agentId)) throw new Error('MANAGED_AGENT_UNAVAILABLE')
       const expected = this.scope(input.workspaceId)
-      const workspace = (await this.workspaces(signal)).find(item => item.workspaceId === input.workspaceId)
+      const looked = performance.now()
+      let directory: readonly Workspace[]
+      try {
+        directory = await this.workspaces(signal)
+      } catch (error) {
+        this.logger?.warn('managedAgent/create workspace lookup failed', {
+          at: new Date().toISOString(),
+          lookupMs: Math.round(performance.now() - looked),
+          code: error instanceof Error ? error.message : 'WORKSPACE_LOOKUP_FAILED',
+        })
+        throw error
+      }
+      const workspace = directory.find(item => item.workspaceId === input.workspaceId)
+      this.logger?.debug('managedAgent/create workspace lookup done', {
+        at: new Date().toISOString(),
+        lookupMs: Math.round(performance.now() - looked),
+        directoryCount: directory.length,
+        found: workspace !== undefined,
+      })
       this.assertPrincipal(expected, signal)
       if (!workspace) throw new Error('MANAGED_WORKSPACE_NOT_FOUND')
       const profileId = input.profileId ?? 'host'
@@ -611,6 +657,12 @@ export class ManagedAgentBackend {
       if (!this.records(session).some(record => record.event.type === 'managed/launch')) this.append(session, 'managed/launch', { profileId }, 'initial-launch')
       this.sessions.set(session.id, session)
       for (const callback of this.listeners) callback()
+      this.logger?.debug('managedAgent/create result', {
+        at: new Date().toISOString(),
+        totalMs: Math.round(performance.now() - created),
+        sessionId: session.id,
+        operationId: input.operationId,
+      })
       return { sessionId: session.id }
     }
     if (endpoint === '$events/result') {
@@ -736,7 +788,27 @@ export class ManagedAgentBackend {
       } finally { this.answerFlights.delete(operationId) }
     }
     if (endpoint === 'managedAgent/models' || endpoint === 'session/models' || endpoint === 'session/modelCatalog') {
-      const catalog = await this.models(session, request.refresh === true)
+      const modeled = performance.now()
+      this.logger?.debug('managed models query received', {
+        at: new Date().toISOString(),
+        endpoint, sessionId: session.id, agentId: session.agentId, refresh: request.refresh === true,
+      })
+      let catalog
+      try {
+        catalog = await this.models(session, request.refresh === true)
+      } catch (error) {
+        this.logger?.warn('managed models query failed', {
+          at: new Date().toISOString(), sessionId: session.id, agentId: session.agentId,
+          elapsedMs: Math.round(performance.now() - modeled),
+          code: error instanceof Error ? error.message : 'MODELS_FAILED',
+        })
+        throw error
+      }
+      this.logger?.debug('managed models query result', {
+        at: new Date().toISOString(), sessionId: session.id, agentId: session.agentId,
+        groups: catalog.groups.length, models: catalog.groups.reduce((sum, group) => sum + group.models.length, 0),
+        elapsedMs: Math.round(performance.now() - modeled),
+      })
       return { ...catalog, current: this.selection(session), routable: catalog.groups.length > 0, routableProviders: [session.agentId] }
     }
     if (endpoint === 'session/initializeDefaultModel') { if (!this.selection(session)) await this.models(session); return { selected: this.selection(session) } }

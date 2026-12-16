@@ -317,7 +317,11 @@ async function activate(
       // Managed prompt images are stored by the Host attachment service, never in the session journal.
       // A Host without that service keeps managed sessions text-only.
       // The service may become available after the gateway starts.
-      () => hostImageStore(ctx.get('attachments', false)))
+      () => hostImageStore(ctx.get('attachments', false)),
+      // Diagnostics for the mobile create/model flow: staged timing and error
+      // codes, masked. Threshold follows the resolved log level like every
+      // other Host log.
+      logger)
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend)
   } else {
     // Pure native DSH: managedAgents is off, so the tracker still watches $events and reports

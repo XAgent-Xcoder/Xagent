@@ -125033,13 +125033,14 @@ function liveActivitySource(agentId) {
   return void 0;
 }
 var ManagedAgentBackend = class {
-  constructor(store, runtime, principal, workspaces, services = {}, attachmentSource) {
+  constructor(store, runtime, principal, workspaces, services = {}, attachmentSource, logger2) {
     this.store = store;
     this.runtime = runtime;
     this.principal = principal;
     this.workspaces = workspaces;
     this.services = services;
     this.attachmentSource = attachmentSource;
+    this.logger = logger2;
     this.peerDeviceResolver = this.defaultPeerDeviceResolver;
     runtime.startIdleMaintenance(services.idleTimeoutMs ?? 0, (sessionId) => {
       const session3 = this.sessions.get(sessionId);
@@ -125095,6 +125096,8 @@ var ManagedAgentBackend = class {
   get attachments() {
     return typeof this.attachmentSource === "function" ? this.attachmentSource() : this.attachmentSource;
   }
+  /** Diagnostics only. The decision itself and any retry policy are unchanged. */
+  logger;
   /** Bind the authenticated Server uplink. Absent when the Host is unconfigured or unauthorized; capture keeps running either way. */
   setLiveActivityReporter(report) {
     this.liveActivityReporter = report;
@@ -125665,10 +125668,49 @@ var ManagedAgentBackend = class {
     if (endpoint === "managedAgent/agents") return { items: this.runtime.registry.definitions().map((definition) => ({ id: definition.agent, profiles: this.services.launches?.options(definition.agent) ?? [{ id: "host", label: "Computer configuration" }], ...this.agentIdentity(definition.agent), available: true })) };
     if (endpoint.startsWith("managedAgent/orchestration/")) return this.orchestrationCall(endpoint, request, signal);
     if (endpoint === "managedAgent/create") {
-      const input5 = createSchema.parse(request);
+      const created = performance.now();
+      this.logger?.debug("managedAgent/create received", {
+        at: (/* @__PURE__ */ new Date()).toISOString(),
+        fields: Object.keys(request),
+        agentId: request.agentId,
+        wsId: request.workspaceId,
+        profileId: request.profileId,
+        operationId: request.operationId
+      });
+      let input5;
+      try {
+        input5 = createSchema.parse(request);
+      } catch (error123) {
+        this.logger?.warn("managedAgent/create request rejected before workspace lookup", {
+          at: (/* @__PURE__ */ new Date()).toISOString(),
+          elapsedMs: Math.round(performance.now() - created),
+          fields: Object.keys(request),
+          code: "CREATE_SCHEMA_REJECTED",
+          issues: error123 instanceof external_exports.ZodError ? error123.issues.map((issue3) => issue3.path.join(".")) : void 0
+        });
+        throw error123;
+      }
       if (!this.runtime.registry.definition(input5.agentId)) throw new Error("MANAGED_AGENT_UNAVAILABLE");
       const expected = this.scope(input5.workspaceId);
-      const workspace2 = (await this.workspaces(signal)).find((item) => item.workspaceId === input5.workspaceId);
+      const looked = performance.now();
+      let directory;
+      try {
+        directory = await this.workspaces(signal);
+      } catch (error123) {
+        this.logger?.warn("managedAgent/create workspace lookup failed", {
+          at: (/* @__PURE__ */ new Date()).toISOString(),
+          lookupMs: Math.round(performance.now() - looked),
+          code: error123 instanceof Error ? error123.message : "WORKSPACE_LOOKUP_FAILED"
+        });
+        throw error123;
+      }
+      const workspace2 = directory.find((item) => item.workspaceId === input5.workspaceId);
+      this.logger?.debug("managedAgent/create workspace lookup done", {
+        at: (/* @__PURE__ */ new Date()).toISOString(),
+        lookupMs: Math.round(performance.now() - looked),
+        directoryCount: directory.length,
+        found: workspace2 !== void 0
+      });
       this.assertPrincipal(expected, signal);
       if (!workspace2) throw new Error("MANAGED_WORKSPACE_NOT_FOUND");
       const profileId = input5.profileId ?? "host";
@@ -125679,6 +125721,12 @@ var ManagedAgentBackend = class {
       if (!this.records(session4).some((record16) => record16.event.type === "managed/launch")) this.append(session4, "managed/launch", { profileId }, "initial-launch");
       this.sessions.set(session4.id, session4);
       for (const callback of this.listeners) callback();
+      this.logger?.debug("managedAgent/create result", {
+        at: (/* @__PURE__ */ new Date()).toISOString(),
+        totalMs: Math.round(performance.now() - created),
+        sessionId: session4.id,
+        operationId: input5.operationId
+      });
       return { sessionId: session4.id };
     }
     if (endpoint === "$events/result") {
@@ -125803,7 +125851,35 @@ var ManagedAgentBackend = class {
       }
     }
     if (endpoint === "managedAgent/models" || endpoint === "session/models" || endpoint === "session/modelCatalog") {
-      const catalog2 = await this.models(session3, request.refresh === true);
+      const modeled = performance.now();
+      this.logger?.debug("managed models query received", {
+        at: (/* @__PURE__ */ new Date()).toISOString(),
+        endpoint,
+        sessionId: session3.id,
+        agentId: session3.agentId,
+        refresh: request.refresh === true
+      });
+      let catalog2;
+      try {
+        catalog2 = await this.models(session3, request.refresh === true);
+      } catch (error123) {
+        this.logger?.warn("managed models query failed", {
+          at: (/* @__PURE__ */ new Date()).toISOString(),
+          sessionId: session3.id,
+          agentId: session3.agentId,
+          elapsedMs: Math.round(performance.now() - modeled),
+          code: error123 instanceof Error ? error123.message : "MODELS_FAILED"
+        });
+        throw error123;
+      }
+      this.logger?.debug("managed models query result", {
+        at: (/* @__PURE__ */ new Date()).toISOString(),
+        sessionId: session3.id,
+        agentId: session3.agentId,
+        groups: catalog2.groups.length,
+        models: catalog2.groups.reduce((sum, group) => sum + group.models.length, 0),
+        elapsedMs: Math.round(performance.now() - modeled)
+      });
       return { ...catalog2, current: this.selection(session3), routable: catalog2.groups.length > 0, routableProviders: [session3.agentId] };
     }
     if (endpoint === "session/initializeDefaultModel") {
@@ -130651,7 +130727,8 @@ function mergeBusiness(result, endpoint, entries) {
 }
 function globalModelCatalog(endpoint, payload) {
   const request = requestOf(payload);
-  return endpoint === "session/modelCatalog" && request.sessionId === void 0 && request.address === void 0;
+  if (endpoint !== "session/modelCatalog" && endpoint !== "models/catalog") return false;
+  return request.sessionId === void 0 && request.address === void 0;
 }
 async function mergeModels(result, backend, signal) {
   if (!backend.managedModelCatalog) return result;
@@ -161320,6 +161397,12 @@ var HostServerConnection = class {
   }
   async handleConnectIncoming(payload) {
     const sourceSocket = this.socket;
+    const attempt = {
+      connectionId: shortId3(payload.connectionId),
+      clientDeviceId: shortId3(payload.clientDeviceId),
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.logger.debug("connect.incoming received", attempt);
     let descriptor;
     try {
       descriptor = await this.api.deviceFor(payload.clientDeviceId);
@@ -161327,7 +161410,8 @@ var HostServerConnection = class {
       if (this.socket !== sourceSocket) return;
       this.sendControl("connect.rejected", { connectionId: payload.connectionId });
       this.logger.warn("connection rejected by account authorization", {
-        clientDeviceId: shortId3(payload.clientDeviceId),
+        ...attempt,
+        branch: "account-authorization",
         code: errorCode4(error123)
       });
       return;
@@ -161336,7 +161420,12 @@ var HostServerConnection = class {
     if (descriptor.role !== "client" || descriptor.deviceId !== payload.clientDeviceId || descriptor.identityKey !== payload.clientIdentityKey) {
       this.sendControl("connect.rejected", { connectionId: payload.connectionId });
       this.logger.warn("connection rejected by peer identity validation", {
-        clientDeviceId: shortId3(payload.clientDeviceId)
+        ...attempt,
+        branch: "peer-identity-validation",
+        roleMismatch: descriptor.role !== "client",
+        deviceMismatch: descriptor.deviceId !== payload.clientDeviceId,
+        keyMismatch: descriptor.identityKey !== payload.clientIdentityKey,
+        role: descriptor.role
       });
       return;
     }
@@ -161346,13 +161435,20 @@ var HostServerConnection = class {
     if (stalePin && !rotateStalePin) {
       this.sendControl("connect.rejected", { connectionId: payload.connectionId });
       this.logger.warn("connection rejected by pinned peer identity", {
-        clientDeviceId: shortId3(payload.clientDeviceId)
+        ...attempt,
+        branch: "pinned-peer-identity",
+        rotatePinnedPeerKey: this.config.rotatePinnedPeerKey,
+        sameMembership: existing.membershipId === descriptor.membershipId,
+        // Presence only: the membership identifier itself does not belong in logs.
+        pinnedMembership: existing.membershipId !== void 0,
+        presentedMembership: descriptor.membershipId !== void 0
       });
       return;
     }
     if (rotateStalePin) {
       this.logger.warn("rotating pinned peer identity for same-membership device", {
-        clientDeviceId: shortId3(payload.clientDeviceId)
+        ...attempt,
+        branch: "pinned-peer-identity-rotated"
       });
     }
     const peer = existing !== void 0 && !stalePin && existing.membershipId === descriptor.membershipId && existing.name === descriptor.name && existing.platform === descriptor.platform ? existing : await this.identities.trustPeer({
@@ -162450,7 +162546,7 @@ var HarnessRemoteBridge = class {
       if (this.resolveWorkspaceRoot !== void 0 && WORKSPACE_FILE_READ_ENDPOINTS.has(params.endpoint)) {
         nativePayload = await this.assertNativeWorkspaceFileCall(params.endpoint, nativePayload, signal);
       }
-      const nativeResult = params.endpoint === "commands/execute" ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion) : this.terminalCarrier !== void 0 && (params.endpoint === "terminal/write" || params.endpoint === "terminal/resize") ? await this.terminalCarrier.call(params.endpoint, nativePayload, signal) : await this.gateway.dispatch(params.endpoint, nativePayload, signal);
+      const nativeResult = params.endpoint === "commands/execute" ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion) : this.terminalCarrier !== void 0 && (params.endpoint === "terminal/write" || params.endpoint === "terminal/resize") ? await this.terminalCarrier.call(params.endpoint, nativePayload, signal) : await this.gateway.dispatch(hostModelCallEndpoint(params.endpoint, nativePayload, this.harnessVersion), nativePayload, signal);
       const result = params.endpoint === "directoryPicker/list" && needsDirectoryFallback(nativeResult) ? await this.directoryList(params.payload, signal) : filterRemotePluginInventory(params.endpoint, nativeResult);
       this.logger?.debug("harness remote call ok", {
         endpoint: params.endpoint,
@@ -162764,7 +162860,7 @@ var HarnessRemoteBridge = class {
     }
   }
   assertAllowed(endpoint) {
-    if (!allowedEndpoints.has(endpoint) && !TERMINAL_CALLS.has(endpoint) && !TERMINAL_STREAMS.has(endpoint)) {
+    if (!allowedEndpoints.has(endpoint) && !HOST_GENERATION_MODEL_ENDPOINTS.has(endpoint) && !TERMINAL_CALLS.has(endpoint) && !TERMINAL_STREAMS.has(endpoint)) {
       throw new RpcError("METHOD_NOT_ALLOWED", "The requested Harness Remote endpoint is not allowed.");
     }
     if (endpoint === "$events" && !this.gateway.supportsCarrier) {
@@ -163053,6 +163149,23 @@ function normalizeWorkspaceRequestPayload(endpoint, payload, harnessVersion) {
   }
   return payload;
 }
+function hostModelEndpoint(endpoint, harnessVersion) {
+  if (!isDshV03OrNewer(harnessVersion)) return endpoint;
+  if (endpoint === "session/modelCatalog") return "models/catalog";
+  if (endpoint === "session/initializeDefaultModel") return "models/initializeDefaultModel";
+  return endpoint;
+}
+function hostModelCallEndpoint(endpoint, payload, harnessVersion) {
+  const mapped = hostModelEndpoint(endpoint, harnessVersion);
+  if (mapped === endpoint) return endpoint;
+  const request = requestArgs(payload);
+  if (typeof request.sessionId === "string" || isRecord23(request.address)) return endpoint;
+  return mapped;
+}
+var HOST_GENERATION_MODEL_ENDPOINTS = /* @__PURE__ */ new Set([
+  "models/catalog",
+  "models/initializeDefaultModel"
+]);
 async function normalizeSessionAttachmentPayload(endpoint, payload, harnessVersion, gateway, signal) {
   if (endpoint !== "session/attachment" || !isRecord23(payload) || !isRecord23(payload.args)) return payload;
   const request = isRecord23(payload.args.request) ? payload.args.request : void 0;
@@ -163163,6 +163276,13 @@ function isDshV022OrNewer(version3) {
   const minor = Number(match[2]);
   const patch = Number(match[3]);
   return major > 0 || major === 0 && (minor > 2 || minor === 2 && patch >= 2);
+}
+function isDshV03OrNewer(version3) {
+  const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(version3?.trim() ?? "");
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 0 || major === 0 && minor >= 3;
 }
 function isDshV02OrNewer(version3) {
   const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(version3?.trim() ?? "");
@@ -165360,7 +165480,11 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
       // Managed prompt images are stored by the Host attachment service, never in the session journal.
       // A Host without that service keeps managed sessions text-only.
       // The service may become available after the gateway starts.
-      () => hostImageStore(ctx.get("attachments", false))
+      () => hostImageStore(ctx.get("attachments", false)),
+      // Diagnostics for the mobile create/model flow: staged timing and error
+      // codes, masked. Threshold follows the resolved log level like every
+      // other Host log.
+      logger2
     );
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend);
   } else {

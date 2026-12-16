@@ -243,6 +243,14 @@
   2. 工作区解析来自 `workspace/follow` 首帧（`index.ts:298-310`），且要求会话 `workspacePath` 与 `workspace.path` 严格相等。首帧异常或无匹配工作区会得到 `MANAGED_WORKSPACE_NOT_FOUND`。
   3. 创建要求 live owner peer。手机连接为 `HostKind.relay` 时若 peer 未按要求铸造，会得到 `remote-access/denied`，与本任务的「持续加载」表现一致。
 - 只读结论：创建后无异步阶段，`managedAgent/create` 一旦返回 `sessionId` 即已落库。因此「持续加载」更可能发生在模型查询阶段（见同源假设）或创建前的校验失败，而非创建后回执丢失。下一步需一段 Android 创建的脱敏日志（请求字段名、错误码）才能定因。
+- 诊断日志（2026-12-16，已实现代码，未发布）。为本次真机验收同时定位三阶段耗时与错误，`managed-agent-backend.ts` 注入可选 `SafeLogger`，在创建与模型查询各阶段埋脱敏日志，字段名避开脱敏词表（`workspace` 在其中）：
+  - 创建请求：`managedAgent/create received`（debug），记录接收到的字段名（`Object.keys`）、`agentId`、`wsId`、`profileId`、`operationId`，用于对照 `createSchema` 的 strict 校验，多传字段一眼可辨。
+  - schema 拒绝：`managedAgent/create request rejected before workspace lookup`（warn），`code: CREATE_SCHEMA_REJECTED`，附 `issues` 路径，区分「字段不合法」与「后续校验失败」。
+  - 工作区查询：成功记 `managedAgent/create workspace lookup done`（debug，`lookupMs`、`directoryCount`、`found`）；失败记 `managedAgent/create workspace lookup failed`（warn，`lookupMs`、`code`）。
+  - 创建结果：`managedAgent/create result`（debug），`totalMs`、`sessionId`、`operationId`。
+  - 模型查询：`managed models query received`（debug）→ 成功 `managed models query result`（debug，`groups`、`models`、`elapsedMs`）/ 失败 `managed models query failed`（warn，`elapsedMs`、`code`）。
+  - 不记录任何公钥、成员标识、凭据或提示词。验证：`tests/managed-agent-backend.test.ts` 50 项通过，类型检查通过。
+- 复验时按 `operationId` / `sessionId` 对齐四段日志，分别读出请求、工作区、创建、模型四阶段的 `*Ms` 与 `code`，即可定死「持续加载」卡在哪个阶段。
 - 入口已存在。两端 `new_chat_options.dart` 在新对话且主机为 `HostKind.relay` 时显示 Agent 选择器。这里指账号绑定的远程主机，实际传输可为局域网直连、P2P 或中继。原生 DSH 新建不受这个选择器条件限制。先查主仓，不重复开发入口，不扩大 `remote_create_session` 工具权限。
 - 排查与修改顺序。先在稳定连接下复现，再单独测重连。记录各阶段耗时、是否收到回执及脱敏错误码。仅凭 Host 出现会话记录不能确认来自手机。
   1. 对照 Android `managed_agents_state.dart` 的 `managedDraftSessionProvider`，确认工作区和连接身份就绪，检查 `managedAgent/agents` 后有没有发出 `managedAgent/create`。只有列表成功不能证明创建成功。
@@ -275,7 +283,7 @@
 - 已核实。`server-connection.ts` 的 `handleConnectIncoming` 在三种情况下仅返回连接 ID。其一是 `server-api.ts` 的 `deviceFor` 查询抛错，其二是角色、设备 ID 或身份公钥校验失败，其三是本机固定公钥冲突且不满足轮换条件。Server 转发拒绝帧，Android `relay_transport.dart` 缺省使用上述错误，`remote_account.dart` 把该码视作终止错误。当前提示无法区分瞬时查询异常和明确拒绝。
 - 分支确认（2026-12-16）。`server-connection.ts:670-712` 三条分支逐条核对，三处均发送完全相同的 `connect.rejected { connectionId }`，不携带原因码。对应日志文案分别为「account authorization」「peer identity validation」「pinned peer identity」，是区分现场的唯一线索。其中仅第一条（账号授权查询失败）可能为可恢复故障。
 - 待补证据。需一次复现时的 Host 日志时间点与脱敏设备标识，才能定死命中的是哪条分支。没有该证据不得推断为可恢复故障，也不得直接改重试行为。
-- 诊断日志（2026-12-16，已完成代码改动，未发布）。`server-connection.ts` 的 `handleConnectIncoming` 增加仅用于诊断的字段，**未改变鉴权判定、拒绝帧内容与任何重试行为**：
+- 诊断日志（2026-12-16，已实现代码，随验收包重建）。`server-connection.ts` 的 `handleConnectIncoming` 增加仅用于诊断的字段，**未改变鉴权判定、拒绝帧内容与任何重试行为**：
   - 每次连接尝试先记一条 `connect.incoming received`（debug），带脱敏的 `connectionId`、`clientDeviceId` 与 ISO 时间戳，便于把手机侧报错和 Host 日志对齐。
   - 三条拒绝分支各增加 `branch` 字段：`account-authorization`、`peer-identity-validation`、`pinned-peer-identity`；成功轮换记 `pinned-peer-identity-rotated`。
   - `peer-identity-validation` 额外记录三个布尔值（`roleMismatch`、`deviceMismatch`、`keyMismatch`）与 `role`，直接指出是哪项不符。
@@ -303,6 +311,7 @@
   - 白名单：新增 `HOST_GENERATION_MODEL_ENDPOINTS`（`models/catalog`、`models/initializeDefaultModel`），`assertAllowed` 同时放行新名，旧名保留，因此旧宿主与旧客户端都不受影响。
   - `managed-agent-gateway.ts`：`globalModelCatalog()` 同时识别 `models/catalog`，保证 0.3 下托管目录仍并入全局目录。`session/selectModel` 与 0.2.x 的会话级目录兼容逻辑未改动。
 - 验证。`tests/harness-remote-bridge.test.ts` 新增 6 项：0.3 映射新名、0.2 与未知版本保持旧名、初始化端点同样映射、会话级请求不误改名、`session/selectModel` 不动、新名可被接受；以及一条桥 → 真实托管网关 → 托管后端的端到端隔离用例。回退实现后该组用例失败（2 项），恢复后通过，证明用例可捕获缺陷。`tests/managed-agent-gateway.test.ts` 补 2 条断言验证 `models/catalog` 合并。相关 5 个测试文件 149 项通过；`pnpm check` 通过。
-- 未覆盖。未在真实 Android 与新旧宿主上实测；托管功能开启与关闭两种 Host 组合的实机结果待验。`packages/plugin/dist` 未重建，版本仍为 `0.7.1-xagent.19`。
+- 重建与验收包（2026-12-16）。保持 `.19` 未升版。生产模式 `NODE_ENV=production pnpm build` 重建 `dist/index.js` 与 `dist/client.github.js`，映射（`hostModelCallEndpoint`、`models/catalog`）与全部诊断日志已核对进入 dist。`npm pack` 产出 `xagent-0.7.1-xagent.19.tgz`，SHA256 `ea0d73a6f4eb35132bb5a04bdc51cd4f7a84ea47935480845ec84d6b70ee21b2`，397 文件，解包后两个 dist 与工作区逐字节一致。覆盖安装需先卸载旧 `.19` 并重启 DSH。未推送、未打标签、未发布。
+- 未覆盖。未在真实 Android 与新旧宿主上实测；托管功能开启与关闭两种 Host 组合的实机结果待验。
 - 映射须同步的两处。其一，`managed-agent-gateway.ts:81` 的 `globalModelCatalog()` 只识别 `session/modelCatalog`，改端点后需同时识别 `models/catalog`，否则托管模型不再并入全局目录（当前 `managedModelCatalog` 返回空，暂无实际损失，但改动时不能漏）。其二，映射必须发生在托管归属判定之后，带 `sessionId` 的请求继续交给托管后端，只有无会话 ID 的全局请求才映射，避免串模型。
 - 验收。补新旧宿主的分发测试，覆盖原生目录、默认模型初始化、托管隔离及错误透传。Android 真机连接新旧宿主，验证能列模型、切换并发送首条消息。无凭据或查询失败时应有明确状态，不无限加载。记录宿主版本、协商能力和实测结果。
