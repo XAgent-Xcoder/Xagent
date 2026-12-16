@@ -155,7 +155,7 @@ export class PluginControlRuntime {
       if (endpoint !== 'settings.server.set' && endpoint !== 'settings.identity.reset'
         && endpoint !== 'settings.startup.retry') await this.serverSwitchFlight
       // Desktop composer calls are local and must never fall through to the remote client.
-      const sessionMethod = endpoint === 'session/prompt' ? 'prompt' : endpoint === 'session/cancel' ? 'cancel' : undefined
+      const sessionMethod = endpoint === 'session/prompt' ? 'prompt' : endpoint === 'session/cancel' ? 'cancel' : endpoint === 'session/updateQueue' ? 'updateQueue' : endpoint === 'session/attachment' ? 'attachment' : undefined
       if (sessionMethod || endpoint === 'managedAgent.agents' || endpoint === 'managedAgent.create' || endpoint === 'managedAgent.catalog' || endpoint === 'managedAgent.chatState' || endpoint === 'managedAgent.answerQuestion' || endpoint === 'managedAgent.resumeQueue' || endpoint === 'managedAgent.models' || endpoint === 'managedAgent.selectModel' || endpoint === 'managedAgent.trackLiveActivity'
         || endpoint === 'managedAgent.orchestration.create' || endpoint === 'managedAgent.orchestration.list' || endpoint === 'managedAgent.orchestration.get' || endpoint === 'managedAgent.orchestration.gate' || endpoint === 'managedAgent.orchestration.cancel') {
         if (!this.managedAgents) throw new ClientModeError('METHOD_NOT_ALLOWED', 'Managed Agents are not enabled.')

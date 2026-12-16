@@ -13,6 +13,10 @@ export interface ManagedComposerDependencies {
   prompt(payload: { sessionId: string; requestId: string; content: Array<ManagedImageBlock | { type: 'text'; text: string }> }): Promise<unknown>
   /** `session/cancel`. */
   cancel(sessionId: string): Promise<unknown>
+  /** `session/updateQueue` — remove one queued row (the native dock's trash action). */
+  removeFromQueue?(sessionId: string, requestId: string): Promise<unknown>
+  /** `managedAgent.resumeQueue` — send a paused queue (the native dock's resume affordance). */
+  resumeQueue?(sessionId: string): Promise<unknown>
   /** `managedAgent/chatState`. */
   chatState(sessionId: string): Promise<unknown>
   /** Fresh idempotency key for one send attempt. */
@@ -29,10 +33,21 @@ export interface ManagedComposerDependencies {
 
 interface ChatState {
   questions: Array<{ requestId: string }>
-  queue: Array<{ requestId: string; state: string }>
+  queue: Array<{ requestId: string; state: string; content?: Array<{ type: string; text?: string; attachment?: { mediaType?: string; bytes?: number } }> }>
   paused: boolean
   /** Whether a turn is in progress. Absent on a Host that predates the field. */
   running: boolean
+}
+
+/** The plain-text preview a queued row shows in the dock. Image rows name their pictures. */
+function queuePreview(content: ChatState['queue'][number]['content'] | undefined, chinese: boolean): string {
+  if (!Array.isArray(content) || content.length === 0) return chinese ? '待发送消息' : 'Pending message'
+  let images = 0
+  const text = content.filter(part => part.type === 'text' && typeof part.text === 'string')
+    .map(part => part.text!.trim()).filter(Boolean).join(' ')
+  for (const part of content) if (part.type === 'image') images += 1
+  if (text === '') return chinese ? `${images} 张图片` : `${images} image${images === 1 ? '' : 's'}`
+  return images === 0 ? text : `${text} · ${chinese ? `${images} 张图片` : `${images} image${images === 1 ? '' : 's'}`}`
 }
 
 const CHAT_STATE_POLL_MS = 1000
@@ -82,6 +97,11 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
     const [notice, setNotice] = React.useState('')
     const [queueRunning, setQueueRunning] = React.useState(false)
     const [turnRunning, setTurnRunning] = React.useState(false)
+    // DSH-style queue dock: the rows waiting behind the running turn, and whether the queue is
+    // paused (after a Stop) so a "resume" affordance is offered in place of a top-right button.
+    const [queueItems, setQueueItems] = React.useState<ChatState['queue']>([])
+    const [queuePaused, setQueuePaused] = React.useState(false)
+    const queueBusy = React.useRef(false)
     // Pending images live outside React state: the list owns the image bytes and drops them on
     // remove, while `imageCount` only tells React when to draw the strip again.
     const images = React.useRef<ReturnType<typeof createPendingImages> | undefined>(undefined)
@@ -125,6 +145,8 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
       setQueueRunning(false); setTurnRunning(false); setError(''); setNotice('')
       setDragging(false)
       setDraft(''); setSending(false); setLoadingImage(false)
+      setQueueItems([]); setQueuePaused(false)
+      queueBusy.current = false
       inFlight.current = false; reading.current = false
       images.current = createPendingImages()
       // Images belong to the session they were pasted into; never carry them into another one.
@@ -138,6 +160,8 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
           if (live) {
             setQueueRunning(state.queue.some(item => item.state === 'dispatching'))
             setTurnRunning(state.running)
+            setQueueItems(state.queue.filter(item => item.state === 'queued'))
+            setQueuePaused(state.paused && state.queue.some(item => item.state === 'queued'))
           }
         } catch (reason) {
           // A missing session or a transient transport failure must not hide the
@@ -292,6 +316,33 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
       catch (reason) { if (epoch === sessionEpoch.current) setError(errorCode(reason)) }
     }
 
+    // Drop one queued row. The backend splices the inbox projection, so the dock
+    // clears on the next chatState poll — no local state to reconcile.
+    const removeFromQueue = async (requestId: string) => {
+      if (queueBusy.current) return
+      queueBusy.current = true
+      setError('')
+      const epoch = sessionEpoch.current
+      try {
+        await dependencies.removeFromQueue?.(sessionId, requestId)
+      } catch (reason) {
+        if (epoch === sessionEpoch.current) setError(errorCode(reason))
+      } finally { queueBusy.current = false }
+    }
+    // A stopped turn pauses the queue. Resume re-dispatches in FIFO order. The
+    // affordance lives beside the rows, not in the session header.
+    const resume = async () => {
+      if (queueBusy.current) return
+      queueBusy.current = true
+      setError('')
+      const epoch = sessionEpoch.current
+      try {
+        await dependencies.resumeQueue?.(sessionId)
+      } catch (reason) {
+        if (epoch === sessionEpoch.current) setError(errorCode(reason))
+      } finally { queueBusy.current = false }
+    }
+
     const onKeyDown = (event: Event) => {
       const key = event as KeyboardEvent
       if (key.key !== 'Enter' || key.shiftKey || key.isComposing) return
@@ -299,9 +350,27 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
       void send()
     }
 
+    const dockOpen = queueItems.length > 0
     return React.createElement('div', { className: 'xaManagedSeat' },
       agent && agentName ? React.createElement('div', { className: 'xaManagedHeading' },
         agentGlyph(React, agent), agentName) : null,
+      dockOpen ? React.createElement('div', { className: 'xcodexManagedQueueDock', 'data-testid': 'managed-queue-dock' },
+        React.createElement('ul', null,
+          ...queueItems.map(item => React.createElement('li', {
+            key: item.requestId, className: 'xcodexManagedQueueRow', 'data-state': item.state,
+          },
+            React.createElement('span', { className: 'xcodexManagedQueuePreview' }, queuePreview(item.content, chinese)),
+            React.createElement('button', {
+              type: 'button', 'data-testid': 'managed-queue-remove',
+              'aria-label': chinese ? '移除排队消息' : 'Remove queued message',
+              title: chinese ? '移除' : 'Remove', disabled: queueBusy.current,
+              onClick: () => { void removeFromQueue(item.requestId) },
+            }, '×'))))) : null,
+      queuePaused ? React.createElement('div', { className: 'xcodexManagedQueueResume', 'data-testid': 'managed-queue-resume' },
+        React.createElement('button', {
+          type: 'button', disabled: queueBusy.current,
+          onClick: () => { void resume() },
+        }, chinese ? '继续发送排队消息' : 'Resume queued messages')) : null,
       React.createElement('div', {
       className: 'xcodexManagedComposer',
       'data-testid': 'managed-composer',

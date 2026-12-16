@@ -712,28 +712,65 @@ private readonly logger?: SafeLogger
       return { title, seq: this.rename(session, title, 'user') }
     }
     if (endpoint === 'session/projections') return this.summary(session).projections
+    // The conversation renders user-image history by reading each stored reference back through the
+    // Host attachment service. Without this the managed gateway claims the request (it belongs to a
+    // managed session) and answers MANAGED_METHOD_NOT_SUPPORTED, so every pasted image shows a
+    // broken thumbnail that retries forever. `sessionId` is the permission scope only; the stored
+    // bytes are returned as base64, matching the native SessionAttachmentValue contract.
+    if (endpoint === 'session/attachment') {
+      const raw = z.object({ attachmentId: id, mediaType: z.string().max(64), bytes: z.number().int().positive(), width: z.number().int().positive(), height: z.number().int().positive(), name: z.string().max(512).optional() }).strict().parse(request.attachment)
+      if (!isManagedImageMediaType(raw.mediaType)) throw new Error('MANAGED_IMAGE_TYPE_UNSUPPORTED')
+      const ref: ManagedImageReference = { attachmentId: raw.attachmentId, mediaType: raw.mediaType, bytes: raw.bytes, width: raw.width, height: raw.height }
+      if (raw.name !== undefined) ref.name = raw.name
+      const store = this.attachments
+      if (store === undefined) throw new Error('MANAGED_ATTACHMENTS_NOT_SUPPORTED')
+      const { ref: read, data } = await store.readImage(ref, signal)
+      return { attachment: read, data: Buffer.from(data).toString('base64') }
+    }
     if (endpoint === 'session/prompt') {
       if (session.archived) throw new Error('MANAGED_SESSION_ARCHIVED')
-      if (request.fileReceiptIds !== undefined && (!Array.isArray(request.fileReceiptIds) || request.fileReceiptIds.length > 0)) throw new Error('MANAGED_ATTACHMENTS_NOT_SUPPORTED')
+      const promptAt = performance.now()
       const input = promptSchema.parse(request)
-      const text = input.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n')
-      const hasImage = input.content.some(item => item.type === 'image')
-      if (hasImage && !this.imagePrompts(session.agentId)) throw new Error('MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED')
-      if (!text.trim() && !hasImage) throw new Error('MANAGED_EMPTY_PROMPT')
-      if (input.mode === 'steer') throw new Error('MANAGED_STEERING_NOT_SUPPORTED')
-      // Image bytes live only until the Host attachment store returns a durable reference. Everything
-      // after this point — queue, history, dispatch — carries the reference, never the bytes.
-      const blocks = await this.admitImages(session, input.content, signal)
-      this.assertPrincipal(session, signal)
-      // Initiator is decided from the authenticated peer, NEVER the request body, so a remote
-      // peer cannot forge `local` to fan out to the Host owner's phones. An external call always
-      // carries a peer (invoke → dispatch → call), so it computes local/remote from that peer and
-      // the persisted origin is only read when the peer is ABSENT — i.e. drainQueue's internal
-      // re-dispatch of an item it previously enqueued, which must replay the same origin.
-      const initiator: LiveActivityInitiator = peer === undefined
-        ? (this.queued(session).find(item => item.requestId === input.requestId)?.initiator ?? 'unknown')
-        : this.initiatorFromPeer(peer)
-      return this.submitPrompt(session, { requestId: input.requestId, mode: input.mode, text, blocks, hasImage, initiator, signal })
+      this.logger?.debug('session/prompt received', {
+        at: new Date().toISOString(), sessionId: session.id, agentId: session.agentId,
+        requestId: input.requestId, blocks: input.content.length, kinds: input.content.map(part => part.type),
+        mode: input.mode, imagePrompts: this.imagePrompts(session.agentId),
+        elapsedMs: Math.round(performance.now() - promptAt),
+      })
+      try {
+        if (request.fileReceiptIds !== undefined && (!Array.isArray(request.fileReceiptIds) || request.fileReceiptIds.length > 0)) throw new Error('MANAGED_ATTACHMENTS_NOT_SUPPORTED')
+        const text = input.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n')
+        const hasImage = input.content.some(item => item.type === 'image')
+        if (hasImage && !this.imagePrompts(session.agentId)) throw new Error('MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED')
+        if (!text.trim() && !hasImage) throw new Error('MANAGED_EMPTY_PROMPT')
+        if (input.mode === 'steer') throw new Error('MANAGED_STEERING_NOT_SUPPORTED')
+        // Image bytes live only until the Host attachment store returns a durable reference. Everything
+        // after this point — queue, history, dispatch — carries the reference, never the bytes.
+        const blocks = await this.admitImages(session, input.content, signal)
+        this.assertPrincipal(session, signal)
+        // Initiator is decided from the authenticated peer, NEVER the request body, so a remote
+        // peer cannot forge `local` to fan out to the Host owner's phones. An external call always
+        // carries a peer (invoke → dispatch → call), so it computes local/remote from that peer and
+        // the persisted origin is only read when the peer is ABSENT — i.e. drainQueue's internal
+        // re-dispatch of an item it previously enqueued, which must replay the same origin.
+        const initiator: LiveActivityInitiator = peer === undefined
+          ? (this.queued(session).find(item => item.requestId === input.requestId)?.initiator ?? 'unknown')
+          : this.initiatorFromPeer(peer)
+        const result = await this.submitPrompt(session, { requestId: input.requestId, mode: input.mode, text, blocks, hasImage, initiator, signal })
+        this.logger?.debug('session/prompt result', {
+          at: new Date().toISOString(), sessionId: session.id, requestId: input.requestId,
+          queued: result.queued === true, elapsedMs: Math.round(performance.now() - promptAt),
+        })
+        return result
+      } catch (error) {
+        this.logger?.warn('session/prompt failed', {
+          at: new Date().toISOString(), sessionId: session.id, agentId: session.agentId,
+          requestId: input.requestId, kinds: input.content.map(part => part.type),
+          elapsedMs: Math.round(performance.now() - promptAt),
+          code: error instanceof Error ? error.message : 'PROMPT_FAILED',
+        })
+        throw error
+      }
     }
     if (endpoint === 'session/cancel') {
       this.append(session, 'managed/queue-paused', { paused: true })

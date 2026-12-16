@@ -59,11 +59,15 @@ function fixture(options: { chinese?: boolean; chatState?: () => Promise<unknown
     if (endpoint === 'managedAgent/chatState') return options.chatState ? options.chatState() : { questions: [], queue: [], paused: false }
     if (endpoint === 'session/prompt') return options.prompt ? options.prompt(payload) : { accepted: true }
     if (endpoint === 'session/cancel') return { accepted: true }
+    if (endpoint === 'session/updateQueue') return { accepted: true }
+    if (endpoint === 'managedAgent.resumeQueue') return { accepted: true }
     throw new Error(`unexpected endpoint ${endpoint}`)
   })
   const deps: ManagedComposerDependencies = {
     prompt: payload => call('session/prompt', payload),
     cancel: sessionId => call('session/cancel', { sessionId }),
+    removeFromQueue: (sessionId, requestId) => call('session/updateQueue', { sessionId, itemId: requestId, action: { kind: 'remove' } }),
+    resumeQueue: sessionId => call('managedAgent.resumeQueue', { sessionId }),
     chatState: sessionId => call('managedAgent/chatState', { sessionId }),
     newRequestId: () => crypto.randomUUID(),
     ...(options.modelDirectory === undefined ? {} : { modelDirectory: options.modelDirectory }),
@@ -303,6 +307,63 @@ describe('managed composer body', () => {
     await flush()
     root = f.render()
     expect(f.stopButton(root)).toBeUndefined()
+  })
+
+  it('renders queued rows in a dock above the composer instead of a tiny notice', async () => {
+    const f = fixture({ chatState: async () => ({ questions: [], queue: [
+      { requestId: 'one', state: 'queued', content: [{ type: 'text', text: 'first pending' }] },
+      { requestId: 'two', state: 'queued', content: [{ type: 'text', text: 'second' }, { type: 'image', attachment: { mediaType: 'image/png', bytes: 70 } }] },
+    ], paused: false }) })
+    let root = f.render()
+    await flush()
+    root = f.render()
+    const dock = nodes(root).find(node => node.props['data-testid'] === 'managed-queue-dock')
+    expect(dock).toBeDefined()
+    const previews = nodes(root).filter(node => node.props.className === 'xcodexManagedQueuePreview').flatMap(node => node.children)
+    expect(previews).toContain('first pending')
+    // A text-plus-image row names its pictures; the fixture renders English.
+    expect(previews.some(child => typeof child === 'string' && child.includes('1 image'))).toBe(true)
+  })
+
+  it('removes a queued row through session/updateQueue and clears it on the next poll', async () => {
+    vi.useFakeTimers()
+    let queued = true
+    const f = fixture({ chatState: async () => ({ questions: [], queue: queued ? [{ requestId: 'q', state: 'queued', content: [{ type: 'text', text: 'pending' }] }] : [], paused: false }) })
+    let root = f.render()
+    await vi.advanceTimersByTimeAsync(0)
+    root = f.render()
+    const remove = nodes(root).find(node => node.props['data-testid'] === 'managed-queue-remove')
+    expect(remove).toBeDefined()
+    remove!.props.onClick()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.call).toHaveBeenCalledWith('session/updateQueue', { sessionId: 'managed-1', itemId: 'q', action: { kind: 'remove' } })
+    // The Host has spliced the queue; the next 1s poll drops the row and the dock.
+    queued = false
+    await vi.advanceTimersByTimeAsync(1000)
+    root = f.render()
+    expect(nodes(root).find(node => node.props['data-testid'] === 'managed-queue-dock')).toBeUndefined()
+  })
+
+  it('offers resume next to the rows when the queue is paused, not in the session header', async () => {
+    const f = fixture({ chatState: async () => ({ questions: [], queue: [{ requestId: 'q', state: 'queued', content: [{ type: 'text', text: 'pending' }] }], paused: true }) })
+    let root = f.render()
+    await flush()
+    root = f.render()
+    const resume = nodes(root).find(node => node.props['data-testid'] === 'managed-queue-resume')
+    expect(resume).toBeDefined()
+    const resumeButton = nodes(root).find(node => node.type === 'button' && (node.children ?? []).includes('Resume queued messages'))
+    resumeButton!.props.onClick()
+    await flush()
+    expect(f.call).toHaveBeenCalledWith('managedAgent.resumeQueue', { sessionId: 'managed-1' })
+  })
+
+  it('hides the queue dock and resume affordance when nothing is queued', async () => {
+    const f = fixture()
+    let root = f.render()
+    await flush()
+    root = f.render()
+    expect(nodes(root).find(node => node.props['data-testid'] === 'managed-queue-dock')).toBeUndefined()
+    expect(nodes(root).find(node => node.props['data-testid'] === 'managed-queue-resume')).toBeUndefined()
   })
 
   it('shows a stop button for a turn that is running with no queued item, as after a page reload', async () => {

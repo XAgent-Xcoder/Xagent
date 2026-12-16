@@ -42,6 +42,22 @@ export const panelStyle = `
   padding:0 var(--xa-gutter) 14px;margin-inline:auto
 }
 .xaManagedHeading{display:none}
+.xcodexManagedQueueDock{
+  --ink:var(--dsw-alias-label-primary,CanvasText);
+  --sub:var(--dsw-alias-label-secondary,color-mix(in srgb,var(--ink) 64%,transparent));
+  --line:var(--dsw-alias-border-l2,color-mix(in srgb,var(--ink) 14%,transparent));
+  --paper:var(--dsw-alias-bg-layer-2,Canvas);
+  --hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,var(--ink) 6%,transparent));
+  box-sizing:border-box;width:100%;max-width:min(760px,var(--dsh-composer-card-max-width,760px));margin:0 0 10px;padding:4px 0 10px;border-bottom:1px solid var(--line)
+}
+.xcodexManagedQueueDock ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.xcodexManagedQueueRow{display:flex;align-items:center;gap:10px;box-sizing:border-box;padding:6px 10px;border-radius:9px;background:color-mix(in srgb,var(--ink) 3%,transparent)}
+.xcodexManagedQueuePreview{flex:1;min-width:0;color:var(--sub);font-size:13px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xcodexManagedQueueRow button{flex:none;width:24px;height:24px;border:0;border-radius:50%;background:transparent;color:var(--sub);font-size:16px;line-height:1;cursor:pointer}
+.xcodexManagedQueueRow button:hover:enabled{background:var(--hover);color:var(--ink)}
+.xcodexManagedQueueResume{width:100%;max-width:min(760px,var(--dsh-composer-card-max-width,760px));margin:0 0 10px;text-align:center}
+.xcodexManagedQueueResume button{background:transparent;border:0;color:var(--dsw-alias-accent-label,#23996e);font:inherit;font-size:13px;font-weight:500;cursor:pointer;padding:4px 8px;border-radius:7px}
+.xcodexManagedQueueResume button:hover:enabled{background:color-mix(in srgb,var(--dsw-alias-accent-label,#23996e) 10%,transparent)}
 :is([data-content-phase=hero],[data-phase=hero]) .xaManagedSeat{padding-bottom:32px}
 :is([data-content-phase=hero],[data-phase=hero]) .xaManagedHeading{display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 22px;font-size:23px;font-weight:600;line-height:1.3;letter-spacing:-.03em;color:var(--dsw-alias-label-primary,CanvasText)}
 .xaManagedHeading img{width:26px;height:26px}

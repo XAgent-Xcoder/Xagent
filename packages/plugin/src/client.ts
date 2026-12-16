@@ -619,6 +619,8 @@ window.__ModuleLoader__.load({
         dependencies: {
           prompt: payload => control('session/prompt', { ...payload, mode: 'queue' }),
           cancel: sessionId => control('session/cancel', { sessionId }),
+          removeFromQueue: (sessionId, requestId) => control('session/updateQueue', { sessionId, itemId: requestId, action: { kind: 'remove' } }),
+          resumeQueue: sessionId => control('managedAgent.resumeQueue', { sessionId }),
           chatState: sessionId => control('managedAgent.chatState', { sessionId }),
           newRequestId: () => crypto.randomUUID(),
           imageLimits: managedUi.imageLimits,

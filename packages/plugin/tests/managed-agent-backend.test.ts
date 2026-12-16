@@ -708,6 +708,36 @@ describe('managed image prompts', () => {
     expect(JSON.stringify(records)).not.toContain(PNG)
   })
 
+  it('reads a stored reference back through session/attachment, the native history path', async () => {
+    const f = imageFixture()
+    const sessionId = await f.create()
+    await f.call('session/prompt', imagePrompt(sessionId, 'image-readback', 'describe'))
+    const stored = referenceOf(PNG) as ManagedImageReference
+    const value = (await f.call('session/attachment', { sessionId, attachment: stored })) as { attachment: ManagedImageReference; data: string }
+    expect(value.attachment).toMatchObject({ attachmentId: stored.attachmentId, mediaType: 'image/png' })
+    // The byte round-trip proves the thumbnail the conversation renders can load.
+    expect(Buffer.from(value.data, 'base64').toString('base64')).toBe(PNG)
+    // A reference the Host never stored is a clean miss, not a crash.
+    await expect(f.call('session/attachment', { sessionId, attachment: { ...stored, attachmentId: 'sha256:absent' } })).rejects.toThrow('ATTACHMENT_NOT_FOUND')
+  })
+
+  it('removes a queued image message through session/updateQueue, splicing the inbox projection', async () => {
+    const f = imageFixture()
+    const sessionId = await f.create()
+    await f.call('session/prompt', imagePrompt(sessionId, 'queued-image', 'first turn'))
+    // A second request behind the busy turn joins the queue with its reference intact.
+    await f.call('session/prompt', { ...imagePrompt(sessionId, 'queued-image-2', 'second turn'), mode: 'queue' })
+    const queued = (await f.call('managedAgent/chatState', { sessionId })).queue as Array<{ requestId: string; content: unknown[]; state: string }>
+    expect(queued).toHaveLength(1)
+    const [item] = queued
+    expect(item!.content).toEqual([{ type: 'text', text: 'second turn' }, { type: 'image', attachment: referenceOf(PNG) }])
+    await f.call('session/updateQueue', { sessionId, itemId: item!.requestId, action: { kind: 'remove' } })
+    const after = (await f.call('managedAgent/chatState', { sessionId })).queue as Array<{ state: string }>
+    expect(after.filter(entry => entry.state === 'queued')).toHaveLength(0)
+    // The queued prompt is gone before dispatch, so only the first turn reached the agent.
+    expect(f.send).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects image prompts from a registered agent that does not advertise image support', async () => {
     const f = imageFixture(false)
     const sessionId = await f.create()
