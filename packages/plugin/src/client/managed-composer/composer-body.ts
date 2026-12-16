@@ -1,3 +1,4 @@
+import { agentGlyph } from '../managed-agent.js'
 import { brandIcon } from '../brand.js'
 import type { ClientReact } from '../types.js'
 import { COMPOSER_IMAGE_MEDIA_TYPES, createPendingImages, imagesFromClipboard, imagesFromFileList, describeImageError, imageErrorId, isSupportedImageType, type ImageLimits, type ManagedImageBlock } from './composer-images.js'
@@ -18,8 +19,9 @@ export interface ManagedComposerDependencies {
   newRequestId(): string
   /** The Host's image limits for this session, as published in the agent's capabilities. Absent when the
    *  session's agent accepts no images; pasted images are then refused with a clear reason. */
+  agentId?(sessionId: string): string | undefined
   subscribeCapabilities?(listener: () => void): () => void
-  imageLimits?(sessionId: string): Promise<ImageLimits | undefined>
+  imageLimits?(sessionId: string, refresh?: boolean): Promise<ImageLimits | undefined>
   /** The session's model directory, from `client/managed-model-directory.ts`. Resolves to undefined when
    *  the Host offers none for a session, and the composer then shows no model menu. */
   modelDirectory?(sessionId: string): ModelDirectoryLike | undefined
@@ -72,6 +74,8 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
   const ModelPicker = lookupDirectory ? createModelPicker(React, { directory: lookupDirectory }, chinese) : undefined
   return function ManagedComposerBody(props: { matched?: ManagedComposerMatch; sessionId?: string }): unknown {
     const sessionId = props.sessionId ?? props.matched?.sessionId ?? ''
+    const agent = dependencies.agentId?.(sessionId)
+    const agentName = agent === 'claude' || agent === 'claude-code' ? 'Claude Code' : agent === 'codex' ? 'Codex' : agent
     const [draft, setDraft] = React.useState('')
     const [sending, setSending] = React.useState(false)
     const [error, setError] = React.useState('')
@@ -89,6 +93,7 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
     const [dragging, setDragging] = React.useState(false)
     const limits = React.useRef<ImageLimits | undefined>(undefined)
     const [supportsImages, setSupportsImages] = React.useState(false)
+    const showPicker = supportsImages || agent === 'claude' || agent === 'claude-code' || agent === 'codex'
     const sessionEpoch = React.useRef(0)
     const reading = React.useRef(false)
     const [loadingImage, setLoadingImage] = React.useState(false)
@@ -155,25 +160,34 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
     const addImages = async (files: File[]) => {
       if (inFlight.current || reading.current) return
       setError(''); setImageError('')
-      // An agent without image support publishes no limits at all. A session that does publish them may
-      // still be loading: saying "not supported" then would be wrong, and the paste can simply be retried.
-      if (dependencies.imageLimits === undefined) {
-        setImageError(chinese ? '此 Agent 当前不支持图片。' : 'This agent does not accept images.')
-        return
-      }
-      if (limits.current === undefined) {
-        setImageError(chinese ? '图片设置尚未加载完成，请稍后再试。' : 'Image settings are still loading. Try again in a moment.')
-        return
-      }
-      const supported = files.filter(file => isSupportedImageType(file.type, limits.current))
-      if (supported.length === 0) { setImageError(describeImageError('unsupported-type', chinese, limits.current)); return }
       const epoch = sessionEpoch.current
       const pending = images.current!
       reading.current = true
       setLoadingImage(true)
       try {
-        for (const file of supported) {
-          const result = await pending.add(file, undefined, limits.current)
+        let policy = limits.current
+        if (!policy && dependencies.imageLimits) {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          try {
+            policy = await Promise.race([
+              dependencies.imageLimits(sessionId, true),
+              new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 8000) }),
+            ])
+          } catch {
+            if (epoch === sessionEpoch.current) setImageError(chinese ? '无法读取主机图片设置，请检查连接后重试。' : 'Could not load image settings. Check the host connection.')
+            return
+          } finally { clearTimeout(timer) }
+          if (epoch !== sessionEpoch.current) return
+          limits.current = policy
+          setSupportsImages(!!policy)
+        }
+        if (!policy) {
+          setImageError(chinese ? '此会话不支持图片，请检查 DSH 主机的附件服务。' : 'This session does not accept images. Check the DSH attachment service.')
+          return
+        }
+        for (const file of files) {
+          if (!isSupportedImageType(file.type, policy)) { setImageError(describeImageError('unsupported-type', chinese, policy)); break }
+          const result = await pending.add(file, undefined, policy)
           if (epoch !== sessionEpoch.current) return
           if (!result.ok) { setImageError(describeImageError(result.error, chinese, limits.current)); break }
         }
@@ -285,7 +299,10 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
       void send()
     }
 
-    return React.createElement('div', {
+    return React.createElement('div', { className: 'xaManagedSeat' },
+      agent && agentName ? React.createElement('div', { className: 'xaManagedHeading' },
+        agentGlyph(React, agent), agentName) : null,
+      React.createElement('div', {
       className: 'xcodexManagedComposer',
       'data-testid': 'managed-composer',
       'data-session-id': sessionId,
@@ -310,7 +327,7 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
       React.createElement('textarea', {
         className: 'xcodexManagedComposerInput',
         'aria-label': chinese ? '消息' : 'Message',
-        placeholder: chinese ? '输入消息，或描述你想完成的任务…' : 'Send a message or describe a task…',
+        placeholder: agentName ? (chinese ? `给 ${agentName} 发送消息…` : `Message ${agentName}…`) : (chinese ? '输入消息…' : 'Send a message…'),
         rows: 1,
         value: draft,
         disabled: sending,
@@ -321,14 +338,13 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
         onKeyDown,
       }),
       React.createElement('div', { className: 'xcodexManagedComposerActions' },
-        // An agent without image support publishes no limits; the picker is then not offered.
-        supportsImages ? React.createElement('input', {
+        showPicker ? React.createElement('input', {
           type: 'file', accept: COMPOSER_IMAGE_MEDIA_TYPES.join(','), multiple: true, hidden: true,
           'data-testid': 'managed-composer-image-input', 'aria-hidden': true, tabIndex: -1,
           ref: fileInput,
           onChange: onPick,
         }) : null,
-        supportsImages ? React.createElement('button', {
+        showPicker ? React.createElement('button', {
           type: 'button',
           'data-testid': 'managed-composer-image-pick', title: chinese ? '添加图片' : 'Add images',
           'aria-label': chinese ? '添加图片' : 'Add images',
@@ -336,7 +352,7 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
           onClick: () => { fileInput.current?.click() },
         }, glyph(React, 'attach')) : null,
         // The model menu sits where DSH's own composer had it; it is absent without a model directory.
-        ModelPicker ? React.createElement(ModelPicker, { sessionId }) : null,
+        ModelPicker ? React.createElement(ModelPicker, { key: sessionId, sessionId, agentId: agent }) : null,
         React.createElement('span', { className: 'xaComposerSpace' }),
         notice || loadingImage ? React.createElement('small', { role: 'status' },
           loadingImage ? (chinese ? '读取图片…' : 'Reading…') : notice) : null,
@@ -355,6 +371,6 @@ export function createComposerBody(React: ClientReact, chinese: boolean, depende
         }, glyph(React, 'send'), React.createElement('span', { className: 'xaSrOnly' },
           sending ? chinese ? '发送中…' : 'Sending…' : chinese ? '发送' : 'Send'))),
       error ? React.createElement('p', { className: 'xaError', role: 'alert' }, error) : null,
-      imageError ? React.createElement('p', { className: 'xaError', role: 'alert' }, imageError) : null)
+      imageError ? React.createElement('p', { className: 'xaError', role: 'alert' }, imageError) : null))
   }
 }

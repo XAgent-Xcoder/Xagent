@@ -36,23 +36,33 @@ export const panelStyle = `
 .xaSplit{display:grid;grid-template-columns:minmax(160px,1fr) minmax(0,2.4fr);gap:14px;align-items:start}.xaHosts{gap:5px;padding:10px}.xaHosts .xaRow{padding:4px}.xaHosts>button,.xaPanel .xaSession{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:12px;width:100%}.xaHosts>button[aria-pressed=true]{background:color-mix(in srgb,var(--xa-accent) 21%,transparent)}.xaTree header{padding-bottom:16px;border-bottom:1px solid var(--xa-edge)}.xaTree details{border-top:1px solid var(--xa-edge);padding-top:10px}.xaTree summary{cursor:pointer;font-weight:600;padding:6px}.xaTree summary small{float:right}.xaSession small{margin-left:auto;border-radius:5px;background:var(--xa-edge);padding:2px 6px}.xaSession [data-agent=codex]{color:var(--xa-accent)}.xaSession [data-agent^=claude]{color:var(--dsw-alias-state-warn-label,var(--xa-muted))}.xaSession span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.xaPanel .xaError{color:var(--dsw-alias-state-error-primary,CanvasText);overflow-wrap:anywhere}
 .xaChat{display:flex;flex-direction:column;gap:16px;min-height:0;height:calc(100dvh - 145px)}.xaChat>.xaBack{align-self:flex-start}.xaTranscript{flex:1;min-height:70px;overflow:auto;display:flex;flex-direction:column;gap:16px}.xaTranscript article{border-radius:10px;padding:12px 15px;max-width:86%;background:var(--xa-surface);align-self:flex-start}.xaTranscript article[data-role=user]{align-self:flex-end;background:color-mix(in srgb,var(--xa-accent) 22%,var(--xa-surface))}.xaTranscript article p{color:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:5px}.xaComposer{padding:12px}.xaComposer textarea,.xaTree input{box-sizing:border-box;background:transparent;border:0;padding:6px}.xaComposer textarea{width:100%;resize:vertical;min-height:50px}.xaPanel .xaPrimary{background:var(--dsw-alias-label-primary,ButtonText);color:var(--dsw-alias-label-primary-inverted,ButtonFace)}.xaPanel .xaPrimary:hover:enabled{background:color-mix(in srgb,var(--dsw-alias-label-primary,ButtonText) 90%,var(--xa-surface))}.xaTree input{border:1px solid var(--xa-edge);border-radius:5px;min-width:0}
 .xcodexManagedAgentButton[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover,ButtonFace);color:var(--dsw-alias-label-primary,ButtonText)}.xcodexManagedAgentMenu{padding:10px}.xcodexManagedAgentItemIcon,.xcodexManagedAgentItemAvatar{width:22px;height:22px;flex-basis:22px}
+.xaManagedSeat{
+  --xa-gutter:var(--dsh-composer-side-clearance,16px);
+  box-sizing:border-box;display:flex;flex-direction:column;align-items:center;min-width:0;width:100%;
+  padding:0 var(--xa-gutter) 14px;margin-inline:auto
+}
+.xaManagedHeading{display:none}
+:is([data-content-phase=hero],[data-phase=hero]) .xaManagedSeat{padding-bottom:32px}
+:is([data-content-phase=hero],[data-phase=hero]) .xaManagedHeading{display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 22px;font-size:23px;font-weight:600;line-height:1.3;letter-spacing:-.03em;color:var(--dsw-alias-label-primary,CanvasText)}
+.xaManagedHeading img{width:26px;height:26px}
 .xcodexManagedComposer{
   --ink:var(--dsw-alias-label-primary,CanvasText);
   --sub:var(--dsw-alias-label-secondary,color-mix(in srgb,var(--ink) 64%,transparent));
   --line:var(--dsw-alias-border-l2,color-mix(in srgb,var(--ink) 14%,transparent));
-  --paper:var(--dsw-alias-bg-layer-2,Canvas);
+  --paper:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-2,Canvas));
   --hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,var(--ink) 6%,transparent));
   --green:#08754e;
   box-sizing:border-box;container-type:inline-size;position:relative;display:grid;grid-template-columns:minmax(0,1fr);
-  width:100%;min-width:0;gap:10px;padding:14px 12px 11px;border:1px solid var(--line);border-radius:21px;
-  background:var(--paper);color:var(--ink);font:inherit;box-shadow:0 2px 7px #00000008,0 1px 2px #00000005;
+  width:100%;max-width:min(760px,var(--dsh-composer-card-max-width,760px));min-width:0;gap:10px;padding:17px 14px 12px;border:1px solid var(--line);border-radius:20px;
+  background:var(--paper);color:var(--ink);font:inherit;box-shadow:var(--dsw-elevation-soft,0 2px 7px #00000008,0 1px 2px #00000005);
   transition:border-color .16s,box-shadow .16s
 }
+:is([data-content-phase=hero],[data-phase=hero]) .xcodexManagedComposer{max-width:min(760px,var(--dsh-composer-card-max-width,760px))}
 .xcodexManagedComposer:focus-within{border-color:color-mix(in srgb,var(--ink) 24%,transparent);box-shadow:0 3px 12px #0000000b}
 .xcodexManagedComposer[data-dragging=true]{outline:2px dashed #23996e;outline-offset:-4px;background:color-mix(in srgb,#23996e 7%,var(--paper))}
-.xcodexManagedComposerInput{box-sizing:border-box;display:block;width:100%;field-sizing:content;min-height:45px;max-height:var(--dsh-composer-text-max-height,260px);overflow-y:auto;resize:none;background:transparent;border:0;outline:none;padding:0 6px;font:inherit;font-size:15px;line-height:1.55;color:inherit;caret-color:currentColor}
+.xcodexManagedComposerInput{box-sizing:border-box;display:block;width:100%;field-sizing:content;min-height:45px;max-height:var(--dsh-composer-text-max-height,260px);overflow-y:auto;resize:none;background:transparent;border:0;outline:none;padding:0 6px;font:inherit;font-size:var(--dsh-content-font-size,15px);line-height:1.55;color:inherit;caret-color:currentColor}
 .xcodexManagedComposerInput::placeholder{color:var(--dsw-alias-label-tertiary,var(--sub));opacity:.86}
-.xcodexManagedComposerActions{display:flex;align-items:center;gap:5px;min-width:0}
+.xcodexManagedComposerActions{display:flex;align-items:center;gap:8px;min-width:0}
 .xcodexManagedComposer button{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;flex:none;gap:6px;color:inherit;background:transparent;border:0;border-radius:18px;cursor:pointer;font:inherit;font-size:13px;line-height:18px;padding:0;transition:background .14s}
 .xcodexManagedComposer button:focus-visible{outline:2px solid #23996e;outline-offset:2px}
 .xcodexManagedComposer button:disabled{cursor:default;opacity:.55}
@@ -72,14 +82,18 @@ export const panelStyle = `
 .xcodexManagedComposerImage{position:relative;display:inline-flex;width:58px;height:58px;border-radius:11px;border:1px solid var(--line)}
 .xcodexManagedComposerImage img{width:100%;height:100%;object-fit:cover;border-radius:inherit}
 .xcodexManagedComposerImage button,.xcodexManagedComposerImage button:hover:enabled{position:absolute;top:-5px;right:-5px;width:19px;height:19px;background:var(--ink);color:var(--paper);border:1px solid var(--paper);font-size:15px}
-.xcodexManagedComposerModel{min-width:0;flex:0 1 auto;max-width:55%}
+.xcodexManagedComposerModel{display:flex;flex-direction:column;align-items:flex-start;min-width:0;flex:0 1 auto;max-width:55%}
+.xcodexManagedComposerModel:has([data-kind=effort]) .xcodexManagedComposerModelButton{padding-block:3px;border-radius:7px}
+.xcodexManagedComposerModelButton[data-kind=effort]{color:var(--sub);font-size:12px;font-weight:400}
+.xcodexManagedComposerModelMenu strong{padding:6px 11px;font-size:12px;color:var(--sub);font-weight:500}
+.xcodexManagedComposerModelMenu[data-kind=effort]{width:min(196px,calc(100% - 24px))}
+.xcodexManagedComposerModel:has([data-kind=effort]) .xcodexManagedComposerModelMenu{bottom:66px}
 .xcodexManagedComposer .xcodexManagedComposerModelButton{display:block;text-align:start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;position:relative;padding:7px 26px 7px 10px;font-weight:500}
-.xcodexManagedComposerModelButton:after{content:'';position:absolute;right:11px;top:12px;width:5px;height:5px;border:solid var(--sub);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
-.xcodexManagedComposerModelMenu{position:absolute;bottom:53px;left:12px;z-index:20;width:min(276px,calc(100% - 24px));box-sizing:border-box;max-height:min(320px,48vh);overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:6px;border:1px solid var(--line);border-radius:15px;background:var(--paper);box-shadow:0 6px 24px #0002}
+.xcodexManagedComposerModelButton:after{content:'';position:absolute;right:11px;top:calc(50% - 4px);width:5px;height:5px;border:solid var(--sub);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.xcodexManagedComposerModelMenu{position:absolute;bottom:53px;left:12px;z-index:20;width:min(276px,calc(100% - 24px));box-sizing:border-box;max-height:min(300px,38vh);overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:6px;border:1px solid var(--line);border-radius:15px;background:var(--dsw-alias-bg-layer-2,Canvas);box-shadow:0 8px 32px #0002,0 2px 6px #0001}
 .xcodexManagedComposerModelMenu button[role=menuitem]{justify-content:flex-start;text-align:start;border-radius:9px;padding:8px 12px;overflow-wrap:anywhere}
 .xcodexManagedComposerModelMenu button[aria-pressed=true]{background:color-mix(in srgb,#22a575 11%,transparent);font-weight:500}
-.xcodexManagedComposerModelMenu button[aria-pressed=true]:after{content:'✓';margin-inline-start:auto;color:currentColor}
-.xcodexManagedComposerModelMenu button.xcodexManagedComposerEffortOption{padding-inline-start:25px;font-size:12px;color:var(--sub)}
+.xcodexManagedComposerModelMenu button[aria-pressed=true]:after{content:'✓';margin-inline-start:auto;color:#22a575}
 .xcodexManagedComposerModelMenu [role=status]{color:var(--sub);font-size:12px;padding:6px 10px}
 .xcodexManagedComposer .xaError{color:var(--dsw-alias-state-error-primary,#d55149);overflow-wrap:anywhere;margin:0 6px;font-size:13px;line-height:1.5}
 @container(max-width:410px){.xcodexManagedComposerActions .xaSignature{display:none}.xcodexManagedComposerActions{gap:3px}.xcodexManagedComposerModel{max-width:48%}}

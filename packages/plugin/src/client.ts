@@ -583,18 +583,6 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
         name: 'conversation.session.header.utilities', id: 'xcodex-chat-actions', order: 30,
       }, ChatActions))
-      let managedModelResolver: ManagedModelServices['resolver'] | undefined
-      ctx.inject(['modelDirectories'], scope => {
-        const resolver = scope.get<ManagedModelServices['resolver']>('modelDirectories')
-        // The composer's model menu reads the same per-session directory the native selector uses,
-        // so a choice made in either surface is the one state.
-        if (resolver) managedModelResolver = resolver
-        if (resolver) scope.effect(() => installManagedModelDirectories({ resolver,
-          sessions: ctx.sessions as unknown as ManagedModelServices['sessions'],
-          call: (endpoint, payload) => control(endpoint, payload),
-          subscribeReset: listener => (ctx as unknown as { on?: (event: string, listener: () => void) => () => void }).on?.('connection/reset', listener) ?? (() => {}),
-        }), 'xagent: native session model selectors')
-      })
       const managedUi = createManagedAgentUi(React, {
         sessions: ctx.sessions as unknown as import('./client/managed-agent.js').ManagedAgentUiContext['sessions'],
         workspaces: ctx.workspaces,
@@ -607,6 +595,18 @@ window.__ModuleLoader__.load({
           if (!navigation) throw new Error('Native conversation navigation is unavailable')
           navigation.openSession(sessionId)
         },
+      })
+      let managedModelResolver: ManagedModelServices['resolver'] | undefined
+      ctx.inject(['modelDirectories'], scope => {
+        const resolver = scope.get<ManagedModelServices['resolver']>('modelDirectories')
+        // The composer's model menu reads the same per-session directory the native selector uses,
+        // so a choice made in either surface is the one state.
+        if (resolver) managedModelResolver = resolver
+        if (resolver) scope.effect(() => installManagedModelDirectories({ resolver, agentId: managedUi.agentId,
+          sessions: ctx.sessions as unknown as ManagedModelServices['sessions'],
+          call: (endpoint, payload) => control(endpoint, payload),
+          subscribeReset: listener => (ctx as unknown as { on?: (event: string, listener: () => void) => () => void }).on?.('connection/reset', listener) ?? (() => {}),
+        }), 'xagent: native session model selectors')
       })
       ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({
         name: 'sidebar.session.row.leading', id: 'xcodex-managed-agent-logo', order: -100,
@@ -621,8 +621,9 @@ window.__ModuleLoader__.load({
           cancel: sessionId => control('session/cancel', { sessionId }),
           chatState: sessionId => control('managedAgent.chatState', { sessionId }),
           newRequestId: () => crypto.randomUUID(),
-          imageLimits: sessionId => managedUi.imageLimits(sessionId),
-          subscribeCapabilities: listener => ctx.sessions.list.subscribe(listener),
+          imageLimits: managedUi.imageLimits,
+          subscribeCapabilities: managedUi.subscribeCatalog,
+          agentId: managedUi.agentId,
           modelDirectory: sessionId => managedModelResolver?.directoryFor(sessionId) as ModelDirectoryLike | undefined,
         },
       })

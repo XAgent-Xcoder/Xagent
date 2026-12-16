@@ -22,3 +22,4 @@
 | [TASK-016](docs/tasks.md#task-016--远程发现测试偶发失败) | P3 远程发现测试偶发失败 | 待定位，非本轮引入 |
 | [BUG-013](docs/tasks.md#bug-013--0x-harness-被误判为-legacy) | P1 0.x Harness 被误判为 legacy | 已改下界判定并入 .19，待真机复测 |
 | [BUG-017](docs/tasks.md#bug-017--托管会话发送与输入框) | P0 托管会话发送报错与输入框改版 | 待 DSH 实机回归图文、停止和新界面 |
+| [BUG-018](docs/tasks.md#bug-018--托管空会话) | P1 CC 与 Codex 空会话、图片、模型和连续创建 | 已重打 .19（SHA256 693d2366…），待实机复验 |

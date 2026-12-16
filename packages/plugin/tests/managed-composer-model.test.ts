@@ -80,7 +80,7 @@ describe('composer model picker', () => {
     root = h.render(() => Picker({ sessionId: 's1' }))
     // The menu closes after a choice and the button names the new model.
     expect(nodes(root).some(node => node.props.role === 'menuitem')).toBe(false)
-    expect(nodes(root).some(node => node.type === 'button' && node.children.includes('two'))).toBe(true)
+    expect(nodes(root).some(node => node.type === 'button' && node.children.includes('Two'))).toBe(true)
   })
 
   it("lists a model's reasoning efforts and sends the chosen effort with that model", async () => {
@@ -93,6 +93,10 @@ describe('composer model picker', () => {
     let root = h.render(() => Picker({ sessionId: 's1' }))
     nodes(root).find(node => node.type === 'button' && node.props['data-testid'] === 'managed-composer-model')!.props.onClick()
     root = h.render(() => Picker({ sessionId: 's1' }))
+    expect(nodes(root).some(node => node.props['data-testid'] === 'managed-composer-effort')).toBe(false)
+    nodes(root).find(node => node.props['data-testid'] === 'managed-composer-reasoning')!.props.onClick()
+    root = h.render(() => Picker({ sessionId: 's1' }))
+    expect(nodes(root).some(node => node.props['data-model'])).toBe(false)
     const effortRows = nodes(root).filter(node => node.props['data-testid'] === 'managed-composer-effort')
     expect(effortRows.map(node => node.children[0])).toEqual(['Low', 'High'])
     effortRows[1]!.props.onClick()
@@ -105,6 +109,22 @@ describe('composer model picker', () => {
     publish({ status: 'ready', groups: [{ id: 'codex', name: 'Codex', models: [
       { id: 'one', name: 'One', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' } },
       { id: 'two', name: 'Two', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' } },
+    ] }] })
+    const h = harness()
+    const Picker = createModelPicker(h.React, { directory: () => d, load: async () => undefined, newPickerKey: () => 'k' }, false)
+    let root = h.render(() => Picker({ sessionId: 's1' }))
+    nodes(root).find(node => node.type === 'button' && node.props['data-testid'] === 'managed-composer-model')!.props.onClick()
+    root = h.render(() => Picker({ sessionId: 's1' }))
+    nodes(root).find(node => node.props.role === 'menuitem' && node.children.includes('Two'))!.props.onClick()
+    await flush()
+    expect(select).toHaveBeenCalledWith(selection('two', 'high'))
+  })
+
+  it('uses the new default for an incompatible effort when another model is chosen', async () => {
+    const { d, select, publish } = directory({ current: selection('one', 'xhigh') })
+    publish({ status: 'ready', groups: [{ id: 'codex', name: 'Codex', models: [
+      { id: 'one', name: 'One', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' } },
+      { id: 'two', name: 'Two', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' } },
     ] }] })
     const h = harness()
     const Picker = createModelPicker(h.React, { directory: () => d, load: async () => undefined, newPickerKey: () => 'k' }, false)

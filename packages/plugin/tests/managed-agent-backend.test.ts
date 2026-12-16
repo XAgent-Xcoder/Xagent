@@ -22,7 +22,7 @@ import type { ManagedAgentAdapter, ManagedAgentEmit, ManagedAgentDispatch, Manag
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
-function fixture(existingDirectory?: string, services: ConstructorParameters<typeof ManagedAgentBackend>[4] = {}, options: { imagePrompts?: boolean; attachments?: ManagedAgentBackend['attachments'] } = {}) {
+function fixture(existingDirectory?: string, services: ConstructorParameters<typeof ManagedAgentBackend>[4] = {}, options: { imagePrompts?: boolean; attachments?: ConstructorParameters<typeof ManagedAgentBackend>[5] } = {}) {
   const directory = existingDirectory ?? mkdtempSync(join(tmpdir(), 'managed-backend-'))
   const store = ManagedSessionStore.open(directory)
   let emit: ManagedAgentEmit = () => {}
@@ -31,7 +31,7 @@ function fixture(existingDirectory?: string, services: ConstructorParameters<typ
   let workspaceResolver = async (): Promise<typeof workspaces> => workspaces
   const send = vi.fn(async (_input: ManagedAgentSendInput): Promise<ManagedAgentDispatch> => ({ state: 'accepted', providerTurnId: 'turn-1' }))
   const cancel = vi.fn(async () => {}), close = vi.fn(async () => {}), approve = vi.fn(async () => {})
-  const models = vi.fn(async (): Promise<unknown> => ({ data: [{ id: 'gpt-test', model: 'gpt-test', displayName: 'Test model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }, { reasoningEffort: 'low' }] }] }))
+  const models = vi.fn(async (): Promise<unknown> => ({ data: [{ id: 'gpt-test', model: 'gpt-test', displayName: 'Test model', defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'high' }, { reasoningEffort: 'low' }] }] }))
   const answerQuestion = vi.fn(async (_id: string, _answers: Record<string, string[]>) => {})
   const setOption = vi.fn(async (_key: string, _value: string): Promise<void> => {})
   const open = vi.fn<ManagedAgentAdapter['open']>(async (input, callback) => {
@@ -528,6 +528,9 @@ describe('managed backend integration', () => {
 
   it('uses only advertised models/efforts and restores a selected model on provider resume', async () => {
     const f = fixture(), sessionId = await f.create()
+    expect(await f.call('managedAgent/models', { sessionId })).toMatchObject({
+      groups: [{ models: [{ id: 'gpt-test', reasoning: { defaultEffort: 'low' } }] }],
+    })
     const request = { sessionId, provider: 'codex', model: 'gpt-test', reasoningEffort: 'high' }
     await expect(f.call('session/selectModel', { ...request, model: 'invented-model' })).rejects.toThrow('MODEL_UNAVAILABLE')
     await expect(f.call('session/selectModel', { ...request, reasoningEffort: 'invented-effort' })).rejects.toThrow('REASONING_UNAVAILABLE')
@@ -647,6 +650,20 @@ describe('managed image prompts', () => {
     fixture(undefined, other, { imagePrompts, attachments: attachments(limits) })
   const imagePrompt = (sessionId: string, requestId: string, text: string, data = PNG) => ({ sessionId, requestId, content: [{ type: 'text', text }, { type: 'image', mediaType: 'image/png', data }] })
 
+  it('detects a Host attachment service registered after the managed backend', async () => {
+    let service: ManagedAgentBackend['attachments']
+    const f = fixture(undefined, {}, { imagePrompts: true, attachments: () => service })
+    const sessionId = await f.create()
+    const capabilities = async () => (await f.backend.catalog())[0]!.summary.projections.values.managedAgent.capabilities
+    expect((await capabilities()).imagePrompts).toBe(false)
+    service = attachments()
+    expect((await capabilities()).imagePrompts).toBe(true)
+    await f.call('session/prompt', imagePrompt(sessionId, 'late-store', 'describe'))
+    expect(f.send).toHaveBeenCalledOnce()
+    service = undefined
+    expect((await capabilities()).imagePrompts).toBe(false)
+  })
+
   it.each(['claude', 'codex'])('routes desktop control through the managed %s backend only', async agentId => {
     const f = imageFixture()
     const sessionId = await f.create('a', 'desktop', agentId)
@@ -655,6 +672,9 @@ describe('managed image prompts', () => {
     let call!: (method: string, payload: unknown, signal: AbortSignal) => Promise<ControlResult<unknown>>
     runtime.register({ rpc: { handle: (_, handler) => { call = handler; return async () => {} } } })
     const signal = new AbortController().signal
+    expect(await call('managedAgent.catalog', {}, signal)).toMatchObject({ ok: true, value: {
+      items: [{ sessionId, agentId, workspaceId: 'a', capabilities: { imagePrompts: true, imageLimits: { maxImagesPerMessage: 4 } } }],
+    } })
     const prompt = { ...imagePrompt(sessionId, 'first', 'describe'), mode: 'queue' }
     expect(await call('session/prompt', prompt, signal)).toMatchObject({ ok: true, value: { accepted: true } })
     expect(f.send.mock.calls[0]![0].blocks).toEqual(prompt.content)

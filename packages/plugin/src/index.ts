@@ -316,7 +316,8 @@ async function activate(
     managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches, config.managedAgents.agents ?? []), () => currentManagedScope(), async signal => (await workspaceSnapshot(signal)).items!, { launches, idleTimeoutMs: config.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async signal => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] },
       // Managed prompt images are stored by the Host attachment service, never in the session journal.
       // A Host without that service keeps managed sessions text-only.
-      hostImageStore(ctx.get('attachments', false)))
+      // The service may become available after the gateway starts.
+      () => hostImageStore(ctx.get('attachments', false)))
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend)
   } else {
     // Pure native DSH: managedAgents is off, so the tracker still watches $events and reports

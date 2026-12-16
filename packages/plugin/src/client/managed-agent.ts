@@ -24,7 +24,7 @@ const refreshIcon = (React: ClientReact) => React.createElement('svg', {
 
 const spinner = (React: ClientReact) => React.createElement('span', { className: 'xcodexManagedAgentSpinner', 'aria-hidden': true })
 
-function agentGlyph(React: ClientReact, id: string): unknown {
+export function agentGlyph(React: ClientReact, id: string): unknown {
   if (id === 'codex') return React.createElement('img', { className: 'xcodexManagedAgentItemIcon', src: gptWorkspaceIcon, alt: '', width: 18, height: 18 })
   if (id === 'claude' || id === 'claude-code') return React.createElement('img', { className: 'xcodexManagedAgentItemIcon', src: claudeIcon, alt: '', width: 18, height: 18 })
   return React.createElement('span', { className: 'xcodexManagedAgentItemAvatar', 'aria-hidden': true }, id.slice(0, 1).toUpperCase())
@@ -35,24 +35,35 @@ export function createManagedAgentUi(React: ClientReact, ctx: ManagedAgentUiCont
   SessionLogo: (props: { sessionId: string }) => unknown
   /** Whether a DSH session id is a session this plugin created. */
   isManaged(sessionId: string): boolean
+  agentId(sessionId: string): string | undefined
+  subscribeCatalog(listener: () => void): () => void
   /** The Host image limits for one managed session, or undefined when it accepts no images. */
-  imageLimits(sessionId: string): Promise<ImageLimits | undefined>
+  imageLimits(sessionId: string, refresh?: boolean): Promise<ImageLimits | undefined>
 } {
-  const managedIds = new Map<string, string>()
+  const catalog = new Map<string, { agentId: string; workspaceId?: string; capabilities: Record<string, unknown> }>()
+  // A newly created blank may not yet be in either DSH list. Scope this hint to that session only.
+  let created: { sessionId: string; workspaceId: string; agentId: string } | undefined
+  let dirty = false
   let catalogFlight: Promise<void> | undefined
   const catalogListeners = new Set<() => void>()
-  const refreshCatalog = (): void => {
-    if (catalogFlight) return
+  const refreshCatalog = (invalidate = false): void => {
+    if (catalogFlight) { dirty ||= invalidate; return }
     catalogFlight = ctx.call('managedAgent/catalog', {}).then(value => {
       const items = Array.isArray(value) ? value : record(value).items
       if (!Array.isArray(items)) return
-      managedIds.clear()
+      catalog.clear()
       for (const item of items) {
         const entry = record(item)
-        if (typeof entry.sessionId === 'string' && typeof entry.agentId === 'string') managedIds.set(entry.sessionId, entry.agentId)
+        if (typeof entry.sessionId === 'string' && typeof entry.agentId === 'string') catalog.set(entry.sessionId, {
+          agentId: entry.agentId, capabilities: record(entry.capabilities),
+          ...(typeof entry.workspaceId === 'string' ? { workspaceId: entry.workspaceId } : {}),
+        })
       }
       for (const listener of catalogListeners) listener()
-    }).catch(() => { managedIds.clear(); for (const listener of catalogListeners) listener() }).finally(() => { catalogFlight = undefined })
+    }).catch(() => { catalog.clear(); for (const listener of catalogListeners) listener() }).finally(() => {
+      catalogFlight = undefined
+      if (dirty) { dirty = false; refreshCatalog() }
+    })
   }
   function useSnapshots(): void {
     const [, update] = React.useState(0)
@@ -69,25 +80,42 @@ export function createManagedAgentUi(React: ClientReact, ctx: ManagedAgentUiCont
     useSnapshots()
     const session = ctx.sessions.list.getSnapshot().byId?.[sessionId]
     if (!session) return null
-    const projected = record(session.projections?.values?.managedAgent).agentId
-    const id = typeof projected === 'string' ? projected : managedIds.get(sessionId)
+    const id = agentId(sessionId)
     if (!id || id === 'dsh' || id === 'deepseek') return null
     const src = id === 'codex' ? gptWorkspaceIcon : id === 'claude' || id === 'claude-code' ? claudeIcon : undefined
     return src ? React.createElement('img', { src, alt: id, title: id, width: 16, height: 16, style: { flexShrink: 0 } }) : React.createElement('span', { title: id, 'aria-label': id }, id.slice(0, 1).toUpperCase())
   }
-  /** Same identity source SessionLogo reads: the Host-written projection first, then the catalog. */
-  function isManaged(sessionId: string): boolean {
+  function agentId(sessionId: string): string | undefined {
     const session = ctx.sessions.list.getSnapshot().byId?.[sessionId]
     const projected = record(session?.projections?.values?.managedAgent).agentId
-    const id = typeof projected === 'string' ? projected : managedIds.get(sessionId)
+    if (typeof projected === 'string') return projected
+    return catalog.get(sessionId)?.agentId ?? (created?.sessionId === sessionId ? created.agentId : undefined)
+  }
+  function isManaged(sessionId: string): boolean {
+    const id = agentId(sessionId)
     return id !== undefined && id !== 'dsh' && id !== 'deepseek'
   }
-  /** The Host's image limits for one managed session, read from the projection it already publishes.
-   *  Undefined for a session that is not managed or whose agent accepts no images; no request is made. */
-  async function imageLimits(sessionId: string): Promise<ImageLimits | undefined> {
+  function subscribeCatalog(listener: () => void) {
+    catalogListeners.add(listener)
+    const off = ctx.sessions.list.subscribe(listener)
+    refreshCatalog()
+    return () => { off(); catalogListeners.delete(listener) }
+  }
+  async function imageLimits(sessionId: string, refresh = false): Promise<ImageLimits | undefined> {
     if (!isManaged(sessionId)) return undefined
     const session = ctx.sessions.list.getSnapshot().byId?.[sessionId]
-    const capabilities = record(record(session?.projections?.values?.managedAgent).capabilities)
+    const projected = record(record(session?.projections?.values?.managedAgent).capabilities)
+    const entry = catalog.get(sessionId)
+    let capabilities = entry && entry.agentId === agentId(sessionId) && typeof entry.capabilities.imagePrompts === 'boolean'
+      ? entry.capabilities : projected
+    if (refresh) {
+      // A new DSH session can exist before its capabilities reach the session list.
+      const id = agentId(sessionId)
+      const response = await ctx.call('managedAgent/agents', {})
+      const items = Array.isArray(response) ? response : record(response).items
+      if (agentId(sessionId) !== id || !Array.isArray(items)) return undefined
+      capabilities = record(record(items.find(item => record(item).id === id)).capabilities)
+    }
     if (capabilities.imagePrompts !== true) return undefined
     const limits = record(capabilities.imageLimits)
     if (typeof limits.maxImageBytes !== 'number' || typeof limits.maxImagesPerMessage !== 'number'
@@ -137,9 +165,14 @@ export function createManagedAgentUi(React: ClientReact, ctx: ManagedAgentUiCont
     }, [expanded])
     const current = Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find(item => (item.retainedBy?.mainView ?? 0) > 0)
     const workspaces = ctx.workspaces.list.getSnapshot().items
-    const workspace = chosenWorkspace
-      ? workspaces.find(item => item.workspaceId === chosenWorkspace)
-      : workspaces.find(item => current && item.sessionIds?.includes(current.id)) ?? (workspaces.length === 1 ? workspaces[0] : undefined)
+    const membership = current && workspaces.find(item => item.sessionIds?.includes(current.id))
+    const currentWorkspace = current && (membership?.workspaceId ?? catalog.get(current.id)?.workspaceId
+      ?? (created?.sessionId === current.id ? created.workspaceId : undefined))
+    // DSH can drop the previous mainView before it retains the newly opened blank.
+    // Only bridge this gap while no other session owns the main view.
+    const workspaceId = chosenWorkspace ?? currentWorkspace ?? (!current ? created?.workspaceId : undefined)
+    const workspace = workspaceId ? workspaces.find(item => item.workspaceId === workspaceId)
+      : workspaces.length === 1 ? workspaces[0] : undefined
     const create = async (agentId: string): Promise<void> => {
       if (creating.current || !workspace || !ctx.workspaces.list.getSnapshot().items.some(item => item.workspaceId === workspace.workspaceId)) return
       creating.current = true
@@ -150,8 +183,10 @@ export function createManagedAgentUi(React: ClientReact, ctx: ManagedAgentUiCont
         if (typeof result.sessionId !== 'string') throw new Error(ctx.chinese ? '创建会话失败' : 'Session creation failed')
         await ctx.sessions.refresh?.()
         if (!mounted.current || !ctx.workspaces.list.getSnapshot().items.some(item => item.workspaceId === request.workspaceId)) return
+        created = { sessionId: result.sessionId, workspaceId: request.workspaceId, agentId }
+        refreshCatalog(true)
         ctx.open(result.sessionId)
-        setAttempt(undefined); setExpanded(false)
+        setAttempt(undefined); setChosenWorkspace(undefined); setExpanded(false)
       } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
       finally { creating.current = false; if (mounted.current) setBusy(false) }
     }
@@ -160,7 +195,10 @@ export function createManagedAgentUi(React: ClientReact, ctx: ManagedAgentUiCont
       React.createElement('button', {
         className: 'xcodexManagedAgentButton', type: 'button', 'aria-expanded': expanded, 'aria-haspopup': 'menu',
         disabled: busy, title: ctx.chinese ? '选择 Agent 并新建对话' : 'Choose an Agent and create a session',
-        onClick: () => setExpanded(value => !value),
+        onClick: () => {
+          if (!expanded) refreshCatalog()
+          setExpanded(value => !value)
+        },
       }, wide === false ? '+' : ctx.chinese ? '＋ 新建 Agent 对话' : '+ New Agent session'),
       expanded ? React.createElement('div', { role: 'menu', className: 'xcodexManagedAgentMenu' },
         React.createElement('div', { className: 'xcodexManagedAgentField' },
@@ -172,6 +210,8 @@ export function createManagedAgentUi(React: ClientReact, ctx: ManagedAgentUiCont
           },
             React.createElement('option', { value: '' }, ctx.chinese ? '请选择工作区' : 'Choose workspace'),
             ...workspaces.map(item => React.createElement('option', { key: item.workspaceId, value: item.workspaceId }, item.title || item.path || item.workspaceId)))),
+        !workspace ? React.createElement('div', { className: 'xcodexManagedAgentStatus', role: 'status' },
+          workspaces.length ? (ctx.chinese ? '请先选择工作区' : 'Choose a workspace first') : (ctx.chinese ? '请先打开工作区' : 'Open a workspace first')) : null,
         loading ? React.createElement('div', { className: 'xcodexManagedAgentStatus', role: 'status' }, spinner(React), ctx.chinese ? '正在加载 Agent…' : 'Loading Agents…') : null,
         !loading && !agents.length && !error ? React.createElement('div', { className: 'xcodexManagedAgentEmpty' }, ctx.chinese ? '没有可用 Agent，请检查插件配置后重试' : 'No Agents available. Check plugin configuration and retry.') : null,
         ...agents.filter(agent => (agent.profiles?.length ?? 0) > 1).map(agent => React.createElement('div', { className: 'xcodexManagedAgentField', key: `profile:${agent.id}` },
@@ -200,5 +240,5 @@ export function createManagedAgentUi(React: ClientReact, ctx: ManagedAgentUiCont
             onClick: () => setReload(value => value + 1),
           }, refreshIcon(React), ctx.chinese ? '重新加载 Agent' : 'Reload Agents'))) : null)
   }
-  return { NewSession, SessionLogo, isManaged, imageLimits }
+  return { NewSession, SessionLogo, isManaged, agentId, imageLimits, subscribeCatalog }
 }

@@ -187,8 +187,10 @@ export class ManagedCodexAdapter implements ManagedAgentAdapter {
         models,
         setOption: async (key, value) => {
           if (active || sending) throw new Error('Stop the turn before changing options.')
-          if (key === 'model') input.model = value
-          else if (key === 'reasoningEffort') input.reasoningEffort = value
+          if (key === 'model') {
+            if (input.model !== value) delete input.reasoningEffort
+            input.model = value
+          } else if (key === 'reasoningEffort') input.reasoningEffort = value
           else throw new Error('Unsupported option.')
           if (key === 'model') defaultModel = { model: value, ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}) }
           else if (defaultModel) defaultModel = { ...defaultModel, reasoningEffort: value }

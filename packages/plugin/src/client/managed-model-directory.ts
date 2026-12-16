@@ -7,6 +7,7 @@ interface Observable { getSnapshot(): unknown; subscribe(callback: () => void): 
 interface Binding { session: { projections: { faceOf(key: string): Observable } } }
 interface Scope { effect(effect: () => (() => void), label: string): void }
 export interface ManagedModelServices {
+  agentId?(sessionId: string): string | undefined
   resolver: { directoryFor(sessionId: string): unknown }
   sessions: { binding(sessionId: string): Binding | undefined; scope(sessionId: string): Scope | undefined }
   call(endpoint: string, payload: Record<string, unknown>): Promise<unknown>
@@ -64,17 +65,18 @@ export class ManagedModelDirectory {
   resetConnected() { ++this.generation; this.flight = undefined; this.publish({ current: null, groups: [], failures: [], pending: null, status: 'idle', error: null, routable: null }) }
   dispose() { this.disposed = true; ++this.generation; this.unsubscribe(); this.listeners.clear() }
 }
-export function installManagedModelDirectories({ resolver, sessions, call, subscribeReset }: ManagedModelServices): () => void {
+export function installManagedModelDirectories({ resolver, sessions, call, subscribeReset, agentId }: ManagedModelServices): () => void {
   const original = resolver.directoryFor
   const live = new Set<ManagedModelDirectory>()
   const byBinding = new WeakMap<Binding, ManagedModelDirectory>()
   const wrapped = function (sessionId: string): unknown {
     const binding = sessions.binding(sessionId)
     const identity = record(binding?.session.projections.faceOf('managedAgent').getSnapshot())
-    if (!binding || typeof identity.agentId !== 'string') return original.call(resolver, sessionId)
+    const id = typeof identity.agentId === 'string' ? identity.agentId : agentId?.(sessionId)
+    if (!binding || !id || id === 'dsh' || id === 'deepseek') return original.call(resolver, sessionId)
     let directory = byBinding.get(binding)
     if (!directory) {
-      directory = new ManagedModelDirectory(sessionId, identity.agentId, call, binding.session.projections.faceOf('modelSelection'))
+      directory = new ManagedModelDirectory(sessionId, id, call, binding.session.projections.faceOf('modelSelection'))
       byBinding.set(binding, directory); live.add(directory)
       const owned = directory
       sessions.scope(sessionId)?.effect(() => () => { owned.dispose(); live.delete(owned); byBinding.delete(binding) }, 'xagent: scoped model directory')

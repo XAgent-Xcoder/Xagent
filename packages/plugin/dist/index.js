@@ -125033,13 +125033,13 @@ function liveActivitySource(agentId) {
   return void 0;
 }
 var ManagedAgentBackend = class {
-  constructor(store, runtime, principal, workspaces, services = {}, attachments) {
+  constructor(store, runtime, principal, workspaces, services = {}, attachmentSource) {
     this.store = store;
     this.runtime = runtime;
     this.principal = principal;
     this.workspaces = workspaces;
     this.services = services;
-    this.attachments = attachments;
+    this.attachmentSource = attachmentSource;
     this.peerDeviceResolver = this.defaultPeerDeviceResolver;
     runtime.startIdleMaintenance(services.idleTimeoutMs ?? 0, (sessionId) => {
       const session3 = this.sessions.get(sessionId);
@@ -125092,6 +125092,9 @@ var ManagedAgentBackend = class {
     return typeof deviceId === "string" && deviceId !== "" ? deviceId : void 0;
   };
   titleJobs = /* @__PURE__ */ new Set();
+  get attachments() {
+    return typeof this.attachmentSource === "function" ? this.attachmentSource() : this.attachmentSource;
+  }
   /** Bind the authenticated Server uplink. Absent when the Host is unconfigured or unauthorized; capture keeps running either way. */
   setLiveActivityReporter(report) {
     this.liveActivityReporter = report;
@@ -125292,8 +125295,8 @@ var ManagedAgentBackend = class {
   }
   agentIdentity(agentId) {
     const definition = this.runtime.registry.definition(agentId);
-    const imagePrompts = this.imagePrompts(agentId);
-    const limits = imagePrompts ? this.attachments.imageLimits : void 0;
+    const limits = definition?.capabilities.imagePrompts ? this.attachments?.imageLimits : void 0;
+    const imagePrompts = limits !== void 0;
     return {
       agentId,
       name: definition?.title ?? agentId,
@@ -125966,13 +125969,17 @@ var ManagedAgentBackend = class {
       const name2 = row4.model ?? row4.value ?? row4.id;
       if (typeof name2 !== "string" || row4.hidden === true || models.some((model) => model.id === name2)) continue;
       const efforts = Array.isArray(row4.supportedReasoningEfforts) ? row4.supportedReasoningEfforts.flatMap((item) => {
+        if (typeof item === "string") return [{ id: item, name: item }];
+        if (!item || typeof item !== "object") return [];
         const effort = item;
         return typeof effort.reasoningEffort === "string" ? [{ id: effort.reasoningEffort, name: effort.reasoningEffort }] : [];
       }) : [];
+      const fallback = row4.defaultReasoningEffort;
+      const defaultEffort = typeof fallback === "string" && efforts.some((e10) => e10.id === fallback) ? fallback : void 0;
       models.push({
         id: name2,
         name: typeof row4.displayName === "string" ? row4.displayName : name2,
-        ...efforts.length ? { reasoning: { efforts } } : {}
+        ...efforts.length ? { reasoning: { efforts, ...defaultEffort ? { defaultEffort } : {} } } : {}
       });
     }
     return { groups: models.length ? [{ id: session3.agentId, name: session3.agentId, models }] : [], failures: [] };
@@ -128209,8 +128216,10 @@ var ManagedCodexAdapter = class {
         models,
         setOption: async (key, value) => {
           if (active2 || sending) throw new Error("Stop the turn before changing options.");
-          if (key === "model") input5.model = value;
-          else if (key === "reasoningEffort") input5.reasoningEffort = value;
+          if (key === "model") {
+            if (input5.model !== value) delete input5.reasoningEffort;
+            input5.model = value;
+          } else if (key === "reasoningEffort") input5.reasoningEffort = value;
           else throw new Error("Unsupported option.");
           if (key === "model") defaultModel = { model: value, ...input5.reasoningEffort ? { reasoningEffort: input5.reasoningEffort } : {} };
           else if (defaultModel) defaultModel = { ...defaultModel, reasoningEffort: value };
@@ -158995,11 +159004,23 @@ var PluginControlRuntime = class {
   async handle(endpoint, payload, signal) {
     try {
       if (endpoint !== "settings.server.set" && endpoint !== "settings.identity.reset" && endpoint !== "settings.startup.retry") await this.serverSwitchFlight;
-      if (endpoint === "managedAgent.agents" || endpoint === "managedAgent.create" || endpoint === "managedAgent.catalog" || endpoint === "managedAgent.chatState" || endpoint === "managedAgent.answerQuestion" || endpoint === "managedAgent.resumeQueue" || endpoint === "managedAgent.models" || endpoint === "managedAgent.selectModel" || endpoint === "managedAgent.trackLiveActivity" || endpoint === "managedAgent.orchestration.create" || endpoint === "managedAgent.orchestration.list" || endpoint === "managedAgent.orchestration.get" || endpoint === "managedAgent.orchestration.gate" || endpoint === "managedAgent.orchestration.cancel") {
+      const sessionMethod = endpoint === "session/prompt" ? "prompt" : endpoint === "session/cancel" ? "cancel" : void 0;
+      if (sessionMethod || endpoint === "managedAgent.agents" || endpoint === "managedAgent.create" || endpoint === "managedAgent.catalog" || endpoint === "managedAgent.chatState" || endpoint === "managedAgent.answerQuestion" || endpoint === "managedAgent.resumeQueue" || endpoint === "managedAgent.models" || endpoint === "managedAgent.selectModel" || endpoint === "managedAgent.trackLiveActivity" || endpoint === "managedAgent.orchestration.create" || endpoint === "managedAgent.orchestration.list" || endpoint === "managedAgent.orchestration.get" || endpoint === "managedAgent.orchestration.gate" || endpoint === "managedAgent.orchestration.cancel") {
         if (!this.managedAgents) throw new ClientModeError("METHOD_NOT_ALLOWED", "Managed Agents are not enabled.");
         if (this.logoutFlight || this.serverSwitchFlight) throw new ClientModeError("CONNECTION_FAILED", "Account change in progress.", true);
         signal.throwIfAborted();
-        if (endpoint === "managedAgent.catalog") return ok4({ items: (await this.managedAgents.catalog(signal)).map(({ sessionId, agentId }) => ({ sessionId, agentId })) });
+        if (sessionMethod) {
+          return ok4(await this.managedAgents.invoke({ namespace: "session", method: sessionMethod, args: { request: record14(payload) }, signal }));
+        }
+        if (endpoint === "managedAgent.catalog") {
+          const catalog2 = await this.managedAgents.catalog(signal);
+          return ok4({ items: catalog2.map(({ sessionId, agentId, workspaceId, summary: summary3 }) => ({
+            sessionId,
+            agentId,
+            workspaceId,
+            capabilities: summary3.projections.values.managedAgent.capabilities
+          })) });
+        }
         const method = endpoint.slice("managedAgent.".length).replace(/\./g, "/");
         return ok4(await this.managedAgents.invoke({ namespace: "managedAgent", method, args: record14(payload), signal }));
       }
@@ -165338,7 +165359,8 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
       { launches, idleTimeoutMs: config3.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async (signal) => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] },
       // Managed prompt images are stored by the Host attachment service, never in the session journal.
       // A Host without that service keeps managed sessions text-only.
-      hostImageStore(ctx.get("attachments", false))
+      // The service may become available after the gateway starts.
+      () => hostImageStore(ctx.get("attachments", false))
     );
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend);
   } else {

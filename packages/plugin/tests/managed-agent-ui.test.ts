@@ -56,6 +56,13 @@ describe('desktop managed Agent controls', () => {
       else expect(root).toBeNull()
     }
   })
+  it.each(['claude', 'codex'])('refreshes missing %s limits from the matching host Agent', async id => {
+    const limits = { maxImagesPerMessage: 2, maxImageBytes: 4096, maxMessageImageBytes: 8192, mediaTypes: ['image/png'] }
+    const f = fixture({ S: { id: 'S', projections: { values: { managedAgent: { agentId: id } } } } })
+    f.call.mockResolvedValueOnce({ items: [{ id: 'other' }, { id, capabilities: { imagePrompts: true, imageLimits: limits } }] })
+    expect(await f.ui.imageLimits('S', true)).toEqual(limits)
+    expect(f.call).toHaveBeenCalledWith('managedAgent/agents', {})
+  })
   it('reads the image limits a managed session publishes, and none for a text-only or native session', async () => {
     const limits = { maxImagesPerMessage: 2, maxImageBytes: 4096, maxMessageImageBytes: 8192, mediaTypes: ['image/png'] }
     const managed = fixture({ S: { id: 'S', projections: { values: { managedAgent: { agentId: 'claude', capabilities: { imagePrompts: true, imageLimits: limits } } } } } })
@@ -76,6 +83,43 @@ describe('desktop managed Agent controls', () => {
     await flush(); f.renderNew()
     expect(f.call).toHaveBeenCalledWith('managedAgent/create', { request: { workspaceId: 'A', agentId: 'claude', operationId: expect.any(String) } })
     expect(f.ctx.open).toHaveBeenCalledWith('new-managed')
+  })
+  it.each([['Claude Code', 'Codex'], ['Codex', 'Claude Code']])('creates %s then %s before workspace membership catches up', async (first, second) => {
+    const rows: Record<string, any> = { native: { id: 'native', retainedBy: { mainView: 1 } } }
+    const workspaces = [{ workspaceId: 'A', path: '/A', sessionIds: ['native'] }, { workspaceId: 'B', path: '/B', sessionIds: [] }]
+    const f = fixture(rows, workspaces)
+    button(f.renderNew(), '+ New Agent session').props.onClick()
+    await flush()
+    button(f.renderNew(), first).props.onClick()
+    await flush()
+    delete rows.native
+    button(f.renderNew(), '+ New Agent session').props.onClick()
+    expect(button(f.renderNew(), second).props.disabled).toBe(false)
+    rows.blank = { id: 'new-managed', retainedBy: { mainView: 1 } }
+    const next = button(f.renderNew(), second)
+    expect(next.props.disabled).toBe(false)
+    next.props.onClick()
+    await flush()
+    const creates = f.call.mock.calls.filter(([method]) => method === 'managedAgent/create')
+    expect(creates).toHaveLength(2)
+    expect(creates[1]![1]).toMatchObject({ request: { workspaceId: 'A', agentId: second === 'Codex' ? 'codex' : 'claude' } })
+    workspaces.shift()
+    button(f.renderNew(), '+ New Agent session').props.onClick()
+    expect(button(f.renderNew(), first).props.disabled).toBe(true)
+  })
+  it('restores a blank managed session from the local catalog when DSH omits its projections', async () => {
+    const f = fixture({ s: { id: 's', retainedBy: { mainView: 1 } } }, [
+      { workspaceId: 'A', path: '/A', sessionIds: [] }, { workspaceId: 'B', path: '/B', sessionIds: [] },
+    ])
+    const limits = { maxImagesPerMessage: 2, maxImageBytes: 4096, maxMessageImageBytes: 8192, mediaTypes: ['image/png'] }
+    const original = f.call.getMockImplementation()!
+    f.call.mockImplementation((method, payload) => method === 'managedAgent/catalog'
+      ? Promise.resolve({ items: [{ sessionId: 's', workspaceId: 'B', agentId: 'codex', capabilities: { imagePrompts: true, imageLimits: limits } }] })
+      : original(method, payload))
+    button(f.renderNew(), '+ New Agent session').props.onClick()
+    await flush()
+    expect(await f.ui.imageLimits('s')).toEqual(limits)
+    expect(nodes(f.renderNew()).find(node => node.type === 'select')!.props.value).toBe('B')
   })
   it('keeps the entry on discovery failure and reloads on explicit retry', async () => {
     const f = fixture(), original = f.call.getMockImplementation()!

@@ -164,7 +164,12 @@ export class PluginControlRuntime {
         if (sessionMethod) {
           return ok(await this.managedAgents.invoke({ namespace: 'session', method: sessionMethod, args: { request: record(payload) }, signal }))
         }
-        if (endpoint === 'managedAgent.catalog') return ok({ items: (await this.managedAgents.catalog(signal)).map(({ sessionId, agentId }) => ({ sessionId, agentId })) })
+        if (endpoint === 'managedAgent.catalog') {
+          const catalog = await this.managedAgents.catalog(signal)
+          return ok({ items: catalog.map(({ sessionId, agentId, workspaceId, summary }) => ({
+            sessionId, agentId, workspaceId, capabilities: summary.projections.values.managedAgent.capabilities,
+          })) })
+        }
         const method = endpoint.slice('managedAgent.'.length).replace(/\./g, '/')
         return ok(await this.managedAgents.invoke({ namespace: 'managedAgent', method, args: record(payload), signal }))
       }

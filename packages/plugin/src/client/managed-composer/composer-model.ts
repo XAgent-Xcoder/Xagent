@@ -22,48 +22,32 @@ type Model = { id: string; name: string; reasoning?: { efforts: Array<{ id: stri
 type Group = { id: string; name: string; models: Model[] }
 type Selection = { provider: string; model: string; reasoningEffort?: string }
 
-const record = (value: unknown): Record<string, unknown> => typeof value === 'object' && value !== null ? value as Record<string, unknown> : {}
-
 function groupsOf(state: Record<string, unknown>): Group[] {
   return Array.isArray(state.groups) ? state.groups as Group[] : []
 }
 
-function modelNamed(state: Record<string, unknown>, id: string): Model | undefined {
-  for (const group of groupsOf(state)) for (const model of group.models) if (model.id === id) return model
-  return undefined
-}
+type Menu = 'model' | 'effort'
+const effortNames: Record<string, string> = { none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' }
 
-/** The label on the closed button: the saved model, or the session's first offered model before a choice. */
-function currentLabel(state: Record<string, unknown>, chinese: boolean): string {
-  const current = state.current as Selection | null | undefined
-  if (current && typeof current.model === 'string') return current.model
-  const first = groupsOf(state)[0]?.models[0]
-  return first?.name ?? (chinese ? '选择模型' : 'Choose model')
-}
-
-/**
- * The composer's model menu. It only renders the directory's state: the directory owns loading,
- * filtering to this session's provider, selection and reset, so this never caches or re-fetches.
- */
 export function createModelPicker(React: ClientReact, options: ModelPickerOptions, chinese: boolean) {
-  return function ModelPicker({ sessionId }: { sessionId: string }): unknown {
+  return function ModelPicker({ sessionId, agentId }: { sessionId: string; agentId?: string }): unknown {
     const directory = options.directory(sessionId)
     const [state, setState] = React.useState<Record<string, unknown>>(() => directory?.store.getSnapshot() ?? {})
     const picker = React.useRef<HTMLDivElement | null>(null)
-    const [open, setOpen] = React.useState(false)
+    const [open, setOpen] = React.useState<Menu | null>(null)
     React.useEffect(() => {
-      setOpen(false)
+      setOpen(null)
       if (directory === undefined) return
       setState(directory.store.getSnapshot())
       return directory.store.subscribe(() => setState(directory.store.getSnapshot()))
     }, [sessionId, directory])
     React.useEffect(() => {
       if (!open || typeof document === 'undefined') return
-      const outside = (event: Event) => { if (!picker.current?.contains(event.target as Node)) setOpen(false) }
+      const outside = (event: Event) => { if (!picker.current?.contains(event.target as Node)) setOpen(null) }
       const escape = (event: KeyboardEvent) => {
         if (event.key !== 'Escape') return
-        setOpen(false)
-        picker.current?.querySelector('button')?.focus()
+        setOpen(null)
+        picker.current?.querySelector<HTMLButtonElement>('button[aria-expanded=true]')?.focus()
       }
       document.addEventListener('pointerdown', outside)
       document.addEventListener('focusin', outside)
@@ -80,69 +64,56 @@ export function createModelPicker(React: ClientReact, options: ModelPickerOption
     const error = typeof state.error === 'string' ? state.error : ''
     const current = state.current as Selection | null | undefined
 
-    const openMenu = () => {
-      const next = !open
-      setOpen(next)
-      // The catalog is read only when the user asks for it; a closed picker costs no request.
-      if (next && groupsOf(state).length === 0) void (options.load?.(sessionId) ?? directory.load()).catch(() => undefined)
+    const groups = groupsOf(state)
+    const group = groups.find(item => item.id === current?.provider) ?? groups[0]
+    const active = group?.models.find(item => item.id === current?.model)
+    const efforts = active?.reasoning?.efforts ?? []
+    const effortName = (item: { id: string; name: string }) => chinese ? effortNames[item.id] ?? item.name : item.name
+    const effort = efforts.find(item => item.id === (current?.reasoningEffort ?? active?.reasoning?.defaultEffort))
+    const effortTitle = chinese ? '思考强度' : 'Reasoning effort'
+    const modelTitle = chinese ? '选择模型' : 'Choose model'
+    const showEffort = efforts.length > 0 || (agentId ?? current?.provider ?? group?.id) === 'codex'
+    const trigger = (kind: Menu, title: string, label: string) => React.createElement('button', {
+      type: 'button', className: 'xcodexManagedComposerModelButton', 'data-kind': kind,
+      'data-testid': kind === 'model' ? 'managed-composer-model' : 'managed-composer-reasoning',
+      'aria-haspopup': 'menu', 'aria-expanded': open === kind, title,
+      disabled: state.status === 'selecting',
+      onClick: () => {
+        setOpen(open === kind ? null : kind)
+        if (open !== kind && !loading && !groups.length) void (options.load?.(sessionId) ?? directory.load()).catch(() => undefined)
+      },
+    }, label)
+    const choose = (provider: string, model: Model, preferred?: string) => {
+      const reasoning = model.reasoning
+      const value = reasoning?.efforts.find(item => item.id === preferred)
+        ?? reasoning?.efforts.find(item => item.id === reasoning.defaultEffort)
+        ?? reasoning?.efforts[0]
+      setOpen(null)
+      void directory.select({ provider, model: model.id, ...(value ? { reasoningEffort: value.id } : {}) }).catch(() => undefined)
     }
-    const choose = (model: Model) => {
-      // A model with reasoning efforts needs an effort; use the saved one or the default.
-      const effort = model.reasoning === undefined ? undefined
-        : model.reasoning.efforts.some(effort => effort.id === current?.reasoningEffort) ? current!.reasoningEffort
-        : model.reasoning.defaultEffort ?? model.reasoning.efforts[0]?.id
-      const group = groupsOf(state).find(candidate => candidate.models.includes(model))
-      setOpen(false)
-      void directory.select({ provider: group?.id ?? current?.provider ?? '', model: model.id, ...(effort ? { reasoningEffort: effort } : {}) }).catch(() => undefined)
-    }
-
-    const rows: unknown[] = []
-    for (const group of groupsOf(state)) {
-      for (const model of group.models) {
-        const selected = current?.model === model.id
-        rows.push(React.createElement('button', {
-          key: `${group.id}:${model.id}`,
-          type: 'button',
-          role: 'menuitem',
-          className: 'xcodexManagedComposerModelOption',
-          'data-model': model.id,
-          'aria-pressed': selected,
-          onClick: () => choose(model),
-        }, model.name))
-        // Only the model in use lists its efforts; an effort belongs to a model, not to the session.
-        if (selected && model.reasoning && model.reasoning.efforts.length > 0) {
-          for (const effort of model.reasoning.efforts) {
-            rows.push(React.createElement('button', {
-              key: `${group.id}:${model.id}:${effort.id}`,
-              type: 'button',
-              role: 'menuitem',
-              className: 'xcodexManagedComposerEffortOption',
-              'data-testid': 'managed-composer-effort',
-              'aria-pressed': current.reasoningEffort === effort.id,
-              onClick: () => {
-                setOpen(false)
-                void directory.select({ provider: group.id, model: model.id, reasoningEffort: effort.id }).catch(() => undefined)
-              },
-            }, effort.name))
-          }
-        }
-      }
-    }
-
-    return React.createElement('div', { className: 'xcodexManagedComposerModel', ref: picker },
+    const rows = open === 'effort' && active && group ? efforts.map(item =>
       React.createElement('button', {
-        type: 'button',
-        className: 'xcodexManagedComposerModelButton',
-        'data-testid': 'managed-composer-model',
-        'aria-haspopup': 'menu',
-        'aria-expanded': open,
-        disabled: loading,
-        title: chinese ? '切换模型' : 'Change model',
-        onClick: openMenu,
-      }, currentLabel(state, chinese)),
-      open ? React.createElement('div', { role: 'menu', className: 'xcodexManagedComposerModelMenu' },
-        loading ? React.createElement('div', { role: 'status' }, chinese ? '正在加载模型…' : 'Loading models…') : null,
+        key: item.id, type: 'button', role: 'menuitem', 'data-testid': 'managed-composer-effort',
+        'aria-pressed': effort?.id === item.id, onClick: () => choose(group.id, active, item.id),
+      }, effortName(item)))
+      : open === 'model' ? groups.flatMap(provider => provider.models.map(model =>
+        React.createElement('button', {
+          key: provider.id + ':' + model.id, type: 'button', role: 'menuitem', 'data-model': model.id,
+          'aria-pressed': current?.provider === provider.id && current.model === model.id,
+          onClick: () => choose(provider.id, model, current?.reasoningEffort),
+        }, model.name))) : []
+    const empty = open === 'model' ? (chinese ? '暂无可用模型' : 'No available models')
+      : !active ? (chinese ? '请先选择模型' : 'Choose a model first')
+      : (chinese ? '当前模型不支持调整思考强度' : 'This model has no adjustable effort')
+    return React.createElement('div', { className: 'xcodexManagedComposerModel', ref: picker },
+      showEffort ? trigger('effort', effortTitle, effort ? effortTitle + ' · ' + effortName(effort) : effortTitle) : null,
+      trigger('model', modelTitle, active?.name ?? current?.model ?? modelTitle),
+      open ? React.createElement('div', { className: 'xcodexManagedComposerModelMenu', role: 'menu', 'data-kind': open },
+        React.createElement('strong', null, open === 'model' ? modelTitle : effortTitle),
+        error ? React.createElement('p', { className: 'xaError', role: 'alert' }, error) : null,
+        !error && !rows.length ? React.createElement('div', { role: 'status' },
+          loading ? (chinese ? '正在加载…' : 'Loading…') : empty) : null,
         ...rows) : null,
-      error ? React.createElement('p', { className: 'xaError', role: 'alert' }, error) : null)
+      !open && error ? React.createElement('span', { className: 'xaError', role: 'alert' }, error) : null)
   }
 }

@@ -44,7 +44,7 @@ const fileList = (files: unknown[]) => { const list = { length: files.length, it
 
 afterEach(() => { vi.useRealTimers() })
 
-function fixture(options: { subscribeCapabilities?: ManagedComposerDependencies['subscribeCapabilities']; imageLimits?: ImageLimits; prompt?: (payload: Record<string, unknown>) => Promise<unknown>; chinese?: boolean; onLimitsRequested?: (resolve: (value: ImageLimits) => void) => void } = {}) {
+function fixture(options: { agent?: string; lookup?: ManagedComposerDependencies['imageLimits']; subscribeCapabilities?: ManagedComposerDependencies['subscribeCapabilities']; imageLimits?: ImageLimits; prompt?: (payload: Record<string, unknown>) => Promise<unknown>; chinese?: boolean; onLimitsRequested?: (resolve: (value: ImageLimits) => void) => void } = {}) {
   // A managed agent that accepts images publishes limits; the fixture defaults to the standard set.
   const limits = options.imageLimits ?? { maxImageBytes: 8 * 1024 * 1024, maxImagesPerMessage: 4, maxMessageImageBytes: 32 * 1024 * 1024, mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] }
   const call = vi.fn(async (endpoint: string, payload: Record<string, unknown>): Promise<unknown> => {
@@ -59,7 +59,8 @@ function fixture(options: { subscribeCapabilities?: ManagedComposerDependencies[
     chatState: sessionId => call('managedAgent/chatState', { sessionId }),
     newRequestId: () => crypto.randomUUID(),
     ...(options.subscribeCapabilities ? { subscribeCapabilities: options.subscribeCapabilities } : {}),
-    imageLimits: () => new Promise(resolve => { if (options.onLimitsRequested) options.onLimitsRequested(resolve); else resolve(limits) }),
+    agentId: () => options.agent,
+    imageLimits: options.lookup ?? (() => new Promise(resolve => { if (options.onLimitsRequested) options.onLimitsRequested(resolve); else resolve(limits) })),
   }
   const h = harness()
   const Composer = createManagedComposer(h.React, options.chinese === true, deps)
@@ -215,7 +216,18 @@ describe('managed composer images', () => {
     expect(prevented).not.toHaveBeenCalled()
   })
 
-  it('says image settings are still loading when a paste arrives before the limits do', async () => {
+  it.each(['claude', 'codex'])('allows picking before %s projections arrive and distinguishes an unavailable host', async agent => {
+    const lookup = vi.fn(async () => undefined)
+    const f = fixture({ agent, lookup, chinese: true })
+    const input = nodes(f.render()).find(n => n.props['data-testid'] === 'managed-composer-image-input')!
+    input.props.onChange({ target: { files: fileList([imageFile()]), value: 'shot.png' } })
+    await flush()
+    expect(lookup).toHaveBeenCalledWith('managed-1', true)
+    expect(nodes(f.render()).find(n => n.props.role === 'alert')?.children[0]).toContain('附件服务')
+    expect(f.pending(f.render())).toHaveLength(0)
+  })
+
+  it('keeps the first paste while waiting for image limits', async () => {
     // The fixture holds the limits back until the test releases them, so the paste lands while pending.
     let release!: (value: ImageLimits) => void
     const f = fixture({ onLimitsRequested: resolve => { release = resolve }, chinese: true })
@@ -223,10 +235,9 @@ describe('managed composer images', () => {
     await flush()
     const root = f.render()
     nodes(root).find(node => node.props['data-testid'] === 'managed-composer')!.props.onPaste({ clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => imageFile() }] }, preventDefault: vi.fn() })
-    await until(() => nodes(f.render()).some(node => node.props.role === 'alert'))
-    const text = String(nodes(f.render()).find(node => node.props.role === 'alert')!.children[0])
-    expect(text).toContain('加载')
-    expect(text).not.toContain('不支持')
     release({ maxImageBytes: 8 * 1024 * 1024, maxImagesPerMessage: 4, maxMessageImageBytes: 32 * 1024 * 1024, mediaTypes: ['image/png'] })
+    await until(() => f.pending(f.render()).length > 0)
+    expect(f.pending(f.render())).toHaveLength(1)
+    expect(nodes(f.render()).some(node => node.props.role === 'alert')).toBe(false)
   })
 })

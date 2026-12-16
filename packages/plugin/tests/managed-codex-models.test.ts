@@ -25,6 +25,15 @@ describe('Codex prompt payloads', () => {
     ] })
     await connection.close()
   })
+  it('drops the previous effort when changing to a model without effort options', async () => {
+    const { client, adapter } = fixture(async method => method === 'thread/start' ? { thread: { id: 'thread1' } } : { turn: { id: 'turn1' } })
+    const connection = await adapter.open({ ...input, model: 'old', reasoningEffort: 'high' }, () => {})
+    await connection.setOption!('model', 'new')
+    await connection.send({ messageId: 'm1', text: 'test' })
+    expect(startParams(client).model).toBe('new')
+    expect(startParams(client)).not.toHaveProperty('effort')
+    await connection.close()
+  })
   it('keeps the text-only path unchanged when no blocks are supplied', async () => {
     const { client, adapter } = fixture(async method => method === 'thread/start' ? { thread: { id: 'thread1' } } : { turn: { id: 'turn1' } })
     const connection = await adapter.open(input, () => {})

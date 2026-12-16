@@ -88,6 +88,10 @@ export class ManagedAgentBackend {
 
   private readonly titleJobs = new Set<Promise<void>>()
 
+  get attachments(): ManagedImageStore | undefined {
+    return typeof this.attachmentSource === 'function' ? this.attachmentSource() : this.attachmentSource
+  }
+
   constructor(
     readonly store: ManagedSessionStore,
     readonly runtime: ManagedAgentRuntime,
@@ -95,7 +99,7 @@ export class ManagedAgentBackend {
     private readonly workspaces: (signal?: AbortSignal) => Promise<readonly Workspace[]>,
     private readonly services: { launches?: ManagedLaunchRegistry; idleTimeoutMs?: number; orchestrationMaxParallel?: number; nativeArchived?: (signal: AbortSignal) => Promise<string[]>; generateTitle?: (input: ManagedTitleInput) => Promise<string> } = {},
     /** Host attachment store. Absent when the Host composes none; image prompts are then not offered. */
-    readonly attachments?: ManagedImageStore,
+    private readonly attachmentSource?: ManagedImageStore | (() => ManagedImageStore | undefined),
   ) {
     this.peerDeviceResolver = this.defaultPeerDeviceResolver
     runtime.startIdleMaintenance(services.idleTimeoutMs ?? 0, sessionId => {
@@ -286,10 +290,10 @@ export class ManagedAgentBackend {
   }
   private agentIdentity(agentId: string) {
     const definition = this.runtime.registry.definition(agentId)
-    const imagePrompts = this.imagePrompts(agentId)
+    const limits = definition?.capabilities.imagePrompts ? this.attachments?.imageLimits : undefined
+    const imagePrompts = limits !== undefined
     // The composer checks pasted images against these before sending. Only an agent that accepts
     // images carries them; the numbers are the Host attachment store's, not a client-side copy.
-    const limits = imagePrompts ? this.attachments!.imageLimits : undefined
     return { agentId, name: definition?.title ?? agentId, icon: definition?.icon ?? agentId,
       registered: definition !== null, availability: 'unverified' as const,
       capabilities: {
@@ -867,18 +871,22 @@ export class ManagedAgentBackend {
     if (!this.selection(session) && actualDefault) this.append(session, 'model/selection', { provider: session.agentId, ...actualDefault })
     const response = raw as { data?: unknown[] } | undefined
     const values = Array.isArray(raw) ? raw : Array.isArray(response?.data) ? response.data : []
-    const models: Array<{ id: string; name: string; reasoning?: { efforts: Array<{ id: string; name: string }> } }> = []
+    const models: Array<{ id: string; name: string; reasoning?: { defaultEffort?: string; efforts: Array<{ id: string; name: string }> } }> = []
     for (const value of values) {
       if (typeof value !== 'object' || value === null) continue
       const row = value as Record<string, unknown>
       const name = row.model ?? row.value ?? row.id
       if (typeof name !== 'string' || row.hidden === true || models.some(model => model.id === name)) continue
       const efforts = Array.isArray(row.supportedReasoningEfforts) ? row.supportedReasoningEfforts.flatMap(item => {
+        if (typeof item === 'string') return [{ id: item, name: item }]
+        if (!item || typeof item !== 'object') return []
         const effort = item as { reasoningEffort?: string; description?: string }
         return typeof effort.reasoningEffort === 'string' ? [{ id: effort.reasoningEffort, name: effort.reasoningEffort }] : []
       }) : []
+      const fallback = row.defaultReasoningEffort
+      const defaultEffort = typeof fallback === 'string' && efforts.some(e => e.id === fallback) ? fallback : undefined
       models.push({ id: name, name: typeof row.displayName === 'string' ? row.displayName : name,
-        ...(efforts.length ? { reasoning: { efforts } } : {}) })
+        ...(efforts.length ? { reasoning: { efforts, ...(defaultEffort ? { defaultEffort } : {}) } } : {}) })
     }
     return { groups: models.length ? [{ id: session.agentId, name: session.agentId, models }] : [], failures: [] }
   }

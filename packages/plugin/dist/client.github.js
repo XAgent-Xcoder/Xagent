@@ -1682,13 +1682,13 @@ Minimum version required to store current data is: ` + bestVersion + `.
       this.disposed = !0, ++this.generation, this.unsubscribe(), this.listeners.clear();
     }
   };
-  function installManagedModelDirectories({ resolver, sessions, call, subscribeReset }) {
+  function installManagedModelDirectories({ resolver, sessions, call, subscribeReset, agentId }) {
     let original = resolver.directoryFor, live = /* @__PURE__ */ new Set(), byBinding = /* @__PURE__ */ new WeakMap(), wrapped = function(sessionId) {
-      let binding = sessions.binding(sessionId), identity = record(binding?.session.projections.faceOf("managedAgent").getSnapshot());
-      if (!binding || typeof identity.agentId != "string") return original.call(resolver, sessionId);
+      let binding = sessions.binding(sessionId), identity = record(binding?.session.projections.faceOf("managedAgent").getSnapshot()), id = typeof identity.agentId == "string" ? identity.agentId : agentId?.(sessionId);
+      if (!binding || !id || id === "dsh" || id === "deepseek") return original.call(resolver, sessionId);
       let directory = byBinding.get(binding);
       if (!directory) {
-        directory = new ManagedModelDirectory(sessionId, identity.agentId, call, binding.session.projections.faceOf("modelSelection")), byBinding.set(binding, directory), live.add(directory);
+        directory = new ManagedModelDirectory(sessionId, id, call, binding.session.projections.faceOf("modelSelection")), byBinding.set(binding, directory), live.add(directory);
         let owned = directory;
         sessions.scope(sessionId)?.effect(() => () => {
           owned.dispose(), live.delete(owned), byBinding.delete(binding);
@@ -2708,23 +2708,31 @@ Minimum version required to store current data is: ` + bestVersion + `.
     return id === "codex" ? React.createElement("img", { className: "xcodexManagedAgentItemIcon", src: gptWorkspaceIcon, alt: "", width: 18, height: 18 }) : id === "claude" || id === "claude-code" ? React.createElement("img", { className: "xcodexManagedAgentItemIcon", src: claudeIcon, alt: "", width: 18, height: 18 }) : React.createElement("span", { className: "xcodexManagedAgentItemAvatar", "aria-hidden": !0 }, id.slice(0, 1).toUpperCase());
   }
   function createManagedAgentUi(React, ctx) {
-    let managedIds = /* @__PURE__ */ new Map(), catalogFlight, catalogListeners = /* @__PURE__ */ new Set(), refreshCatalog = () => {
-      catalogFlight || (catalogFlight = ctx.call("managedAgent/catalog", {}).then((value) => {
+    let catalog = /* @__PURE__ */ new Map(), created, dirty = !1, catalogFlight, catalogListeners = /* @__PURE__ */ new Set(), refreshCatalog = (invalidate = !1) => {
+      if (catalogFlight) {
+        dirty ||= invalidate;
+        return;
+      }
+      catalogFlight = ctx.call("managedAgent/catalog", {}).then((value) => {
         let items = Array.isArray(value) ? value : record2(value).items;
         if (Array.isArray(items)) {
-          managedIds.clear();
+          catalog.clear();
           for (let item of items) {
             let entry = record2(item);
-            typeof entry.sessionId == "string" && typeof entry.agentId == "string" && managedIds.set(entry.sessionId, entry.agentId);
+            typeof entry.sessionId == "string" && typeof entry.agentId == "string" && catalog.set(entry.sessionId, {
+              agentId: entry.agentId,
+              capabilities: record2(entry.capabilities),
+              ...typeof entry.workspaceId == "string" ? { workspaceId: entry.workspaceId } : {}
+            });
           }
           for (let listener of catalogListeners) listener();
         }
       }).catch(() => {
-        managedIds.clear();
+        catalog.clear();
         for (let listener of catalogListeners) listener();
       }).finally(() => {
-        catalogFlight = void 0;
-      }));
+        catalogFlight = void 0, dirty && (dirty = !1, refreshCatalog());
+      });
     };
     function useSnapshots() {
       let [, update] = React.useState(0);
@@ -2740,21 +2748,35 @@ Minimum version required to store current data is: ` + bestVersion + `.
       }, []);
     }
     function SessionLogo({ sessionId }) {
-      useSnapshots();
-      let session = ctx.sessions.list.getSnapshot().byId?.[sessionId];
-      if (!session) return null;
-      let projected = record2(session.projections?.values?.managedAgent).agentId, id = typeof projected == "string" ? projected : managedIds.get(sessionId);
+      if (useSnapshots(), !ctx.sessions.list.getSnapshot().byId?.[sessionId]) return null;
+      let id = agentId(sessionId);
       if (!id || id === "dsh" || id === "deepseek") return null;
       let src = id === "codex" ? gptWorkspaceIcon : id === "claude" || id === "claude-code" ? claudeIcon : void 0;
       return src ? React.createElement("img", { src, alt: id, title: id, width: 16, height: 16, style: { flexShrink: 0 } }) : React.createElement("span", { title: id, "aria-label": id }, id.slice(0, 1).toUpperCase());
     }
+    function agentId(sessionId) {
+      let session = ctx.sessions.list.getSnapshot().byId?.[sessionId], projected = record2(session?.projections?.values?.managedAgent).agentId;
+      return typeof projected == "string" ? projected : catalog.get(sessionId)?.agentId ?? (created?.sessionId === sessionId ? created.agentId : void 0);
+    }
     function isManaged(sessionId) {
-      let session = ctx.sessions.list.getSnapshot().byId?.[sessionId], projected = record2(session?.projections?.values?.managedAgent).agentId, id = typeof projected == "string" ? projected : managedIds.get(sessionId);
+      let id = agentId(sessionId);
       return id !== void 0 && id !== "dsh" && id !== "deepseek";
     }
-    async function imageLimits(sessionId) {
+    function subscribeCatalog(listener) {
+      catalogListeners.add(listener);
+      let off = ctx.sessions.list.subscribe(listener);
+      return refreshCatalog(), () => {
+        off(), catalogListeners.delete(listener);
+      };
+    }
+    async function imageLimits(sessionId, refresh = !1) {
       if (!isManaged(sessionId)) return;
-      let session = ctx.sessions.list.getSnapshot().byId?.[sessionId], capabilities = record2(record2(session?.projections?.values?.managedAgent).capabilities);
+      let session = ctx.sessions.list.getSnapshot().byId?.[sessionId], projected = record2(record2(session?.projections?.values?.managedAgent).capabilities), entry = catalog.get(sessionId), capabilities = entry && entry.agentId === agentId(sessionId) && typeof entry.capabilities.imagePrompts == "boolean" ? entry.capabilities : projected;
+      if (refresh) {
+        let id = agentId(sessionId), response = await ctx.call("managedAgent/agents", {}), items = Array.isArray(response) ? response : record2(response).items;
+        if (agentId(sessionId) !== id || !Array.isArray(items)) return;
+        capabilities = record2(record2(items.find((item) => record2(item).id === id)).capabilities);
+      }
       if (capabilities.imagePrompts !== !0) return;
       let limits = record2(capabilities.imageLimits);
       if (!(typeof limits.maxImageBytes != "number" || typeof limits.maxImagesPerMessage != "number" || typeof limits.maxMessageImageBytes != "number" || !Array.isArray(limits.mediaTypes)))
@@ -2800,16 +2822,16 @@ Minimum version required to store current data is: ` + bestVersion + `.
           document.removeEventListener("mousedown", onDown), document.removeEventListener("keydown", onKey);
         };
       }, [expanded]);
-      let current = Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find((item) => (item.retainedBy?.mainView ?? 0) > 0), workspaces = ctx.workspaces.list.getSnapshot().items, workspace = chosenWorkspace ? workspaces.find((item) => item.workspaceId === chosenWorkspace) : workspaces.find((item) => current && item.sessionIds?.includes(current.id)) ?? (workspaces.length === 1 ? workspaces[0] : void 0), create = async (agentId) => {
+      let current = Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find((item) => (item.retainedBy?.mainView ?? 0) > 0), workspaces = ctx.workspaces.list.getSnapshot().items, membership = current && workspaces.find((item) => item.sessionIds?.includes(current.id)), currentWorkspace = current && (membership?.workspaceId ?? catalog.get(current.id)?.workspaceId ?? (created?.sessionId === current.id ? created.workspaceId : void 0)), workspaceId = chosenWorkspace ?? currentWorkspace ?? (current ? void 0 : created?.workspaceId), workspace = workspaceId ? workspaces.find((item) => item.workspaceId === workspaceId) : workspaces.length === 1 ? workspaces[0] : void 0, create = async (agentId2) => {
         if (creating.current || !workspace || !ctx.workspaces.list.getSnapshot().items.some((item) => item.workspaceId === workspace.workspaceId)) return;
         creating.current = !0;
-        let request = attempt?.workspaceId === workspace.workspaceId && attempt.agentId === agentId && (attempt.profileId ?? "host") === (profiles[agentId] ?? "host") ? attempt : { workspaceId: workspace.workspaceId, agentId, ...profiles[agentId] && profiles[agentId] !== "host" ? { profileId: profiles[agentId] } : {}, operationId: crypto.randomUUID() };
+        let request = attempt?.workspaceId === workspace.workspaceId && attempt.agentId === agentId2 && (attempt.profileId ?? "host") === (profiles[agentId2] ?? "host") ? attempt : { workspaceId: workspace.workspaceId, agentId: agentId2, ...profiles[agentId2] && profiles[agentId2] !== "host" ? { profileId: profiles[agentId2] } : {}, operationId: crypto.randomUUID() };
         setAttempt(request), setBusy(!0), setError(void 0);
         try {
           let result = record2(await ctx.call("managedAgent/create", { request }));
           if (typeof result.sessionId != "string") throw new Error(ctx.chinese ? "\u521B\u5EFA\u4F1A\u8BDD\u5931\u8D25" : "Session creation failed");
           if (await ctx.sessions.refresh?.(), !mounted.current || !ctx.workspaces.list.getSnapshot().items.some((item) => item.workspaceId === request.workspaceId)) return;
-          ctx.open(result.sessionId), setAttempt(void 0), setExpanded(!1);
+          created = { sessionId: result.sessionId, workspaceId: request.workspaceId, agentId: agentId2 }, refreshCatalog(!0), ctx.open(result.sessionId), setAttempt(void 0), setChosenWorkspace(void 0), setExpanded(!1);
         } catch (reason2) {
           setError(reason2 instanceof Error ? reason2.message : String(reason2));
         } finally {
@@ -2826,7 +2848,9 @@ Minimum version required to store current data is: ` + bestVersion + `.
           "aria-haspopup": "menu",
           disabled: busy,
           title: ctx.chinese ? "\u9009\u62E9 Agent \u5E76\u65B0\u5EFA\u5BF9\u8BDD" : "Choose an Agent and create a session",
-          onClick: () => setExpanded((value) => !value)
+          onClick: () => {
+            expanded || refreshCatalog(), setExpanded((value) => !value);
+          }
         }, wide === !1 ? "+" : ctx.chinese ? "\uFF0B \u65B0\u5EFA Agent \u5BF9\u8BDD" : "+ New Agent session"),
         expanded ? React.createElement(
           "div",
@@ -2848,6 +2872,11 @@ Minimum version required to store current data is: ` + bestVersion + `.
               React.createElement("option", { value: "" }, ctx.chinese ? "\u8BF7\u9009\u62E9\u5DE5\u4F5C\u533A" : "Choose workspace"),
               ...workspaces.map((item) => React.createElement("option", { key: item.workspaceId, value: item.workspaceId }, item.title || item.path || item.workspaceId))
             )
+          ),
+          workspace ? null : React.createElement(
+            "div",
+            { className: "xcodexManagedAgentStatus", role: "status" },
+            workspaces.length ? ctx.chinese ? "\u8BF7\u5148\u9009\u62E9\u5DE5\u4F5C\u533A" : "Choose a workspace first" : ctx.chinese ? "\u8BF7\u5148\u6253\u5F00\u5DE5\u4F5C\u533A" : "Open a workspace first"
           ),
           loading ? React.createElement("div", { className: "xcodexManagedAgentStatus", role: "status" }, spinner(React), ctx.chinese ? "\u6B63\u5728\u52A0\u8F7D Agent\u2026" : "Loading Agents\u2026") : null,
           !loading && !agents.length && !error ? React.createElement("div", { className: "xcodexManagedAgentEmpty" }, ctx.chinese ? "\u6CA1\u6709\u53EF\u7528 Agent\uFF0C\u8BF7\u68C0\u67E5\u63D2\u4EF6\u914D\u7F6E\u540E\u91CD\u8BD5" : "No Agents available. Check plugin configuration and retry.") : null,
@@ -2904,7 +2933,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
         ) : null
       );
     }
-    return { NewSession, SessionLogo, isManaged, imageLimits };
+    return { NewSession, SessionLogo, isManaged, agentId, imageLimits, subscribeCatalog };
   }
 
   // packages/plugin/src/client/managed-composer/composer-images.ts
@@ -3048,77 +3077,82 @@ Minimum version required to store current data is: ` + bestVersion + `.
   function describeImageError(error, chinese, limits = DEFAULT_IMAGE_LIMITS) {
     return (chinese ? COMPOSER_IMAGE_MESSAGES.zh : COMPOSER_IMAGE_MESSAGES.en)[error](limits);
   }
+  function imageErrorId(value) {
+    return value === "unsupported-type" || value === "too-large" || value === "too-many-images" || value === "images-too-large" || value === "invalid" || value === "invalid-index" ? value : "invalid";
+  }
 
   // packages/plugin/src/client/managed-composer/composer-model.ts
   function groupsOf(state) {
     return Array.isArray(state.groups) ? state.groups : [];
   }
-  function currentLabel(state, chinese) {
-    let current = state.current;
-    return current && typeof current.model == "string" ? current.model : groupsOf(state)[0]?.models[0]?.name ?? (chinese ? "\u9009\u62E9\u6A21\u578B" : "Choose model");
-  }
+  var effortNames = { none: "\u5173\u95ED", minimal: "\u6700\u4F4E", low: "\u4F4E", medium: "\u4E2D", high: "\u9AD8", xhigh: "\u8D85\u9AD8", max: "\u6700\u9AD8" };
   function createModelPicker(React, options, chinese) {
-    return function({ sessionId }) {
-      let directory = options.directory(sessionId), [state, setState] = React.useState(() => directory?.store.getSnapshot() ?? {}), [open, setOpen] = React.useState(!1);
+    return function({ sessionId, agentId }) {
+      let directory = options.directory(sessionId), [state, setState] = React.useState(() => directory?.store.getSnapshot() ?? {}), picker = React.useRef(null), [open, setOpen] = React.useState(null);
       if (React.useEffect(() => {
-        if (setOpen(!1), directory !== void 0)
+        if (setOpen(null), directory !== void 0)
           return setState(directory.store.getSnapshot()), directory.store.subscribe(() => setState(directory.store.getSnapshot()));
-      }, [sessionId]), directory === void 0) return null;
-      let loading = state.status === "loading" || state.status === "selecting", error = typeof state.error == "string" ? state.error : "", current = state.current, openMenu = () => {
-        let next = !open;
-        setOpen(next), next && groupsOf(state).length === 0 && (options.load?.(sessionId) ?? directory.load()).catch(() => {
-        });
-      }, choose = (model) => {
-        let effort = model.reasoning === void 0 ? void 0 : model.reasoning.efforts.some((effort2) => effort2.id === current?.reasoningEffort) ? current.reasoningEffort : model.reasoning.defaultEffort ?? model.reasoning.efforts[0]?.id, group = groupsOf(state).find((candidate) => candidate.models.includes(model));
-        setOpen(!1), directory.select({ provider: group?.id ?? current?.provider ?? "", model: model.id, ...effort ? { reasoningEffort: effort } : {} }).catch(() => {
-        });
-      }, rows = [];
-      for (let group of groupsOf(state))
-        for (let model of group.models) {
-          let selected = current?.model === model.id;
-          if (rows.push(React.createElement("button", {
-            key: `${group.id}:${model.id}`,
-            type: "button",
-            role: "menuitem",
-            className: "xcodexManagedComposerModelOption",
-            "data-model": model.id,
-            "aria-pressed": selected,
-            onClick: () => choose(model)
-          }, model.name)), selected && model.reasoning && model.reasoning.efforts.length > 0)
-            for (let effort of model.reasoning.efforts)
-              rows.push(React.createElement("button", {
-                key: `${group.id}:${model.id}:${effort.id}`,
-                type: "button",
-                role: "menuitem",
-                className: "xcodexManagedComposerEffortOption",
-                "data-testid": "managed-composer-effort",
-                "aria-pressed": current.reasoningEffort === effort.id,
-                onClick: () => {
-                  setOpen(!1), directory.select({ provider: group.id, model: model.id, reasoningEffort: effort.id }).catch(() => {
-                  });
-                }
-              }, effort.name));
+      }, [sessionId, directory]), React.useEffect(() => {
+        if (!open || typeof document > "u") return;
+        let outside = (event) => {
+          picker.current?.contains(event.target) || setOpen(null);
+        }, escape = (event) => {
+          event.key === "Escape" && (setOpen(null), picker.current?.querySelector("button[aria-expanded=true]")?.focus());
+        };
+        return document.addEventListener("pointerdown", outside), document.addEventListener("focusin", outside), document.addEventListener("keydown", escape), () => {
+          document.removeEventListener("pointerdown", outside), document.removeEventListener("focusin", outside), document.removeEventListener("keydown", escape);
+        };
+      }, [open]), directory === void 0) return null;
+      let loading = state.status === "loading" || state.status === "selecting", error = typeof state.error == "string" ? state.error : "", current = state.current, groups = groupsOf(state), group = groups.find((item) => item.id === current?.provider) ?? groups[0], active = group?.models.find((item) => item.id === current?.model), efforts = active?.reasoning?.efforts ?? [], effortName = (item) => chinese ? effortNames[item.id] ?? item.name : item.name, effort = efforts.find((item) => item.id === (current?.reasoningEffort ?? active?.reasoning?.defaultEffort)), effortTitle = chinese ? "\u601D\u8003\u5F3A\u5EA6" : "Reasoning effort", modelTitle = chinese ? "\u9009\u62E9\u6A21\u578B" : "Choose model", showEffort = efforts.length > 0 || (agentId ?? current?.provider ?? group?.id) === "codex", trigger = (kind, title, label) => React.createElement("button", {
+        type: "button",
+        className: "xcodexManagedComposerModelButton",
+        "data-kind": kind,
+        "data-testid": kind === "model" ? "managed-composer-model" : "managed-composer-reasoning",
+        "aria-haspopup": "menu",
+        "aria-expanded": open === kind,
+        title,
+        disabled: state.status === "selecting",
+        onClick: () => {
+          setOpen(open === kind ? null : kind), open !== kind && !loading && !groups.length && (options.load?.(sessionId) ?? directory.load()).catch(() => {
+          });
         }
+      }, label), choose = (provider, model, preferred) => {
+        let reasoning = model.reasoning, value = reasoning?.efforts.find((item) => item.id === preferred) ?? reasoning?.efforts.find((item) => item.id === reasoning.defaultEffort) ?? reasoning?.efforts[0];
+        setOpen(null), directory.select({ provider, model: model.id, ...value ? { reasoningEffort: value.id } : {} }).catch(() => {
+        });
+      }, rows = open === "effort" && active && group ? efforts.map((item) => React.createElement("button", {
+        key: item.id,
+        type: "button",
+        role: "menuitem",
+        "data-testid": "managed-composer-effort",
+        "aria-pressed": effort?.id === item.id,
+        onClick: () => choose(group.id, active, item.id)
+      }, effortName(item))) : open === "model" ? groups.flatMap((provider) => provider.models.map((model) => React.createElement("button", {
+        key: provider.id + ":" + model.id,
+        type: "button",
+        role: "menuitem",
+        "data-model": model.id,
+        "aria-pressed": current?.provider === provider.id && current.model === model.id,
+        onClick: () => choose(provider.id, model, current?.reasoningEffort)
+      }, model.name))) : [], empty = open === "model" ? chinese ? "\u6682\u65E0\u53EF\u7528\u6A21\u578B" : "No available models" : active ? chinese ? "\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u8C03\u6574\u601D\u8003\u5F3A\u5EA6" : "This model has no adjustable effort" : chinese ? "\u8BF7\u5148\u9009\u62E9\u6A21\u578B" : "Choose a model first";
       return React.createElement(
         "div",
-        { className: "xcodexManagedComposerModel" },
-        React.createElement("button", {
-          type: "button",
-          className: "xcodexManagedComposerModelButton",
-          "data-testid": "managed-composer-model",
-          "aria-haspopup": "menu",
-          "aria-expanded": open,
-          disabled: loading,
-          title: chinese ? "\u5207\u6362\u6A21\u578B" : "Change model",
-          onClick: openMenu
-        }, currentLabel(state, chinese)),
+        { className: "xcodexManagedComposerModel", ref: picker },
+        showEffort ? trigger("effort", effortTitle, effort ? effortTitle + " \xB7 " + effortName(effort) : effortTitle) : null,
+        trigger("model", modelTitle, active?.name ?? current?.model ?? modelTitle),
         open ? React.createElement(
           "div",
-          { role: "menu", className: "xcodexManagedComposerModelMenu" },
-          loading ? React.createElement("div", { role: "status" }, chinese ? "\u6B63\u5728\u52A0\u8F7D\u6A21\u578B\u2026" : "Loading models\u2026") : null,
+          { className: "xcodexManagedComposerModelMenu", role: "menu", "data-kind": open },
+          React.createElement("strong", null, open === "model" ? modelTitle : effortTitle),
+          error ? React.createElement("p", { className: "xaError", role: "alert" }, error) : null,
+          !error && !rows.length ? React.createElement(
+            "div",
+            { role: "status" },
+            loading ? chinese ? "\u6B63\u5728\u52A0\u8F7D\u2026" : "Loading\u2026" : empty
+          ) : null,
           ...rows
         ) : null,
-        error ? React.createElement("p", { className: "xaError", role: "alert" }, error) : null
+        !open && error ? React.createElement("span", { className: "xaError", role: "alert" }, error) : null
       );
     };
   }
@@ -3141,25 +3175,44 @@ Minimum version required to store current data is: ` + bestVersion + `.
       running: state.running === !0
     };
   }
+  function glyph(React, name) {
+    return React.createElement("svg", {
+      width: 19,
+      height: 19,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: name === "attach" ? 1.7 : 2.2,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": !0
+    }, name === "stop" ? React.createElement("rect", { x: 6, y: 6, width: 12, height: 12, rx: 2, fill: "currentColor", stroke: "none" }) : React.createElement("path", { d: name === "attach" ? "M12 4v16M4 12h16" : "M12 20V4m-7 7 7-7 7 7" }));
+  }
   function createComposerBody(React, chinese, dependencies) {
     let lookupDirectory = dependencies.modelDirectory ? (sessionId) => dependencies.modelDirectory(sessionId) ?? void 0 : void 0, ModelPicker = lookupDirectory ? createModelPicker(React, { directory: lookupDirectory }, chinese) : void 0;
     return function(props) {
-      let sessionId = props.sessionId ?? props.matched?.sessionId ?? "", [draft, setDraft] = React.useState(""), [sending, setSending] = React.useState(!1), [error, setError] = React.useState(""), [notice, setNotice] = React.useState(""), [queued, setQueued] = React.useState(!1), [queueRunning, setQueueRunning] = React.useState(!1), [turnRunning, setTurnRunning] = React.useState(!1), images = React.useRef(void 0), fileInput = React.useRef(null);
+      let sessionId = props.sessionId ?? props.matched?.sessionId ?? "", agent = dependencies.agentId?.(sessionId), agentName = agent === "claude" || agent === "claude-code" ? "Claude Code" : agent === "codex" ? "Codex" : agent, [draft, setDraft] = React.useState(""), [sending, setSending] = React.useState(!1), [error, setError] = React.useState(""), [notice, setNotice] = React.useState(""), [queueRunning, setQueueRunning] = React.useState(!1), [turnRunning, setTurnRunning] = React.useState(!1), images = React.useRef(void 0), fileInput = React.useRef(null);
       images.current === void 0 && (images.current = createPendingImages());
-      let [imageCount, setImageCount] = React.useState(0), [imageError, setImageError] = React.useState(""), [dragging, setDragging] = React.useState(!1), limits = React.useRef(void 0);
+      let [imageCount, setImageCount] = React.useState(0), [imageError, setImageError] = React.useState(""), [dragging, setDragging] = React.useState(!1), limits = React.useRef(void 0), [supportsImages, setSupportsImages] = React.useState(!1), showPicker = supportsImages || agent === "claude" || agent === "claude-code" || agent === "codex", sessionEpoch = React.useRef(0), reading = React.useRef(!1), [loadingImage, setLoadingImage] = React.useState(!1);
       React.useEffect(() => {
-        let live = !0;
-        return limits.current = void 0, (dependencies.imageLimits?.(sessionId) ?? Promise.resolve(void 0)).then((value) => {
-          live && (limits.current = value);
-        }, () => {
-        }), () => {
-          live = !1;
+        let revision = 0, refresh = () => {
+          let current = ++revision;
+          dependencies.imageLimits?.(sessionId).then((value) => {
+            current === revision && (limits.current = value, setSupportsImages(!!value));
+          }, () => {
+            current === revision && (limits.current = void 0, setSupportsImages(!1));
+          });
+        };
+        limits.current = void 0, setSupportsImages(!1);
+        let unsubscribe = dependencies.subscribeCapabilities?.(refresh);
+        return refresh(), () => {
+          revision++, unsubscribe?.();
         };
       }, [sessionId]);
       let inFlight = React.useRef(!1), attempt = React.useRef(void 0);
       React.useEffect(() => {
         let live = !0, pending = !1, unavailable = !1;
-        setQueued(!1), setQueueRunning(!1), setTurnRunning(!1), setError(""), setNotice(""), setDragging(!1), images.current.clear(), setImageCount(0), setImageError(""), attempt.current = void 0;
+        setQueueRunning(!1), setTurnRunning(!1), setError(""), setNotice(""), setDragging(!1), setDraft(""), setSending(!1), setLoadingImage(!1), inFlight.current = !1, reading.current = !1, images.current = createPendingImages(), setImageCount(0), setImageError(""), attempt.current = void 0;
         let refresh = async () => {
           if (!(pending || unavailable)) {
             pending = !0;
@@ -3178,38 +3231,63 @@ Minimum version required to store current data is: ` + bestVersion + `.
           refresh();
         }, CHAT_STATE_POLL_MS);
         return () => {
-          live = !1, clearInterval(timer);
+          live = !1, sessionEpoch.current++, clearInterval(timer);
         };
       }, [sessionId]);
-      let hasImages = imageCount > 0, canSend = (draft.trim() !== "" || hasImages) && !sending, running = sending || queueRunning || turnRunning, addImages = async (files) => {
-        if (setError(""), setImageError(""), dependencies.imageLimits === void 0) {
-          setImageError(chinese ? "\u6B64 Agent \u5F53\u524D\u4E0D\u652F\u6301\u56FE\u7247\u3002" : "This agent does not accept images.");
-          return;
-        }
-        if (limits.current === void 0) {
-          setImageError(chinese ? "\u56FE\u7247\u8BBE\u7F6E\u5C1A\u672A\u52A0\u8F7D\u5B8C\u6210\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5\u3002" : "Image settings are still loading. Try again in a moment.");
-          return;
-        }
-        let supported = files.filter((file) => isSupportedImageType(file.type, limits.current));
-        if (supported.length === 0) {
-          setImageError(describeImageError("unsupported-type", chinese, limits.current));
-          return;
-        }
-        for (let file of supported) {
-          let result = await images.current.add(file, void 0, limits.current);
-          if (!result.ok) {
-            setImageError(describeImageError(result.error, chinese, limits.current));
-            break;
+      let hasImages = imageCount > 0, canSend = (draft.trim() !== "" || hasImages) && !sending && !loadingImage, running = sending || queueRunning || turnRunning, addImages = async (files) => {
+        if (inFlight.current || reading.current) return;
+        setError(""), setImageError("");
+        let epoch = sessionEpoch.current, pending = images.current;
+        reading.current = !0, setLoadingImage(!0);
+        try {
+          let policy = limits.current;
+          if (!policy && dependencies.imageLimits) {
+            let timer;
+            try {
+              policy = await Promise.race([
+                dependencies.imageLimits(sessionId, !0),
+                new Promise((_, reject) => {
+                  timer = setTimeout(() => reject(new Error("timeout")), 8e3);
+                })
+              ]);
+            } catch {
+              epoch === sessionEpoch.current && setImageError(chinese ? "\u65E0\u6CD5\u8BFB\u53D6\u4E3B\u673A\u56FE\u7247\u8BBE\u7F6E\uFF0C\u8BF7\u68C0\u67E5\u8FDE\u63A5\u540E\u91CD\u8BD5\u3002" : "Could not load image settings. Check the host connection.");
+              return;
+            } finally {
+              clearTimeout(timer);
+            }
+            if (epoch !== sessionEpoch.current) return;
+            limits.current = policy, setSupportsImages(!!policy);
           }
+          if (!policy) {
+            setImageError(chinese ? "\u6B64\u4F1A\u8BDD\u4E0D\u652F\u6301\u56FE\u7247\uFF0C\u8BF7\u68C0\u67E5 DSH \u4E3B\u673A\u7684\u9644\u4EF6\u670D\u52A1\u3002" : "This session does not accept images. Check the DSH attachment service.");
+            return;
+          }
+          for (let file of files) {
+            if (!isSupportedImageType(file.type, policy)) {
+              setImageError(describeImageError("unsupported-type", chinese, policy));
+              break;
+            }
+            let result = await pending.add(file, void 0, policy);
+            if (epoch !== sessionEpoch.current) return;
+            if (!result.ok) {
+              setImageError(describeImageError(result.error, chinese, limits.current));
+              break;
+            }
+          }
+        } catch (reason2) {
+          epoch === sessionEpoch.current && setImageError(describeImageError(imageErrorId(errorCode(reason2)), chinese, limits.current));
+        } finally {
+          epoch === sessionEpoch.current && (reading.current = !1, setLoadingImage(!1), setImageCount(pending.count()));
         }
-        setImageCount(images.current.count());
       }, removeImage = (index) => {
         images.current.remove(index), setImageCount(images.current.count());
       }, onPaste = (event) => {
         let files = imagesFromClipboard(event.clipboardData, limits.current);
         files.length !== 0 && (event.preventDefault(), addImages(files));
       }, onDragOver = (event) => {
-        imagesFromClipboard(event.dataTransfer, limits.current).length !== 0 && (event.preventDefault(), dragging || setDragging(!0));
+        let transfer = event.dataTransfer;
+        !transfer || !Array.from(transfer.items ?? []).some((item) => item.kind === "file" && isSupportedImageType(item.type, limits.current)) && !imagesFromFileList(transfer.files, limits.current).length || (event.preventDefault(), dragging || setDragging(!0));
       }, onDragLeave = (event) => {
         setDragging(!1);
       }, onDrop = (event) => {
@@ -3221,8 +3299,9 @@ Minimum version required to store current data is: ` + bestVersion + `.
         input.value = "", files.length !== 0 && addImages(files);
       }, send = async () => {
         let text = draft.trim();
-        if (!text && !hasImages || inFlight.current) return;
-        inFlight.current = !0, setSending(!0), setError(""), setNotice(""), setQueued(!1);
+        if (!text && !hasImages || inFlight.current || reading.current) return;
+        let epoch = sessionEpoch.current;
+        inFlight.current = !0, setSending(!0), setError(""), setNotice("");
         let content = [
           ...images.current.blocks(),
           ...text === "" ? [] : [{ type: "text", text }]
@@ -3232,19 +3311,22 @@ Minimum version required to store current data is: ` + bestVersion + `.
         let requestId = attempt.current.requestId;
         try {
           let result = record3(await dependencies.prompt({ sessionId, requestId, content }));
-          attempt.current = void 0, images.current.clear(), setImageCount(0), setDraft(""), result.queued === !0 && (setQueued(!0), setNotice(chinese ? "\u5DF2\u6392\u961F" : "Queued"));
+          if (epoch !== sessionEpoch.current) return;
+          attempt.current = void 0, images.current.clear(), setImageCount(0), setDraft(""), result.queued === !0 && setNotice(chinese ? "\u5DF2\u6392\u961F" : "Queued");
         } catch (reason2) {
+          if (epoch !== sessionEpoch.current) return;
           let code = errorCode(reason2);
           code.includes("MANAGED_SEND_OUTCOME_UNKNOWN") ? setError(chinese ? "\u53D1\u9001\u7ED3\u679C\u672A\u77E5\uFF0C\u8BF7\u5148\u6838\u5BF9\u4F1A\u8BDD\u4E2D\u7684\u6D88\u606F\u518D\u51B3\u5B9A\u662F\u5426\u91CD\u53D1\u3002" : "The send outcome is unknown. Check the conversation before sending again.") : code.includes("MANAGED_SESSION_BUSY") ? setError(chinese ? "\u4F1A\u8BDD\u6B63\u5FD9\uFF0C\u8BF7\u7A0D\u5019\u6216\u5148\u505C\u6B62\u5F53\u524D\u56DE\u7B54\u3002" : "The session is busy. Wait for it, or stop the current turn first.") : setError(code);
         } finally {
-          inFlight.current = !1, setSending(!1);
+          epoch === sessionEpoch.current && (inFlight.current = !1, setSending(!1));
         }
       }, stop = async () => {
         setError(""), setNotice("");
+        let epoch = sessionEpoch.current;
         try {
           await dependencies.cancel(sessionId);
         } catch (reason2) {
-          setError(errorCode(reason2));
+          epoch === sessionEpoch.current && setError(errorCode(reason2));
         }
       }, onKeyDown = (event) => {
         let key = event;
@@ -3252,97 +3334,125 @@ Minimum version required to store current data is: ` + bestVersion + `.
       };
       return React.createElement(
         "div",
-        {
-          className: "xcodexManagedComposer",
-          "data-testid": "managed-composer",
-          "data-session-id": sessionId,
-          "data-dragging": dragging ? "true" : void 0,
-          onPaste,
-          onDragOver,
-          onDragLeave,
-          onDrop
-        },
-        hasImages ? React.createElement(
+        { className: "xaManagedSeat" },
+        agent && agentName ? React.createElement(
           "div",
-          { className: "xcodexManagedComposerImages" },
-          ...images.current.list().map((image, index) => React.createElement(
-            "span",
-            {
-              key: image.id,
-              className: "xcodexManagedComposerImage",
-              "data-testid": "managed-composer-image"
-            },
-            // The preview is only a display copy; the sent bytes come from the pending list.
-            React.createElement("img", { src: `data:${image.block.mediaType};base64,${image.block.data}`, alt: "" }),
-            React.createElement("button", {
-              type: "button",
-              "data-testid": "managed-composer-image-remove",
-              "aria-label": chinese ? "\u79FB\u9664\u56FE\u7247" : "Remove image",
-              onClick: () => removeImage(index)
-            }, "\xD7")
-          ))
+          { className: "xaManagedHeading" },
+          agentGlyph(React, agent),
+          agentName
         ) : null,
-        React.createElement("textarea", {
-          className: "xcodexManagedComposerInput",
-          "aria-label": chinese ? "\u6D88\u606F" : "Message",
-          placeholder: chinese ? "\u7ED9\u6258\u7BA1\u4F1A\u8BDD\u53D1\u6D88\u606F\u2026" : "Message the managed session\u2026",
-          rows: 3,
-          value: draft,
-          disabled: sending,
-          onChange: (event) => {
-            setDraft(event.target.value), setError(""), setNotice(""), setQueued(!1);
-          },
-          onKeyDown
-        }),
         React.createElement(
           "div",
-          { className: "xcodexManagedComposerActions" },
-          // An agent without image support publishes no limits; the picker is then not offered.
-          dependencies.imageLimits ? React.createElement("input", {
-            type: "file",
-            accept: COMPOSER_IMAGE_MEDIA_TYPES.join(","),
-            multiple: !0,
-            hidden: !0,
-            "data-testid": "managed-composer-image-input",
-            "aria-hidden": !0,
-            tabIndex: -1,
-            ref: fileInput,
-            onChange: onPick
-          }) : null,
-          dependencies.imageLimits ? React.createElement("button", {
-            type: "button",
-            "data-testid": "managed-composer-image-pick",
-            title: chinese ? "\u6DFB\u52A0\u56FE\u7247" : "Add images",
-            "aria-label": chinese ? "\u6DFB\u52A0\u56FE\u7247" : "Add images",
-            onClick: () => {
-              fileInput.current?.click();
-            }
-          }, chinese ? "\u6DFB\u52A0\u56FE\u7247" : "Add images") : null,
-          // The model menu sits where DSH's own composer had it; it is absent without a model directory.
-          ModelPicker ? React.createElement(ModelPicker, { sessionId }) : null,
-          React.createElement("small", null, chinese ? "Enter \u53D1\u9001\uFF0CShift+Enter \u6362\u884C" : "Enter sends, Shift+Enter adds a line"),
-          queued ? React.createElement("small", { "data-state": "queued" }, chinese ? "\u5DF2\u6392\u961F" : "Queued") : null,
-          running ? React.createElement("button", {
-            type: "button",
-            "data-testid": "managed-composer-stop",
-            disabled: !1,
-            onClick: () => {
-              stop();
-            }
-          }, chinese ? "\u505C\u6B62" : "Stop") : null,
-          React.createElement("button", {
-            type: "button",
-            className: "xaPrimary",
-            "data-testid": "managed-composer-send",
-            disabled: !canSend,
-            onClick: () => {
-              send();
-            }
-          }, sending ? chinese ? "\u53D1\u9001\u4E2D\u2026" : "Sending\u2026" : chinese ? "\u53D1\u9001" : "Send")
-        ),
-        error ? React.createElement("p", { className: "xaError", role: "alert" }, error) : null,
-        imageError ? React.createElement("p", { className: "xaError", role: "alert" }, imageError) : null,
-        notice ? React.createElement("p", { role: "status" }, notice) : null
+          {
+            className: "xcodexManagedComposer",
+            "data-testid": "managed-composer",
+            "data-session-id": sessionId,
+            "data-dragging": dragging ? "true" : void 0,
+            onPaste,
+            onDragOver,
+            onDragLeave,
+            onDrop
+          },
+          hasImages ? React.createElement(
+            "div",
+            { className: "xcodexManagedComposerImages" },
+            ...images.current.list().map((image, index) => React.createElement(
+              "span",
+              {
+                key: image.id,
+                className: "xcodexManagedComposerImage",
+                "data-testid": "managed-composer-image"
+              },
+              // The preview is only a display copy; the sent bytes come from the pending list.
+              React.createElement("img", { src: `data:${image.block.mediaType};base64,${image.block.data}`, alt: "" }),
+              React.createElement("button", {
+                type: "button",
+                "data-testid": "managed-composer-image-remove",
+                "aria-label": chinese ? "\u79FB\u9664\u56FE\u7247" : "Remove image",
+                disabled: sending,
+                onClick: () => removeImage(index)
+              }, "\xD7")
+            ))
+          ) : null,
+          React.createElement("textarea", {
+            className: "xcodexManagedComposerInput",
+            "aria-label": chinese ? "\u6D88\u606F" : "Message",
+            placeholder: agentName ? chinese ? `\u7ED9 ${agentName} \u53D1\u9001\u6D88\u606F\u2026` : `Message ${agentName}\u2026` : chinese ? "\u8F93\u5165\u6D88\u606F\u2026" : "Send a message\u2026",
+            rows: 1,
+            value: draft,
+            disabled: sending,
+            onChange: (event) => {
+              setDraft(event.target.value), setError(""), setNotice("");
+            },
+            onKeyDown
+          }),
+          React.createElement(
+            "div",
+            { className: "xcodexManagedComposerActions" },
+            showPicker ? React.createElement("input", {
+              type: "file",
+              accept: COMPOSER_IMAGE_MEDIA_TYPES.join(","),
+              multiple: !0,
+              hidden: !0,
+              "data-testid": "managed-composer-image-input",
+              "aria-hidden": !0,
+              tabIndex: -1,
+              ref: fileInput,
+              onChange: onPick
+            }) : null,
+            showPicker ? React.createElement("button", {
+              type: "button",
+              "data-testid": "managed-composer-image-pick",
+              title: chinese ? "\u6DFB\u52A0\u56FE\u7247" : "Add images",
+              "aria-label": chinese ? "\u6DFB\u52A0\u56FE\u7247" : "Add images",
+              className: "xaAttach",
+              disabled: sending || loadingImage,
+              onClick: () => {
+                fileInput.current?.click();
+              }
+            }, glyph(React, "attach")) : null,
+            // The model menu sits where DSH's own composer had it; it is absent without a model directory.
+            ModelPicker ? React.createElement(ModelPicker, { key: sessionId, sessionId, agentId: agent }) : null,
+            React.createElement("span", { className: "xaComposerSpace" }),
+            notice || loadingImage ? React.createElement(
+              "small",
+              { role: "status" },
+              loadingImage ? chinese ? "\u8BFB\u53D6\u56FE\u7247\u2026" : "Reading\u2026" : notice
+            ) : null,
+            React.createElement(
+              "span",
+              { className: "xaSignature", title: "Xagent" },
+              React.createElement("img", { src: brandIcon, alt: "", width: 16, height: 16 }),
+              "Xagent"
+            ),
+            running ? React.createElement("button", {
+              type: "button",
+              className: "xaStop",
+              "aria-label": chinese ? "\u505C\u6B62" : "Stop",
+              "data-testid": "managed-composer-stop",
+              title: chinese ? "\u505C\u6B62" : "Stop",
+              onClick: () => {
+                stop();
+              }
+            }, glyph(React, "stop")) : null,
+            React.createElement("button", {
+              type: "button",
+              className: "xaSend",
+              "data-testid": "managed-composer-send",
+              disabled: !canSend,
+              title: chinese ? "Enter \u53D1\u9001\uFF0CShift + Enter \u6362\u884C" : "Enter to send, Shift + Enter for a new line",
+              onClick: () => {
+                send();
+              }
+            }, glyph(React, "send"), React.createElement(
+              "span",
+              { className: "xaSrOnly" },
+              sending ? chinese ? "\u53D1\u9001\u4E2D\u2026" : "Sending\u2026" : chinese ? "\u53D1\u9001" : "Send"
+            ))
+          ),
+          error ? React.createElement("p", { className: "xaError", role: "alert" }, error) : null,
+          imageError ? React.createElement("p", { className: "xaError", role: "alert" }, imageError) : null
+        )
       );
     };
   }
@@ -5472,32 +5582,67 @@ If a code was sent, recover the original submission without changing it.`,
 .xaSplit{display:grid;grid-template-columns:minmax(160px,1fr) minmax(0,2.4fr);gap:14px;align-items:start}.xaHosts{gap:5px;padding:10px}.xaHosts .xaRow{padding:4px}.xaHosts>button,.xaPanel .xaSession{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:12px;width:100%}.xaHosts>button[aria-pressed=true]{background:color-mix(in srgb,var(--xa-accent) 21%,transparent)}.xaTree header{padding-bottom:16px;border-bottom:1px solid var(--xa-edge)}.xaTree details{border-top:1px solid var(--xa-edge);padding-top:10px}.xaTree summary{cursor:pointer;font-weight:600;padding:6px}.xaTree summary small{float:right}.xaSession small{margin-left:auto;border-radius:5px;background:var(--xa-edge);padding:2px 6px}.xaSession [data-agent=codex]{color:var(--xa-accent)}.xaSession [data-agent^=claude]{color:var(--dsw-alias-state-warn-label,var(--xa-muted))}.xaSession span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.xaPanel .xaError{color:var(--dsw-alias-state-error-primary,CanvasText);overflow-wrap:anywhere}
 .xaChat{display:flex;flex-direction:column;gap:16px;min-height:0;height:calc(100dvh - 145px)}.xaChat>.xaBack{align-self:flex-start}.xaTranscript{flex:1;min-height:70px;overflow:auto;display:flex;flex-direction:column;gap:16px}.xaTranscript article{border-radius:10px;padding:12px 15px;max-width:86%;background:var(--xa-surface);align-self:flex-start}.xaTranscript article[data-role=user]{align-self:flex-end;background:color-mix(in srgb,var(--xa-accent) 22%,var(--xa-surface))}.xaTranscript article p{color:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:5px}.xaComposer{padding:12px}.xaComposer textarea,.xaTree input{box-sizing:border-box;background:transparent;border:0;padding:6px}.xaComposer textarea{width:100%;resize:vertical;min-height:50px}.xaPanel .xaPrimary{background:var(--dsw-alias-label-primary,ButtonText);color:var(--dsw-alias-label-primary-inverted,ButtonFace)}.xaPanel .xaPrimary:hover:enabled{background:color-mix(in srgb,var(--dsw-alias-label-primary,ButtonText) 90%,var(--xa-surface))}.xaTree input{border:1px solid var(--xa-edge);border-radius:5px;min-width:0}
 .xcodexManagedAgentButton[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover,ButtonFace);color:var(--dsw-alias-label-primary,ButtonText)}.xcodexManagedAgentMenu{padding:10px}.xcodexManagedAgentItemIcon,.xcodexManagedAgentItemAvatar{width:22px;height:22px;flex-basis:22px}
-.xcodexManagedComposer{display:grid;gap:8px;min-width:0;border:1px solid var(--dsw-alias-border-l2,ButtonBorder);border-radius:12px;background:var(--dsw-alias-bg-layer-2,Canvas);padding:12px;color:var(--dsw-alias-label-primary,CanvasText);font:inherit}
-.xcodexManagedComposerInput{box-sizing:border-box;width:100%;min-height:50px;resize:vertical;background:transparent;border:0;padding:6px;font:inherit;color:inherit}
-.xcodexManagedComposerInput:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,Highlight);outline-offset:2px;border-radius:6px}
-.xcodexManagedComposerActions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.xcodexManagedComposerActions small{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}
-.xcodexManagedComposerActions small[data-state=queued]{color:var(--dsw-alias-brand-primary,Highlight)}
-.xcodexManagedComposerActions button{margin-inline-start:0;font:inherit;color:inherit;border:1px solid var(--dsw-alias-border-l2,ButtonBorder);border-radius:7px;background:var(--dsw-alias-bg-layer-2,Canvas);padding:7px 11px;cursor:pointer}
-.xcodexManagedComposerActions button:hover:enabled{background:var(--dsw-alias-interactive-bg-hover)}
-.xcodexManagedComposerActions button:disabled{opacity:.5;cursor:default}
-.xcodexManagedComposerActions button[data-testid=managed-composer-send]{margin-inline-start:auto;background:var(--dsw-alias-label-primary,ButtonText);color:var(--dsw-alias-label-primary-inverted,ButtonFace)}
-.xcodexManagedComposerImages{display:flex;gap:8px;flex-wrap:wrap;min-width:0}
-.xcodexManagedComposerImage{position:relative;display:inline-flex;width:72px;height:72px;border-radius:8px;overflow:hidden;border:1px solid var(--dsw-alias-border-l2,ButtonBorder);background:var(--dsw-alias-bg-layer-2,Canvas)}
-.xcodexManagedComposerImage img{width:100%;height:100%;object-fit:cover;display:block}
-.xcodexManagedComposerImage button{position:absolute;top:2px;inset-inline-end:2px;width:20px;height:20px;line-height:1;border:0;border-radius:50%;background:var(--dsw-alias-label-primary,ButtonText);color:var(--dsw-alias-label-primary-inverted,ButtonFace);font:inherit;cursor:pointer;padding:0}
-.xcodexManagedComposerModel{position:relative;margin-inline-end:2px}
-.xcodexManagedComposerModelButton{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary,CanvasText);border:1px solid var(--dsw-alias-border-l2,ButtonBorder);border-radius:7px;background:var(--dsw-alias-bg-layer-2,Canvas);padding:5px 9px;cursor:pointer}
-.xcodexManagedComposerModelButton:hover:enabled{background:var(--dsw-alias-interactive-bg-hover)}
-.xcodexManagedComposerModelButton:disabled{opacity:.6;cursor:default}
-.xcodexManagedComposerModelMenu{position:absolute;bottom:calc(100% + 6px);inset-inline-start:0;z-index:20;min-width:200px;max-height:280px;overflow:auto;display:grid;gap:2px;padding:6px;border:1px solid var(--dsw-alias-border-l2,ButtonBorder);border-radius:10px;background:var(--dsw-alias-bg-layer-2,Canvas);box-shadow:0 6px 20px rgb(0 0 0 / 18%)}
-.xcodexManagedComposerModelMenu [role=menuitem]{font:inherit;font-size:13px;text-align:start;color:inherit;border:0;border-radius:6px;background:transparent;padding:6px 10px;cursor:pointer}
-.xcodexManagedComposerModelMenu [role=menuitem]:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.xcodexManagedComposerModelMenu [aria-pressed=true]{font-weight:600}
-.xcodexManagedComposerEffortOption{padding-inline-start:24px}
-.xcodexManagedComposerModelMenu [role=status]{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px;padding:6px 10px}
-.xcodexManagedComposer .xaError{color:var(--dsw-alias-state-error-primary,CanvasText);overflow-wrap:anywhere;margin:0}
-.xcodexManagedComposer p{margin:0;color:var(--dsw-alias-label-secondary,CanvasText);overflow-wrap:anywhere}
+.xaManagedSeat{
+  --xa-gutter:var(--dsh-composer-side-clearance,16px);
+  box-sizing:border-box;display:flex;flex-direction:column;align-items:center;min-width:0;width:100%;
+  padding:0 var(--xa-gutter) 14px;margin-inline:auto
+}
+.xaManagedHeading{display:none}
+:is([data-content-phase=hero],[data-phase=hero]) .xaManagedSeat{padding-bottom:32px}
+:is([data-content-phase=hero],[data-phase=hero]) .xaManagedHeading{display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 22px;font-size:23px;font-weight:600;line-height:1.3;letter-spacing:-.03em;color:var(--dsw-alias-label-primary,CanvasText)}
+.xaManagedHeading img{width:26px;height:26px}
+.xcodexManagedComposer{
+  --ink:var(--dsw-alias-label-primary,CanvasText);
+  --sub:var(--dsw-alias-label-secondary,color-mix(in srgb,var(--ink) 64%,transparent));
+  --line:var(--dsw-alias-border-l2,color-mix(in srgb,var(--ink) 14%,transparent));
+  --paper:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-2,Canvas));
+  --hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,var(--ink) 6%,transparent));
+  --green:#08754e;
+  box-sizing:border-box;container-type:inline-size;position:relative;display:grid;grid-template-columns:minmax(0,1fr);
+  width:100%;max-width:min(760px,var(--dsh-composer-card-max-width,760px));min-width:0;gap:10px;padding:17px 14px 12px;border:1px solid var(--line);border-radius:20px;
+  background:var(--paper);color:var(--ink);font:inherit;box-shadow:var(--dsw-elevation-soft,0 2px 7px #00000008,0 1px 2px #00000005);
+  transition:border-color .16s,box-shadow .16s
+}
+:is([data-content-phase=hero],[data-phase=hero]) .xcodexManagedComposer{max-width:min(760px,var(--dsh-composer-card-max-width,760px))}
+.xcodexManagedComposer:focus-within{border-color:color-mix(in srgb,var(--ink) 24%,transparent);box-shadow:0 3px 12px #0000000b}
+.xcodexManagedComposer[data-dragging=true]{outline:2px dashed #23996e;outline-offset:-4px;background:color-mix(in srgb,#23996e 7%,var(--paper))}
+.xcodexManagedComposerInput{box-sizing:border-box;display:block;width:100%;field-sizing:content;min-height:45px;max-height:var(--dsh-composer-text-max-height,260px);overflow-y:auto;resize:none;background:transparent;border:0;outline:none;padding:0 6px;font:inherit;font-size:var(--dsh-content-font-size,15px);line-height:1.55;color:inherit;caret-color:currentColor}
+.xcodexManagedComposerInput::placeholder{color:var(--dsw-alias-label-tertiary,var(--sub));opacity:.86}
+.xcodexManagedComposerActions{display:flex;align-items:center;gap:8px;min-width:0}
+.xcodexManagedComposer button{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;flex:none;gap:6px;color:inherit;background:transparent;border:0;border-radius:18px;cursor:pointer;font:inherit;font-size:13px;line-height:18px;padding:0;transition:background .14s}
+.xcodexManagedComposer button:focus-visible{outline:2px solid #23996e;outline-offset:2px}
+.xcodexManagedComposer button:disabled{cursor:default;opacity:.55}
+.xcodexManagedComposer button:hover:enabled,.xcodexManagedComposer button[aria-expanded=true]{background:var(--hover)}
+.xcodexManagedComposer .xaAttach,.xcodexManagedComposer .xaSend,.xcodexManagedComposer .xaStop{width:34px;height:34px;border-radius:50%}
+.xcodexManagedComposer .xaAttach{border:1px solid var(--line)}
+.xcodexManagedComposer .xaSend{background:var(--green);color:white}
+.xcodexManagedComposer .xaSend:hover:enabled{background:#065d40}
+.xcodexManagedComposer .xaSend:disabled{background:color-mix(in srgb,var(--ink) 9%,transparent);color:var(--sub);opacity:1}
+.xcodexManagedComposer .xaStop{background:var(--hover)}
+.xcodexManagedComposer .xaComposerSpace{flex:1}
+.xcodexManagedComposer .xaSignature{display:flex;align-items:center;gap:5px;letter-spacing:-.02em;font-size:12px;font-weight:500;color:var(--sub);margin:0 7px;white-space:nowrap}
+.xcodexManagedComposer .xaSignature img{border-radius:4px}
+.xcodexManagedComposer .xaSrOnly{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+.xcodexManagedComposerActions small{font-size:12px;color:var(--sub);white-space:nowrap}
+.xcodexManagedComposerImages{display:flex;gap:9px;flex-wrap:wrap;padding:1px 5px}
+.xcodexManagedComposerImage{position:relative;display:inline-flex;width:58px;height:58px;border-radius:11px;border:1px solid var(--line)}
+.xcodexManagedComposerImage img{width:100%;height:100%;object-fit:cover;border-radius:inherit}
+.xcodexManagedComposerImage button,.xcodexManagedComposerImage button:hover:enabled{position:absolute;top:-5px;right:-5px;width:19px;height:19px;background:var(--ink);color:var(--paper);border:1px solid var(--paper);font-size:15px}
+.xcodexManagedComposerModel{display:flex;flex-direction:column;align-items:flex-start;min-width:0;flex:0 1 auto;max-width:55%}
+.xcodexManagedComposerModel:has([data-kind=effort]) .xcodexManagedComposerModelButton{padding-block:3px;border-radius:7px}
+.xcodexManagedComposerModelButton[data-kind=effort]{color:var(--sub);font-size:12px;font-weight:400}
+.xcodexManagedComposerModelMenu strong{padding:6px 11px;font-size:12px;color:var(--sub);font-weight:500}
+.xcodexManagedComposerModelMenu[data-kind=effort]{width:min(196px,calc(100% - 24px))}
+.xcodexManagedComposerModel:has([data-kind=effort]) .xcodexManagedComposerModelMenu{bottom:66px}
+.xcodexManagedComposer .xcodexManagedComposerModelButton{display:block;text-align:start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;position:relative;padding:7px 26px 7px 10px;font-weight:500}
+.xcodexManagedComposerModelButton:after{content:'';position:absolute;right:11px;top:calc(50% - 4px);width:5px;height:5px;border:solid var(--sub);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.xcodexManagedComposerModelMenu{position:absolute;bottom:53px;left:12px;z-index:20;width:min(276px,calc(100% - 24px));box-sizing:border-box;max-height:min(300px,38vh);overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:6px;border:1px solid var(--line);border-radius:15px;background:var(--dsw-alias-bg-layer-2,Canvas);box-shadow:0 8px 32px #0002,0 2px 6px #0001}
+.xcodexManagedComposerModelMenu button[role=menuitem]{justify-content:flex-start;text-align:start;border-radius:9px;padding:8px 12px;overflow-wrap:anywhere}
+.xcodexManagedComposerModelMenu button[aria-pressed=true]{background:color-mix(in srgb,#22a575 11%,transparent);font-weight:500}
+.xcodexManagedComposerModelMenu button[aria-pressed=true]:after{content:'\u2713';margin-inline-start:auto;color:#22a575}
+.xcodexManagedComposerModelMenu [role=status]{color:var(--sub);font-size:12px;padding:6px 10px}
+.xcodexManagedComposer .xaError{color:var(--dsw-alias-state-error-primary,#d55149);overflow-wrap:anywhere;margin:0 6px;font-size:13px;line-height:1.5}
+@container(max-width:410px){.xcodexManagedComposerActions .xaSignature{display:none}.xcodexManagedComposerActions{gap:3px}.xcodexManagedComposerModel{max-width:48%}}
 .xaConversation{display:grid;grid-template-columns:minmax(170px,1fr) minmax(0,2.5fr);gap:18px;align-items:start}.xaConversation>.xaTree{max-height:calc(100dvh - 145px);overflow:auto}.xaPanel .xaSession[aria-current=page]{background:color-mix(in srgb,var(--xa-accent) 20%,transparent)}
 @container(max-width:750px){.xaConversation{display:block}.xaConversation>.xaTree{display:none}}
 @container(max-width:600px){.xaSplit{grid-template-columns:1fr}.xaContent{padding:16px}.xaSwitch{margin-left:0}.xaHosts{max-height:200px;overflow:auto}.xaCard{padding:14px}}
@@ -7742,17 +7887,6 @@ If a code was sent, recover the original submission without changing it.`,
           id: "xcodex-chat-actions",
           order: 30
         }, ChatActions));
-        let managedModelResolver;
-        ctx.inject(["modelDirectories"], (scope) => {
-          let resolver = scope.get("modelDirectories");
-          resolver && (managedModelResolver = resolver), resolver && scope.effect(() => installManagedModelDirectories({
-            resolver,
-            sessions: ctx.sessions,
-            call: (endpoint, payload) => control(endpoint, payload),
-            subscribeReset: (listener) => ctx.on?.("connection/reset", listener) ?? (() => {
-            })
-          }), "xagent: native session model selectors");
-        });
         let managedUi = createManagedAgentUi(React, {
           sessions: ctx.sessions,
           workspaces: ctx.workspaces,
@@ -7763,8 +7897,18 @@ If a code was sent, recover the original submission without changing it.`,
             if (!navigation) throw new Error("Native conversation navigation is unavailable");
             navigation.openSession(sessionId);
           }
-        });
-        ctx.slots.inject("sidebar.session.row.leading", () => ctx.slots.register({
+        }), managedModelResolver;
+        ctx.inject(["modelDirectories"], (scope) => {
+          let resolver = scope.get("modelDirectories");
+          resolver && (managedModelResolver = resolver), resolver && scope.effect(() => installManagedModelDirectories({
+            resolver,
+            agentId: managedUi.agentId,
+            sessions: ctx.sessions,
+            call: (endpoint, payload) => control(endpoint, payload),
+            subscribeReset: (listener) => ctx.on?.("connection/reset", listener) ?? (() => {
+            })
+          }), "xagent: native session model selectors");
+        }), ctx.slots.inject("sidebar.session.row.leading", () => ctx.slots.register({
           name: "sidebar.session.row.leading",
           id: "xcodex-managed-agent-logo",
           order: -100
@@ -7772,11 +7916,13 @@ If a code was sent, recover the original submission without changing it.`,
           isManaged: managedUi.isManaged,
           chinese: ctx.locale.getLocale().active === "zh",
           dependencies: {
-            prompt: (payload) => control("session/prompt", payload),
+            prompt: (payload) => control("session/prompt", { ...payload, mode: "queue" }),
             cancel: (sessionId) => control("session/cancel", { sessionId }),
             chatState: (sessionId) => control("managedAgent.chatState", { sessionId }),
             newRequestId: () => crypto.randomUUID(),
-            imageLimits: (sessionId) => managedUi.imageLimits(sessionId),
+            imageLimits: managedUi.imageLimits,
+            subscribeCapabilities: managedUi.subscribeCatalog,
+            agentId: managedUi.agentId,
             modelDirectory: (sessionId) => managedModelResolver?.directoryFor(sessionId)
           }
         }), ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({
