@@ -669,6 +669,16 @@ export class HostServerConnection {
 
   private async handleConnectIncoming(payload: ConnectIncomingPayload): Promise<void> {
     const sourceSocket = this.socket
+    // Correlate one attempt end-to-end without exposing identifiers: the short
+    // connection id and device id match what the client reports on failure, and
+    // the branch field names which refusal path answered. Diagnostics only —
+    // the decision itself, the rejection frame and any retry policy are unchanged.
+    const attempt = {
+      connectionId: shortId(payload.connectionId),
+      clientDeviceId: shortId(payload.clientDeviceId),
+      at: new Date().toISOString(),
+    }
+    this.logger.debug('connect.incoming received', attempt)
     let descriptor: AuthorizedPeerDevice
     try {
       descriptor = await this.api.deviceFor(payload.clientDeviceId)
@@ -676,7 +686,8 @@ export class HostServerConnection {
       if (this.socket !== sourceSocket) return
       this.sendControl('connect.rejected', { connectionId: payload.connectionId })
       this.logger.warn('connection rejected by account authorization', {
-        clientDeviceId: shortId(payload.clientDeviceId),
+        ...attempt,
+        branch: 'account-authorization',
         code: errorCode(error),
       })
       return
@@ -685,8 +696,15 @@ export class HostServerConnection {
     if (descriptor.role !== 'client' || descriptor.deviceId !== payload.clientDeviceId
       || descriptor.identityKey !== payload.clientIdentityKey) {
       this.sendControl('connect.rejected', { connectionId: payload.connectionId })
+      // Record which of the three checks failed and, for the key comparison,
+      // whether a stored pin exists. Never log either key itself.
       this.logger.warn('connection rejected by peer identity validation', {
-        clientDeviceId: shortId(payload.clientDeviceId),
+        ...attempt,
+        branch: 'peer-identity-validation',
+        roleMismatch: descriptor.role !== 'client',
+        deviceMismatch: descriptor.deviceId !== payload.clientDeviceId,
+        keyMismatch: descriptor.identityKey !== payload.clientIdentityKey,
+        role: descriptor.role,
       })
       return
     }
@@ -702,13 +720,20 @@ export class HostServerConnection {
     if (stalePin && !rotateStalePin) {
       this.sendControl('connect.rejected', { connectionId: payload.connectionId })
       this.logger.warn('connection rejected by pinned peer identity', {
-        clientDeviceId: shortId(payload.clientDeviceId),
+        ...attempt,
+        branch: 'pinned-peer-identity',
+        rotatePinnedPeerKey: this.config.rotatePinnedPeerKey,
+        sameMembership: existing.membershipId === descriptor.membershipId,
+        // Presence only: the membership identifier itself does not belong in logs.
+        pinnedMembership: existing.membershipId !== undefined,
+        presentedMembership: descriptor.membershipId !== undefined,
       })
       return
     }
     if (rotateStalePin) {
       this.logger.warn('rotating pinned peer identity for same-membership device', {
-        clientDeviceId: shortId(payload.clientDeviceId),
+        ...attempt,
+        branch: 'pinned-peer-identity-rotated',
       })
     }
     const peer = existing !== undefined && !stalePin

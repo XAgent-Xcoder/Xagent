@@ -178,6 +178,9 @@ describe('managed Agent native gateway authority', () => {
     expect(value).toMatchObject({ default: local.default, groups: local.groups, failures: [{ id: 'native' }] })
     expect(JSON.stringify(value)).not.toContain(failure.message)
     expect(await gateway.dispatchRpc('session/modelCatalog', { args: {} }, new AbortController().signal, owner())).toMatchObject({ ok: true, value: { groups: local.groups, failures: [{ id: 'native' }] } })
+    // DSH 0.3 renamed the global selector catalog; the same merge must happen there.
+    expect(await gateway.invoke({ namespace: 'models', method: 'catalog', args: {}, peer: owner() })).toMatchObject({ groups: local.groups, failures: [{ id: 'native' }] })
+    expect(await gateway.dispatchRpc('models/catalog', { args: {} }, new AbortController().signal, owner())).toMatchObject({ ok: true, value: { groups: local.groups, failures: [{ id: 'native' }] } })
     agent.managedModelCatalog = async () => ({ groups: [], routableProviders: [], failures: [] })
     await expect(gateway.invoke({ namespace: 'session', method: 'modelCatalog', args: {}, peer: owner() })).rejects.toBe(failure)
     dispose()

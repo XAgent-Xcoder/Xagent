@@ -360,7 +360,7 @@ export class HarnessRemoteBridge {
         ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion)
         : this.terminalCarrier !== undefined && (params.endpoint === 'terminal/write' || params.endpoint === 'terminal/resize')
           ? await this.terminalCarrier.call(params.endpoint, nativePayload, signal)
-          : await this.gateway.dispatch(params.endpoint, nativePayload, signal)
+          : await this.gateway.dispatch(hostModelCallEndpoint(params.endpoint, nativePayload, this.harnessVersion), nativePayload, signal)
       const result = params.endpoint === 'directoryPicker/list' && needsDirectoryFallback(nativeResult)
         ? await this.directoryList(params.payload, signal)
         : filterRemotePluginInventory(params.endpoint, nativeResult)
@@ -701,7 +701,8 @@ export class HarnessRemoteBridge {
   }
 
   private assertAllowed(endpoint: string): void {
-    if (!allowedEndpoints.has(endpoint) && !TERMINAL_CALLS.has(endpoint) && !TERMINAL_STREAMS.has(endpoint)) {
+    if (!allowedEndpoints.has(endpoint) && !HOST_GENERATION_MODEL_ENDPOINTS.has(endpoint)
+      && !TERMINAL_CALLS.has(endpoint) && !TERMINAL_STREAMS.has(endpoint)) {
       throw new RpcError('METHOD_NOT_ALLOWED', 'The requested Harness Remote endpoint is not allowed.')
     }
     if (endpoint === '$events' && !this.gateway.supportsCarrier) {
@@ -1053,6 +1054,55 @@ function normalizeWorkspaceRequestPayload(endpoint: string, payload: unknown, ha
 }
 
 /**
+ * DSH 0.3 moved the Host-generation model endpoints from the Session
+ * controller to the Settings controller and renamed them:
+ *
+ * - `session/modelCatalog`          → `models/catalog`
+ * - `session/initializeDefaultModel` → `models/initializeDefaultModel`
+ *
+ * Both pairs take no parameters and return the same strict result types, so the
+ * translation is a pure rename. `session/selectModel` did NOT move and must stay
+ * untouched. Older Hosts keep the original names, so the mapping is gated on the
+ * Harness version: a 0.2.x Host would reject the new name as an unknown method.
+ *
+ * The mapping applies to the global selector catalog only. A request that names
+ * a Session (or a subagent address) belongs to the managed backend for a managed
+ * session, and the managed gateway routes it before this bridge sees it; those
+ * requests must never be rewritten to the global catalog.
+ */
+export function hostModelEndpoint(endpoint: string, harnessVersion?: string): string {
+  if (!isDshV03OrNewer(harnessVersion)) return endpoint
+  if (endpoint === 'session/modelCatalog') return 'models/catalog'
+  if (endpoint === 'session/initializeDefaultModel') return 'models/initializeDefaultModel'
+  return endpoint
+}
+
+/**
+ * Rewrite a global model request to the 0.3 name. A request that names a
+ * Session or subagent address is scoped: it belongs to that Session's provider
+ * (the managed backend for a managed session) and must reach the gateway
+ * unchanged so the managed gateway can claim it. Only the global selector
+ * catalog — no `sessionId`, no `address` — is renamed.
+ */
+export function hostModelCallEndpoint(endpoint: string, payload: unknown, harnessVersion?: string): string {
+  const mapped = hostModelEndpoint(endpoint, harnessVersion)
+  if (mapped === endpoint) return endpoint
+  const request = requestArgs(payload)
+  if (typeof request.sessionId === 'string' || isRecord(request.address)) return endpoint
+  return mapped
+}
+
+/**
+ * Host-generation endpoints the remote bridge accepts in addition to its
+ * original allowlist. Only the 0.3 names appear here; the legacy names stay in
+ * the allowlist so old Hosts and old clients keep working.
+ */
+export const HOST_GENERATION_MODEL_ENDPOINTS = new Set([
+  'models/catalog',
+  'models/initializeDefaultModel',
+])
+
+/**
  * 0.2.2 changed `session/attachment` from one durable id to the full
  * `ImageAttachmentRef` (the Host now verifies media type, byte length and
  * dimensions against the stored object). Older Hosts only understand the id,
@@ -1209,6 +1259,14 @@ function isDshV022OrNewer(version: string | undefined): boolean {
   const minor = Number(match[2])
   const patch = Number(match[3])
   return major > 0 || (major === 0 && (minor > 2 || (minor === 2 && patch >= 2)))
+}
+
+function isDshV03OrNewer(version: string | undefined): boolean {
+  const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(version?.trim() ?? '')
+  if (match === null) return false
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  return major > 0 || (major === 0 && minor >= 3)
 }
 
 function isDshV02OrNewer(version: string | undefined): boolean {

@@ -24,6 +24,11 @@
 | [BUG-013](#bug-013--0x-harness-被误判为-legacy) 0.x Harness 被误判为 legacy | 已完成 | 自动化通过 | 握手真机通过 | 已本地构建 .19，未发布 | 待验证 |
 | [BUG-017](#bug-017--托管会话发送与输入框) 托管会话发送与输入框 | 已修复 | 相关 241 项通过 | 待实机 | 未发布 | 待验证 |
 | [BUG-018](#bug-018--托管空会话) 托管空会话 | 已修改 | 相关 258 项通过 | 待验收 | 本地重建 .19，未发布 | 待验证 |
+| [BUG-019](#bug-019--托管模型切换与列表) 托管模型切换与列表 | 已定位 | 实测复现 | 根因均为环境 | 无 | 插件两项改进待办 |
+| [TASK-017](#task-017--移动端托管会话入口) 手机选中托管 Agent 后持续加载 | 待定位 | 已核调用链 | Android 反馈失败，待复验 | 未发布 | 待验证 |
+| [BUG-020](#bug-020--托管会话输入框功能缺口) 托管会话输入框功能缺口 | 已定位 | 未实施 | 待拆分 | 无 | 待验证 |
+| [BUG-021](#bug-021--手机连接被拒绝) 手机连接被拒绝 | 待定位 | 已核拒绝分支 | Android 反馈失败，待复验 | 未发布 | 待验证 |
+| [BUG-022](#bug-022--原生模型目录兼容) 原生模型目录兼容 | 已核接口差异 | 待 RPC 复现 | Android 反馈失败，待复验 | 未发布 | 待验证 |
 
 ## 验收与交接
 
@@ -211,3 +216,93 @@
 - 本地验收包。插件子包 0.7.1-xagent.19，pnpm check、22 个文件 258 项测试通过。执行生产模式 build 和 pnpm pack，解包核对 client.js、client.github.js、index.js 与新构建逐字节相同。根包仍为 .18，未发布。实机需替换同版本旧包、重启 DSH，在深浅主题检查输入框和菜单，在 CC、Codex 分别粘贴、选图、拖入，确认预览、移除和真实回复。Codex 验证两菜单互不混排，切换模型后首条消息使用有效强度。继续回归上方连续新建场景。
 - 重打与提交（2026-12-16）。按当前工作区重新执行生产模式 build 与 pnpm pack，包为 `packages/plugin/xagent-0.7.1-xagent.19.tgz`，SHA256 `693d2366beee5da43cfe461a9b2b4dfe2a974e5d5087dfb4cf1ddc7ce5db222e`，397 个文件，解包后 `index.js`、`client.github.js` 与工作区 dist 逐字节相同。同版本号覆盖包，安装前先卸载旧 .19 并重启 DSH。
 - 本机复跑（2026-12-16，Node 26.8.1）。`pnpm check` 通过；`vitest run tests/managed-*.test.ts tests/control-runtime.test.ts` 21 文件 251 项，249 通过、2 失败。失败项为 `managed-session-store` 的崩溃进程恢复与双进程互斥两个子进程用例，均在 10s 超时，该模块本轮未改动，属 Node 26 环境问题（上文 Node 24.24.0 口径不同）。未定位环境差异前，这 2 项不计入通过。
+
+### BUG-019 · 托管模型切换与列表
+
+- P2 · 插件开发 · 2026-12-16 · 基线 `8aeb071` · 关联 [BUG-012](#bug-012--托管会话图片输入)、[BUG-017](#bug-017--托管会话发送与输入框)。
+
+- 现象一：托管会话选模型下方报 `API error: 502 All target providers failed. [ccr_fallback|503] Model xcodex/Xcoder1.0: HTTP 503 | [response_parse|502] OpenAI response does not contain text output … · model not changed`。
+- 定位一（非插件缺陷）。链路：模型菜单显示 `state.error` → `managedAgent.selectModel` → `connection.setOption('model', …)` → Claude 适配器 `controls.setModel` → SDK `set_model`。Claude Code CLI 拿到切换请求后会真实请求一次新模型校验，失败即不切并报 "model not changed"（CLI 二进制内含该文案）。报错前半段是本机 CCR 网关自吐：上游瞬时 503，CCR 回退，再叠加「响应只有 thinking、无正文」的解析失败。用 CCR 自身凭据（settings.json 的 `apiKeyHelper`）实测 `xcodex/Xcoder1.0`，`max_tokens` 给足时 status 200 且有正文，`max_tokens: 8` 时 200 但被截断在 thinking 阶段——正是解析失败来源。结论为瞬时上游故障，插件原样透传，无加工。`xcodex/Xcoder1.0` 由 CCR 的 `inferenceModels`（开了网关模型发现 `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`）列出，插件只如实投影。
+- 现象二：Codex 模型列表混入 `qwen-cn/*`、`openrouter/*`、`gemini/*`、`auto/*` 等非 GPT 模型。
+- 定位二（非插件缺陷，属用户配置）。`~/.codex/config.toml` 的 `model_catalog_json` 指向 `magpie-desktop-models.json`（83 条，含多厂商模型）。直接起 `codex app-server` 发 `model/list` 验证返回 70 条即这些，是 Codex CLI 自己声明的可用模型（走 `[model_providers.magpie]` 本地路由）。适配器只投影 `model/list`，无自过滤。目录中 13 条 `visibility: hide` 已被 app-server 剔除，插件 `row.hidden === true` 再兜一层，未见漏出。要收敛为纯 GPT 需改用户侧目录，非插件改动。
+- 插件侧两项待办。其一，模型切换失败时错误原文透传，用户分不清「上游不可用」与「插件错误」，宜加分类提示；其二，`managed-agents/claude-adapter.ts` 切模型时 `defaultModel = { model: value }` 会清掉 `reasoningEffort`，当前 CC 不消费 effort 暂无影响，属隐患。
+- 本轮未改代码，未重建 dist，未发布。两项待办是否修由用户决定。
+
+### TASK-017 · 移动端托管会话入口
+
+- P1 · Xagent 插件 Host 牵头 · 2026-12-16 · main 基线 `8aeb071` · 关联 [TASK-007](#task-007--模型与会话)、[BUG-021](#bug-021--手机连接被拒绝)、[BUG-022](#bug-022--原生模型目录兼容)。
+- 复现。Android 连接电脑后新建对话，可以选择 Claude Code 和 Codex，选择后持续加载或报错。尚未确认失败发生在创建、模型查询还是结果显示。iOS 尚未实机核实。
+- 同源假设（2026-12-16，未证实）。若持续加载发生在模型查询阶段，可能与本轮 [BUG-022](#bug-022--原生模型目录兼容) 的端点迁移同源：手机在拿到 `sessionId` 前请求无会话 ID 的全局目录，命中已移除的 `session/modelCatalog`。该假设须以真机日志区分，不得据此跳过下面第 2、3 步的核对。若确认同源，修复 BUG-022 的端点映射后须回归本任务全部验收项。
+- 创建链路核对（2026-12-16，只读）。沿 `harness-remote-bridge.ts` → `managed-agent-gateway.ts` → `managed-agent-backend.ts` 逐段核对 `managedAgent/create`：
+  - 远程桥：`managedAgent/create` 在白名单内（`harness-remote-bridge.ts:167`），不做任何参数变换，原样交给网关。
+  - 托管网关：`managedAgentOwnsRequest` 对 `managedAgent/` 前缀直接返回 true，整条交给托管后端；要求 live owner peer，否则 `remote-access/denied`。
+  - 托管后端 `managed-agent-backend.ts:599-613`：`createSchema` 为 `.strict()`，只接受 `workspaceId`、`agentId`、`operationId`、可选 `profileId`，**多传任何字段都会整体拒绝**；随后依次校验 Agent 已注册、工作区存在、profile 有效，最后返回 `{ sessionId }`。
+  - 回执：同步返回 `{ sessionId }`，无异步确认阶段。手机若拿不到该字段，只可能是上述某一项校验失败或 peer 不满足，不会出现「已创建但回执丢失」。
+- 该链路的三处可疑点，均需真机日志定因，不得凭代码推断：
+  1. `createSchema` 为 strict。若 Android 额外发送 `agentPreset`、`title` 或原生创建遗留字段，请求会被整体拒绝，表现为创建失败。
+  2. 工作区解析来自 `workspace/follow` 首帧（`index.ts:298-310`），且要求会话 `workspacePath` 与 `workspace.path` 严格相等。首帧异常或无匹配工作区会得到 `MANAGED_WORKSPACE_NOT_FOUND`。
+  3. 创建要求 live owner peer。手机连接为 `HostKind.relay` 时若 peer 未按要求铸造，会得到 `remote-access/denied`，与本任务的「持续加载」表现一致。
+- 只读结论：创建后无异步阶段，`managedAgent/create` 一旦返回 `sessionId` 即已落库。因此「持续加载」更可能发生在模型查询阶段（见同源假设）或创建前的校验失败，而非创建后回执丢失。下一步需一段 Android 创建的脱敏日志（请求字段名、错误码）才能定因。
+- 入口已存在。两端 `new_chat_options.dart` 在新对话且主机为 `HostKind.relay` 时显示 Agent 选择器。这里指账号绑定的远程主机，实际传输可为局域网直连、P2P 或中继。原生 DSH 新建不受这个选择器条件限制。先查主仓，不重复开发入口，不扩大 `remote_create_session` 工具权限。
+- 排查与修改顺序。先在稳定连接下复现，再单独测重连。记录各阶段耗时、是否收到回执及脱敏错误码。仅凭 Host 出现会话记录不能确认来自手机。
+  1. 对照 Android `managed_agents_state.dart` 的 `managedDraftSessionProvider`，确认工作区和连接身份就绪，检查 `managedAgent/agents` 后有没有发出 `managedAgent/create`。只有列表成功不能证明创建成功。
+  2. 沿 `harness-remote-bridge.ts` → `managed-agent-gateway.ts` → `managed-agent-backend.ts`，检查有效 owner、`workspace/follow` 首帧、工作区与配置校验，确认手机收到 `sessionId`。回执未知时先核对原操作，保留 `operationId`，禁止改走原生创建或重复建会话。
+  3. 已拿到 ID 时，检查带该 ID 的 `session/modelCatalog` 是否命中托管后端，分别核对 CLI 启动、模型目录返回和手机显示。仅在证据指向客户端时关联对应仓任务。不要用原生全局目录替代托管目录。
+- 验收。Android 真机分别新建 CC、Codex，确认各自模型可选、首条消息有回复，重开可续聊同一会话。创建期间断线再连不重复建会话、不重发未知结果的消息。切回原生 DSH 不串模型。保留失败阶段和复测结果，自动化与实机分开登记。
+
+### BUG-020 · 托管会话输入框功能缺口
+
+- P1 · 插件开发 · 2026-12-16 · 基线 `8aeb071` · 关联 [ADR-002](decisions/ADR-002.md)、[TASK-013](#task-013--托管会话输入框)、[TASK-014](#task-014--托管会话文本与图片输入)、[TASK-015](#task-015--托管会话输入框其余入口)。本任务记录插件输入框接管后，DSH 原生输入框自带而插件未重做的能力，均为只读排查结论，未实施。
+
+- 背景。ADR-002 让插件在 `conversation.composer` 链式插槽接管托管会话输入框。接管后原生输入框内部注册的按钮（`conversation.input.left`、`right`、`model` 等）在托管会话里不再渲染，需插件自行提供。目前只补了文本、图片、模型与思考强度。
+
+- 已定位缺口（按影响排序）。
+  - 草稿不持久化。`composer-body.ts` 用 `useState('')` 存草稿，切换会话或刷新即清空。DSH 原生输入框按会话存草稿，链式插槽的 `overlay` 设计即为了接管后原生草稿仍存活。属回退。
+  - 排队消息看不到、改不了、删不掉。发送后仅显示「已排队」气泡，后端已实现 `session/updateQueue`（支持 remove/edit），前端未调用。属回退。
+  - 插件的 @ 主机提及在托管会话里失效。`@` 来源依赖 DSH 原生编辑器的 `inputTriggers`，插件输入框是纯 `textarea`，无 mention 集成。属回退。
+  - 非图片文件被静默丢弃。提取函数只挑图片，拖入 PDF 等无提示。
+  - 输入历史、引用回复、`/` 命令、权限模式全无。原生编辑器自带，托管会话里一个都没有；设计文档将其声明为不在范围内，但用户感知是功能变少。
+  - 图片历史回读风险。协议说历史沿用官方 `session/attachment` 读回，但托管网关会把带 `sessionId` 的 `session/*` 请求全拦到托管后端，后端未实现 `session/attachment`，会落到 `MANAGED_METHOD_NOT_SUPPORTED`。仅当请求不带 `sessionId` 时才回落到 DSH 原生附件服务。未实机验证。
+
+- 待拆分。草稿持久化与排队消息可见/删除改动小、回退感强，可先行；@ 提及需在 textarea 里自建弹层或给降级提示；非图片文件提示与图片历史回读另议。每项先写失败测试再实现，完成后移入对应 TASK 并补验证。
+
+- 本轮仅排查与登记，未改代码，未重建 dist，未发布。
+
+### BUG-021 · 手机连接被拒绝
+
+- P0 · Xagent 插件 Host · 2026-12-16 · main 基线 `8aeb071` · 关联 [TASK-008](#task-008--登录与恢复)、[TASK-017](#task-017--移动端托管会话入口)。
+- 现象。Android 连接 Host 时偶发 `CONNECTION_REJECTED: The Host rejected the connection.`。排查环境为 Android 1.1.2、DSH 0.3.0-rc.2、插件 .19。缺少该次 Host 拒绝分支的证据，尚不能断定和托管会话加载失败同源。
+- 已核实。`server-connection.ts` 的 `handleConnectIncoming` 在三种情况下仅返回连接 ID。其一是 `server-api.ts` 的 `deviceFor` 查询抛错，其二是角色、设备 ID 或身份公钥校验失败，其三是本机固定公钥冲突且不满足轮换条件。Server 转发拒绝帧，Android `relay_transport.dart` 缺省使用上述错误，`remote_account.dart` 把该码视作终止错误。当前提示无法区分瞬时查询异常和明确拒绝。
+- 分支确认（2026-12-16）。`server-connection.ts:670-712` 三条分支逐条核对，三处均发送完全相同的 `connect.rejected { connectionId }`，不携带原因码。对应日志文案分别为「account authorization」「peer identity validation」「pinned peer identity」，是区分现场的唯一线索。其中仅第一条（账号授权查询失败）可能为可恢复故障。
+- 待补证据。需一次复现时的 Host 日志时间点与脱敏设备标识，才能定死命中的是哪条分支。没有该证据不得推断为可恢复故障，也不得直接改重试行为。
+- 诊断日志（2026-12-16，已完成代码改动，未发布）。`server-connection.ts` 的 `handleConnectIncoming` 增加仅用于诊断的字段，**未改变鉴权判定、拒绝帧内容与任何重试行为**：
+  - 每次连接尝试先记一条 `connect.incoming received`（debug），带脱敏的 `connectionId`、`clientDeviceId` 与 ISO 时间戳，便于把手机侧报错和 Host 日志对齐。
+  - 三条拒绝分支各增加 `branch` 字段：`account-authorization`、`peer-identity-validation`、`pinned-peer-identity`；成功轮换记 `pinned-peer-identity-rotated`。
+  - `peer-identity-validation` 额外记录三个布尔值（`roleMismatch`、`deviceMismatch`、`keyMismatch`）与 `role`，直接指出是哪项不符。
+  - `pinned-peer-identity` 额外记录 `rotatePinnedPeerKey`、`sameMembership`，以及两侧 membership 的**存在性**（不记录标识本身）。
+  - 不记录任何公钥、成员标识或凭据。验证：`tests/server-connection.test.ts` 28 项通过；类型检查通过。
+- 复现时请保留上述日志片段的 `at`、`connectionId` 与 `branch` 三个字段。
+- 排查与修改。对齐一次连接尝试的时间和脱敏关联标识，核对 Host 三条拒绝日志及查询错误码。先用隔离测试覆盖超时、服务暂不可用、撤权、身份不符和固定公钥冲突。若确认临时查询失败，评估按既有错误语义区分可恢复故障，并验证有界退避。查询未成功仍须拒绝本次接入。不得跳过鉴权、清除信任或自动替换公钥。
+- 兼容与验收。若拟调整跨端错误语义或身份授权流程，先说明旧客户端行为、重试风险与回退到原拒绝逻辑的办法，确认后实施。用授权设备实测直连和中继，短暂故障恢复后可重新连接，撤权或身份不符始终拒绝且不循环重试。分别记录握手和连接后业务结果。
+
+### BUG-022 · 原生模型目录兼容
+
+- P0 · Xagent 插件 Host · 2026-12-16 · main 基线 `8aeb071` · 关联 [BUG-013](#bug-013--0x-harness-被误判为-legacy)、[TASK-007](#task-007--模型与会话)、[TASK-017](#task-017--移动端托管会话入口)。
+- 复现。Android 连接 DSH 0.3.0-rc.2 与插件 .19，新建原生 DSH 对话时手机加载不出模型。复测前先确认桌面端有可用模型。BUG-013 的握手已通过，未覆盖原生模型 RPC。尚缺本次请求的实际错误码与返回结构。
+- 已核实。Android `models_state.dart` 经 `listModels()` 请求无会话 ID 的 `session/modelCatalog`。当前插件远程桥保留旧端点，已安装的 DSH 0.3.0-rc.2 在官方 Typert 注册表中提供 `models/catalog` 和 `models/initializeDefaultModel`。旧初始化端点为 `session/initializeDefaultModel`，现场是否调用待核。切换模型仍用 `session/selectModel`。
+- 根因确认（2026-12-16，核对已安装 0.3.0-rc.2 注册表）。宿主原生模型端点已迁移，插件白名单仍只认旧名，手机请求原样转发后命中已移除的方法：
+  - 列模型：旧 `session/modelCatalog` 已移除，改为 `models/catalog`（`dsh-api-settings-controller/lib/typert.host.js:305`）；`dsh-api-session-controller/lib/typert.host.js` 全文只剩 `session/selectModel`(:2789)，无 `session/modelCatalog`。
+  - 初始化默认模型：旧 `session/initializeDefaultModel` 已移除，改为 `models/initializeDefaultModel`（同上 :320）。
+  - 切换模型：`session/selectModel` 仍保留，故能切不能列，与现象一致。
+  - 桌面端正常的原因：`dsh-client-ui-model-selection/src/client/index.ts:5` 已改用 `models/catalog`。
+  - 插件侧现状：`harness-remote-bridge.ts:174,179` 白名单只放行 `session/modelCatalog` 与 `session/initializeDefaultModel`。
+- 修改思路。先在同一 Host 对照原生目录和手机请求，区分方法不存在、无可用凭据导致空目录、超时和解析失败。若复现接口不匹配，在插件原生分发处按宿主能力对这两个方法做固定映射，保持手机契约、现有白名单与旧宿主路径。核对参数、默认模型、分组、可路由提供商和失败项。先判定托管归属，不能把 CC、Codex 的会话请求转到全局目录，也不能用全局替换或通用转发。初始化不得因超时或权限错误盲目重试。
+- 已实施（2026-12-16，未升版、未打包）。新旧端点签名一致（均零参数、同 `ModelCatalog` 结构），故为纯改名映射：
+  - `harness-remote-bridge.ts`：新增 `hostModelEndpoint`（纯映射）与 `hostModelCallEndpoint`（按请求作用域判定）；新增 `isDshV03OrNewer` 版本门，与既有 `isDshV02OrNewer` 同风格。映射发生在 `call()` 最终 `gateway.dispatch` 之前，**位于托管归属判定之下**——总线先经 `TypertGatewaySwitch.local()` → `dispatchRpc`，托管网关在其上已认定归属，故映射不会抢占托管会话。
+  - 作用域规则：仅当请求**不带** `sessionId` 且不带 `address` 时改名；带会话 ID 或子代理地址的请求保持原名，交给托管后端或旧宿主。
+  - 白名单：新增 `HOST_GENERATION_MODEL_ENDPOINTS`（`models/catalog`、`models/initializeDefaultModel`），`assertAllowed` 同时放行新名，旧名保留，因此旧宿主与旧客户端都不受影响。
+  - `managed-agent-gateway.ts`：`globalModelCatalog()` 同时识别 `models/catalog`，保证 0.3 下托管目录仍并入全局目录。`session/selectModel` 与 0.2.x 的会话级目录兼容逻辑未改动。
+- 验证。`tests/harness-remote-bridge.test.ts` 新增 6 项：0.3 映射新名、0.2 与未知版本保持旧名、初始化端点同样映射、会话级请求不误改名、`session/selectModel` 不动、新名可被接受；以及一条桥 → 真实托管网关 → 托管后端的端到端隔离用例。回退实现后该组用例失败（2 项），恢复后通过，证明用例可捕获缺陷。`tests/managed-agent-gateway.test.ts` 补 2 条断言验证 `models/catalog` 合并。相关 5 个测试文件 149 项通过；`pnpm check` 通过。
+- 未覆盖。未在真实 Android 与新旧宿主上实测；托管功能开启与关闭两种 Host 组合的实机结果待验。`packages/plugin/dist` 未重建，版本仍为 `0.7.1-xagent.19`。
+- 映射须同步的两处。其一，`managed-agent-gateway.ts:81` 的 `globalModelCatalog()` 只识别 `session/modelCatalog`，改端点后需同时识别 `models/catalog`，否则托管模型不再并入全局目录（当前 `managedModelCatalog` 返回空，暂无实际损失，但改动时不能漏）。其二，映射必须发生在托管归属判定之后，带 `sessionId` 的请求继续交给托管后端，只有无会话 ID 的全局请求才映射，避免串模型。
+- 验收。补新旧宿主的分发测试，覆盖原生目录、默认模型初始化、托管隔离及错误透传。Android 真机连接新旧宿主，验证能列模型、切换并发送首条消息。无凭据或查询失败时应有明确状态，不无限加载。记录宿主版本、协商能力和实测结果。

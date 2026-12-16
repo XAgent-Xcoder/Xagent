@@ -20,6 +20,11 @@
 | [TASK-014](docs/tasks.md#task-014--托管会话文本与图片输入) | P1 托管会话文本与图片输入 | 已完成，待真机验收 |
 | [TASK-015](docs/tasks.md#task-015--托管会话输入框其余入口) | P1 托管会话输入框其余入口 | 已完成，已本地构建 .19，待真机验收 |
 | [TASK-016](docs/tasks.md#task-016--远程发现测试偶发失败) | P3 远程发现测试偶发失败 | 待定位，非本轮引入 |
-| [BUG-013](docs/tasks.md#bug-013--0x-harness-被误判为-legacy) | P1 0.x Harness 被误判为 legacy | 已改下界判定并入 .19，待真机复测 |
+| [BUG-013](docs/tasks.md#bug-013--0x-harness-被误判为-legacy) | P1 0.x Harness 被误判为 legacy | 握手已通过，待桌面图文回归 |
 | [BUG-017](docs/tasks.md#bug-017--托管会话发送与输入框) | P0 托管会话发送报错与输入框改版 | 待 DSH 实机回归图文、停止和新界面 |
 | [BUG-018](docs/tasks.md#bug-018--托管空会话) | P1 CC 与 Codex 空会话、图片、模型和连续创建 | 已重打 .19（SHA256 693d2366…），待实机复验 |
+| [BUG-019](docs/tasks.md#bug-019--托管模型切换与列表) | P2 托管模型切换报错与 Codex 列表混入第三方模型 | 根因均为环境，插件侧两项改进待办 |
+| [TASK-017](docs/tasks.md#task-017--移动端托管会话入口) | P1 手机选中 CC 或 Codex 后持续加载 | 链路已核，待 Android 脱敏日志定因 |
+| [BUG-020](docs/tasks.md#bug-020--托管会话输入框功能缺口) | P1 托管输入框接管后的功能缺口 | 草稿与队列为回退，待拆分实施 |
+| [BUG-021](docs/tasks.md#bug-021--手机连接被拒绝) | P0 手机连接被拒绝 | 已加分支诊断日志，待现场复现取证 |
+| [BUG-022](docs/tasks.md#bug-022--原生模型目录兼容) | P0 DSH 0.3 原生模型目录加载失败 | 映射已实现并通过测试，待真机，未发版 |

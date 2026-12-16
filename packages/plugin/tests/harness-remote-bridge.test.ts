@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, symlink, wr
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { HarnessRemoteBridge } from '../src/harness-remote-bridge.js'
+import { installManagedAgentGateway } from '../src/managed-agent-gateway.js'
 import { CodexWorkspaceBridge, type RemoteTerminalProcess, type RemoteTerminalSpawner } from '../src/codex-workspace-bridge.js'
 import { TerminalPolicy } from '../src/terminal-policy.js'
 import { RpcError } from '../src/rpc-router.js'
@@ -1710,6 +1711,88 @@ function gateway(overrides: Partial<LocalTypertGateway> = {}): LocalTypertGatewa
     ...overrides,
   }
 }
+
+describe('HarnessRemoteBridge host-generation model endpoints', () => {
+  const catalog = { ok: true as const, value: { groups: [], default: null, failures: [] } }
+
+  it('maps the global catalog to the 0.3 name on a 0.3 Host and keeps the old name otherwise', async () => {
+    for (const [version, expected] of [
+      ['0.3.0-rc.2', 'models/catalog'],
+      ['0.4.1', 'models/catalog'],
+      ['0.2.2-rc.1', 'session/modelCatalog'],
+      [undefined, 'session/modelCatalog'],
+      ['0.1.6', 'session/modelCatalog'],
+    ] as const) {
+      const dispatch = vi.fn(async () => catalog)
+      const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, version)
+      await expect(bridge.call({ endpoint: 'session/modelCatalog', payload: { args: {} } })).resolves.toEqual(catalog)
+      expect(dispatch).toHaveBeenLastCalledWith(expected, { args: {} }, expect.any(AbortSignal))
+    }
+  })
+
+  it('maps the default-model initialization the same way', async () => {
+    const dispatch = vi.fn(async () => catalog)
+    const modern = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.2')
+    await modern.call({ endpoint: 'session/initializeDefaultModel', payload: { args: {} } })
+    expect(dispatch).toHaveBeenLastCalledWith('models/initializeDefaultModel', { args: {} }, expect.any(AbortSignal))
+
+    const legacy = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.2.2-rc.1')
+    await legacy.call({ endpoint: 'session/initializeDefaultModel', payload: { args: {} } })
+    expect(dispatch).toHaveBeenLastCalledWith('session/initializeDefaultModel', { args: {} }, expect.any(AbortSignal))
+  })
+
+  it('never renames a session-scoped model request, so managed Sessions keep their own provider', async () => {
+    const dispatch = vi.fn(async () => catalog)
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.2')
+    await bridge.call({ endpoint: 'session/modelCatalog', payload: { args: { request: { sessionId: 's1' } } } })
+    expect(dispatch).toHaveBeenLastCalledWith('session/modelCatalog', expect.anything(), expect.any(AbortSignal))
+    await bridge.call({ endpoint: 'session/modelCatalog', payload: { args: { sessionId: 's2' } } })
+    expect(dispatch).toHaveBeenLastCalledWith('session/modelCatalog', expect.anything(), expect.any(AbortSignal))
+    await bridge.call({ endpoint: 'session/modelCatalog', payload: { args: { address: { kind: 'session', sessionId: 's3' } } } })
+    expect(dispatch).toHaveBeenLastCalledWith('session/modelCatalog', expect.anything(), expect.any(AbortSignal))
+  })
+
+  it('leaves a session-scoped legacy catalog request to the managed gateway instead of renaming it', async () => {
+    // Bridge → real managed gateway → managed backend dispatch, exactly as a
+    // Remote call is wired on the Host. A session-scoped model request must be
+    // claimed by the managed backend and never renamed to the global catalog.
+    const agent = {
+      invoke: vi.fn(async () => 'managed'), dispatch: vi.fn(async () => ({ ok: true as const, value: 'managed' })),
+      ownsSession: (id: string) => id === 'managed:1', catalog: async () => [],
+      subscribeCatalog: () => () => {}, open: async () => (async function* () { return })(),
+    }
+    const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    const native = vi.fn(async (_endpoint: string, _payload: unknown, _signal: AbortSignal) => catalog)
+    // Mirror TypertGatewaySwitch.local(): the carrier supplies the owner peer and
+    // routes through dispatchRpc, which is what the managed gateway wraps.
+    const wire: Record<string, unknown> = {
+      ...gateway(), supportsCarrier: true,
+      dispatchRpc: (endpoint: string, payload: unknown, signal: AbortSignal) => native(endpoint, payload, signal),
+    }
+    wire.dispatch = (endpoint: string, payload: unknown, signal: AbortSignal) =>
+      (wire.dispatchRpc as (e: string, p: unknown, s: AbortSignal, peer: unknown) => Promise<unknown>)(endpoint, payload, signal, owner)
+    const undo = installManagedAgentGateway(wire as never, agent as never)
+    const bridge = new HarnessRemoteBridge(wire as never, vi.fn(), undefined, '0.3.0-rc.2')
+    await bridge.call({ endpoint: 'session/modelCatalog', payload: { args: { request: { sessionId: 'managed:1' } } } })
+    expect(agent.dispatch).toHaveBeenCalledWith('session/modelCatalog', expect.anything(), expect.any(AbortSignal), owner)
+    expect(native).not.toHaveBeenCalled()
+    undo()
+  })
+
+  it('leaves session/selectModel untouched on every Host', async () => {
+    const dispatch = vi.fn(async () => ({ ok: true as const, value: { selected: {} } }))
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.2')
+    await bridge.call({ endpoint: 'session/selectModel', payload: { args: { request: { sessionId: 's1', provider: 'codex', model: 'm' } } } })
+    expect(dispatch).toHaveBeenLastCalledWith('session/selectModel', expect.anything(), expect.any(AbortSignal))
+  })
+
+  it('accepts the new endpoint names from a 0.3-aware client', async () => {
+    const dispatch = vi.fn(async () => catalog)
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.2')
+    await expect(bridge.call({ endpoint: 'models/catalog', payload: { args: {} } })).resolves.toEqual(catalog)
+    await expect(bridge.call({ endpoint: 'models/initializeDefaultModel', payload: { args: {} } })).resolves.toEqual(catalog)
+  })
+})
 
 
 describe('HarnessRemoteBridge 0.2.2 attachment reference recovery', () => {

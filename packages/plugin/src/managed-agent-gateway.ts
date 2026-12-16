@@ -80,7 +80,11 @@ function mergeBusiness(result: TypertRpcResult, endpoint: string, entries: reado
 
 function globalModelCatalog(endpoint: string, payload: unknown): boolean {
   const request = requestOf(payload)
-  return endpoint === 'session/modelCatalog' && request.sessionId === undefined && request.address === undefined
+  // DSH 0.3 renamed the global selector catalog to `models/catalog`; the old
+  // `session/modelCatalog` name is still answered by 0.2.x Hosts. A request that
+  // names a Session or address is scoped to that Session and is never global.
+  if (endpoint !== 'session/modelCatalog' && endpoint !== 'models/catalog') return false
+  return request.sessionId === undefined && request.address === undefined
 }
 async function mergeModels(result: TypertRpcResult, backend: ManagedAgentNativeBackend, signal: AbortSignal): Promise<TypertRpcResult> {
   if (!backend.managedModelCatalog) return result
