@@ -15,3 +15,9 @@
 | [TASK-009](docs/tasks.md#task-009--交付工具) | 插件安装和服务端自部署 | 隔离构建与启动验证 |
 | [TASK-010](docs/tasks.md#task-010--文档边界) | 生产资料分离 | 确认长期私有存放与恢复 |
 | [FEAT-011](docs/tasks.md#feat-011--服务端网页) | 服务端网页改版 | 待界面和登录验收 |
+| [BUG-012](docs/tasks.md#bug-012--托管会话图片输入) | P1 托管会话图片输入（Host 接收） | Host 侧完成，待真机；手机端入口待各端放开 |
+| [TASK-013](docs/tasks.md#task-013--托管会话输入框) | P1 托管会话输入框 | 已完成，待真机验收 |
+| [TASK-014](docs/tasks.md#task-014--托管会话文本与图片输入) | P1 托管会话文本与图片输入 | 已完成，待真机验收 |
+| [TASK-015](docs/tasks.md#task-015--托管会话输入框其余入口) | P1 托管会话输入框其余入口 | 已完成，已本地构建 .19，待真机验收 |
+| [TASK-016](docs/tasks.md#task-016--远程发现测试偶发失败) | P3 远程发现测试偶发失败 | 待定位，非本轮引入 |
+| [BUG-013](docs/tasks.md#bug-013--0x-harness-被误判为-legacy) | P1 0.x Harness 被误判为 legacy | 已改下界判定并入 .19，待真机复测 |

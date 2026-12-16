@@ -102161,6 +102161,12 @@ var OrchestrationService = class {
   }
 };
 
+// packages/plugin/src/managed-agents/types.ts
+var MANAGED_IMAGE_MEDIA_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+function isManagedImageMediaType(value) {
+  return MANAGED_IMAGE_MEDIA_TYPES.some((type) => type === value);
+}
+
 // packages/plugin/src/codex/codex-image-codec.ts
 var CODEX_IMAGE_MEDIA_TYPES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 var CODEX_IMAGE_ATTACHMENT_PREFIX = "codex-image:";
@@ -125002,7 +125008,11 @@ function isCodexNativeHistoryPage(value, sessionId) {
 // packages/plugin/src/managed-agent-backend.ts
 var id2 = external_exports.string().min(1).max(512);
 var createSchema = external_exports.object({ workspaceId: id2, agentId: id2, operationId: id2, profileId: external_exports.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/).optional() }).strict();
-var promptSchema = external_exports.object({ sessionId: id2, requestId: id2, content: external_exports.array(external_exports.object({ type: external_exports.literal("text"), text: external_exports.string().max(262144) }).strict()).min(1).max(16), mode: external_exports.enum(["queue", "steer"]).optional() });
+var promptBlockSchema = external_exports.discriminatedUnion("type", [
+  external_exports.object({ type: external_exports.literal("text"), text: external_exports.string().max(262144) }).strict(),
+  external_exports.object({ type: external_exports.literal("image"), mediaType: external_exports.string().max(64), data: external_exports.string().max(96 * 1024 * 1024) }).strict()
+]);
+var promptSchema = external_exports.object({ sessionId: id2, requestId: id2, content: external_exports.array(promptBlockSchema).min(1).max(16), mode: external_exports.enum(["queue", "steer"]).optional() });
 var slug = external_exports.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
 var orchestrationTaskSchema = external_exports.object({
   id: slug,
@@ -125023,12 +125033,13 @@ function liveActivitySource(agentId) {
   return void 0;
 }
 var ManagedAgentBackend = class {
-  constructor(store, runtime, principal, workspaces, services = {}) {
+  constructor(store, runtime, principal, workspaces, services = {}, attachments) {
     this.store = store;
     this.runtime = runtime;
     this.principal = principal;
     this.workspaces = workspaces;
     this.services = services;
+    this.attachments = attachments;
     this.peerDeviceResolver = this.defaultPeerDeviceResolver;
     runtime.startIdleMaintenance(services.idleTimeoutMs ?? 0, (sessionId) => {
       const session3 = this.sessions.get(sessionId);
@@ -125275,8 +125286,14 @@ var ManagedAgentBackend = class {
   }
   /** Transport capabilities describe implemented endpoints, not Orca adapter aspirations.
    * Registration alone does not prove a CLI is installed or its credentials work. */
+  /** An agent offers images only when its registration says so and the Host can store them. */
+  imagePrompts(agentId) {
+    return this.attachments !== void 0 && this.runtime.registry.capabilities(agentId)?.imagePrompts === true;
+  }
   agentIdentity(agentId) {
     const definition = this.runtime.registry.definition(agentId);
+    const imagePrompts = this.imagePrompts(agentId);
+    const limits = imagePrompts ? this.attachments.imageLimits : void 0;
     return {
       agentId,
       name: definition?.title ?? agentId,
@@ -125285,8 +125302,14 @@ var ManagedAgentBackend = class {
       availability: "unverified",
       capabilities: {
         textPrompts: true,
-        imagePrompts: false,
+        imagePrompts,
         fileAttachments: false,
+        ...limits === void 0 ? {} : { imageLimits: {
+          maxImagesPerMessage: limits.maxImagesPerMessage,
+          maxImageBytes: limits.maxImageBytes,
+          maxMessageImageBytes: limits.maxMessageImageBytes,
+          mediaTypes: [...limits.mediaTypes]
+        } },
         steering: false,
         queueWhileBusy: true,
         modelSelection: true,
@@ -125303,6 +125326,107 @@ var ManagedAgentBackend = class {
         contextUsage: false
       }
     };
+  }
+  /** Queue or dispatch one prompt whose images are already stored as references. Both a fresh request and
+   *  drainQueue's replay of a queued item land here, so both share the same admission and idempotency. */
+  async submitPrompt(session3, prompt) {
+    const { requestId, mode: mode2, text, blocks, hasImage, initiator, signal } = prompt;
+    if (!this.queuePumps.has(session3.id) && this.queued(session3).find((item) => item.requestId === requestId)) return this.enqueuePrompt(session3, { requestId, content: blocks }, initiator);
+    if (mode2 === "queue" && this.busy.has(session3.id)) return this.enqueuePrompt(session3, { requestId, content: blocks }, initiator);
+    if (!this.queuePumps.has(session3.id) && this.queued(session3).some((item) => ["queued", "dispatching", "unknown"].includes(item.state))) return this.enqueuePrompt(session3, { requestId, content: blocks }, initiator);
+    const previous = this.store.getOperation(session3, session3.id, requestId);
+    if (!previous && (this.busy.has(session3.id) || this.optionFlights.has(session3.id) || this.store.listOperations(session3, session3.id).some((operation) => operation.kind === "send" && (operation.status === "pending" || operation.status === "unknown")))) throw new Error("MANAGED_SESSION_BUSY");
+    const admission = this.store.beginOperation(session3, session3.id, {
+      operationId: requestId,
+      kind: "send",
+      input: hasImage ? { text, blocks } : { text }
+    });
+    if (!admission.execute) {
+      if (admission.receipt.status === "completed") return { accepted: true };
+      if (admission.receipt.status === "failed") throw new Error("MANAGED_SEND_REJECTED");
+      throw new Error("MANAGED_SEND_OUTCOME_UNKNOWN");
+    }
+    if (!this.queuePumps.has(session3.id) && this.records(session3).some((record16) => record16.event.type === "managed/queue-paused")) this.append(session3, "managed/queue-paused", { paused: false });
+    this.busy.add(session3.id);
+    this.liveStart(session3, initiator);
+    const turn = this.records(session3).filter((item) => item.event.type === "turn/start").length + 1;
+    this.turns.set(session3.id, turn);
+    this.steps.set(session3.id, 1);
+    this.stream(session3);
+    this.append(session3, "user/message", { id: requestId, role: "user", content: blocks, source: { kind: "user", rpcId: requestId } }, `user:${requestId}`);
+    const records = this.records(session3);
+    if (session3.title === "New conversation" && !records.some((record16) => record16.event.type === "session/title")) {
+      const first2 = records.find((record16) => record16.event.type === "user/message");
+      const title = this.promptTitle(first2?.event.data);
+      if (title && first2) this.rename(session3, title, "fallback", [first2.event.seq]);
+    }
+    this.append(session3, "turn/start", { turn });
+    this.append(session3, "step/start", { turn, step: this.steps.get(session3.id) ?? 1 });
+    let dispatched = false;
+    try {
+      const connection = await this.connect(session3);
+      this.assertPrincipal(session3, signal);
+      dispatched = true;
+      const result = await connection.send({ messageId: requestId, text, ...hasImage ? { blocks: await this.sendableBlocks(blocks, signal) } : {} });
+      if (result.state === "rejected") {
+        this.store.completeOperation(session3, session3.id, requestId, "failed", { code: "MANAGED_SEND_REJECTED" });
+        if (this.busy.has(session3.id)) this.emit(session3, { type: "turn-completed", status: "failed" });
+        throw new Error("MANAGED_SEND_REJECTED");
+      }
+      if (result.state !== "accepted") throw new Error("MANAGED_SEND_OUTCOME_UNKNOWN");
+      this.store.completeOperation(session3, session3.id, requestId, "completed", JSON.parse(JSON.stringify(result)));
+      this.generateTitle(session3, this.selection(session3)?.model ?? connection.defaultModel?.model);
+      if (!this.busy.has(session3.id)) this.scheduleQueue(session3);
+      return { accepted: true };
+    } catch (error123) {
+      if (!dispatched) {
+        this.store.completeOperation(session3, session3.id, requestId, "failed", { code: "MANAGED_START_FAILED" });
+        if (this.busy.has(session3.id)) this.emit(session3, { type: "turn-completed", status: "failed" });
+      }
+      throw error123;
+    }
+  }
+  /** Validate and store the request's images, then describe every part by its durable reference. */
+  async admitImages(session3, content, signal) {
+    const store = this.attachments;
+    const images = content.filter((part) => part.type === "image");
+    const texts = content.filter((part) => part.type === "text");
+    if (images.length === 0) return texts.map((part) => ({ type: "text", text: part.text }));
+    if (store === void 0) throw new Error("MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED");
+    const decoded = images.map((image) => {
+      if (!isManagedImageMediaType(image.mediaType) || !store.imageLimits.mediaTypes.includes(image.mediaType)) throw new Error("MANAGED_IMAGE_TYPE_UNSUPPORTED");
+      if (!/^[A-Za-z0-9+/]*={0,2}$/u.test(image.data) || image.data.length % 4 !== 0) throw new Error("MANAGED_IMAGE_INVALID");
+      const data2 = Buffer.from(image.data, "base64");
+      if (data2.byteLength === 0 || data2.byteLength > store.imageLimits.maxImageBytes) throw new Error("MANAGED_IMAGE_TOO_LARGE");
+      return { data: data2, mediaType: image.mediaType };
+    });
+    signal.throwIfAborted();
+    let refs;
+    try {
+      refs = await store.saveImages(decoded);
+    } catch (error123) {
+      const code = error123?.code;
+      throw new Error(code === "TOO_MANY_IMAGES" || code === "IMAGES_TOO_LARGE" || code === "UNSUPPORTED_IMAGE_TYPE" ? `MANAGED_IMAGE_${code}` : "MANAGED_IMAGE_REJECTED");
+    }
+    this.assertPrincipal(session3, signal);
+    let index = 0;
+    return content.map((part) => part.type === "text" ? { type: "text", text: part.text } : { type: "image", attachment: refs[index++] });
+  }
+  /** Read each stored image back so an adapter can hand the model its bytes. */
+  async sendableBlocks(blocks, signal) {
+    const store = this.attachments;
+    if (store === void 0) throw new Error("MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED");
+    const result = [];
+    for (const block of blocks) {
+      if (block.type === "text") {
+        result.push(block);
+        continue;
+      }
+      const stored = await store.readImage(block.attachment, signal);
+      if (!isManagedImageMediaType(stored.ref.mediaType)) throw new Error("MANAGED_IMAGE_TYPE_UNSUPPORTED");
+      result.push({ type: "image", mediaType: stored.ref.mediaType, data: Buffer.from(stored.data).toString("base64") });
+    }
+    return result;
   }
   promptTitle(data2) {
     const content = data2?.content;
@@ -125603,61 +125727,15 @@ var ManagedAgentBackend = class {
       if (session3.archived) throw new Error("MANAGED_SESSION_ARCHIVED");
       if (request.fileReceiptIds !== void 0 && (!Array.isArray(request.fileReceiptIds) || request.fileReceiptIds.length > 0)) throw new Error("MANAGED_ATTACHMENTS_NOT_SUPPORTED");
       const input5 = promptSchema.parse(request);
-      const text = input5.content.map((item) => item.text).join("\n");
-      if (!text.trim()) throw new Error("MANAGED_EMPTY_PROMPT");
+      const text = input5.content.flatMap((item) => item.type === "text" ? [item.text] : []).join("\n");
+      const hasImage = input5.content.some((item) => item.type === "image");
+      if (hasImage && !this.imagePrompts(session3.agentId)) throw new Error("MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED");
+      if (!text.trim() && !hasImage) throw new Error("MANAGED_EMPTY_PROMPT");
       if (input5.mode === "steer") throw new Error("MANAGED_STEERING_NOT_SUPPORTED");
-      const queued = this.queued(session3).find((item) => item.requestId === input5.requestId);
-      const initiator = peer === void 0 ? queued?.initiator ?? "unknown" : this.initiatorFromPeer(peer);
-      if (queued && !this.queuePumps.has(session3.id)) return this.enqueuePrompt(session3, input5, initiator);
-      if (input5.mode === "queue" && this.busy.has(session3.id)) return this.enqueuePrompt(session3, input5, initiator);
-      if (!this.queuePumps.has(session3.id) && this.queued(session3).some((item) => ["queued", "dispatching", "unknown"].includes(item.state))) return this.enqueuePrompt(session3, input5, initiator);
-      const previous = this.store.getOperation(session3, session3.id, input5.requestId);
-      if (!previous && (this.busy.has(session3.id) || this.optionFlights.has(session3.id) || this.store.listOperations(session3, session3.id).some((operation) => operation.kind === "send" && (operation.status === "pending" || operation.status === "unknown")))) throw new Error("MANAGED_SESSION_BUSY");
-      const admission = this.store.beginOperation(session3, session3.id, { operationId: input5.requestId, kind: "send", input: { text } });
-      if (!admission.execute) {
-        if (admission.receipt.status === "completed") return { accepted: true };
-        if (admission.receipt.status === "failed") throw new Error("MANAGED_SEND_REJECTED");
-        throw new Error("MANAGED_SEND_OUTCOME_UNKNOWN");
-      }
-      if (!this.queuePumps.has(session3.id) && this.records(session3).some((record16) => record16.event.type === "managed/queue-paused")) this.append(session3, "managed/queue-paused", { paused: false });
-      this.busy.add(session3.id);
-      this.liveStart(session3, initiator);
-      const turn = this.records(session3).filter((item) => item.event.type === "turn/start").length + 1;
-      this.turns.set(session3.id, turn);
-      this.steps.set(session3.id, 1);
-      this.stream(session3);
-      this.append(session3, "user/message", { id: input5.requestId, role: "user", content: input5.content, source: { kind: "user", rpcId: input5.requestId } }, `user:${input5.requestId}`);
-      const records = this.records(session3);
-      if (session3.title === "New conversation" && !records.some((record16) => record16.event.type === "session/title")) {
-        const first2 = records.find((record16) => record16.event.type === "user/message");
-        const title = this.promptTitle(first2?.event.data);
-        if (title && first2) this.rename(session3, title, "fallback", [first2.event.seq]);
-      }
-      this.append(session3, "turn/start", { turn });
-      this.append(session3, "step/start", { turn, step: this.steps.get(session3.id) ?? 1 });
-      let dispatched = false;
-      try {
-        const connection = await this.connect(session3);
-        this.assertPrincipal(session3, signal);
-        dispatched = true;
-        const result = await connection.send({ messageId: input5.requestId, text });
-        if (result.state === "rejected") {
-          this.store.completeOperation(session3, session3.id, input5.requestId, "failed", { code: "MANAGED_SEND_REJECTED" });
-          if (this.busy.has(session3.id)) this.emit(session3, { type: "turn-completed", status: "failed" });
-          throw new Error("MANAGED_SEND_REJECTED");
-        }
-        if (result.state !== "accepted") throw new Error("MANAGED_SEND_OUTCOME_UNKNOWN");
-        this.store.completeOperation(session3, session3.id, input5.requestId, "completed", JSON.parse(JSON.stringify(result)));
-        this.generateTitle(session3, this.selection(session3)?.model ?? connection.defaultModel?.model);
-        if (!this.busy.has(session3.id)) this.scheduleQueue(session3);
-        return { accepted: true };
-      } catch (error123) {
-        if (!dispatched) {
-          this.store.completeOperation(session3, session3.id, input5.requestId, "failed", { code: "MANAGED_START_FAILED" });
-          if (this.busy.has(session3.id)) this.emit(session3, { type: "turn-completed", status: "failed" });
-        }
-        throw error123;
-      }
+      const blocks = await this.admitImages(session3, input5.content, signal);
+      this.assertPrincipal(session3, signal);
+      const initiator = peer === void 0 ? this.queued(session3).find((item) => item.requestId === input5.requestId)?.initiator ?? "unknown" : this.initiatorFromPeer(peer);
+      return this.submitPrompt(session3, { requestId: input5.requestId, mode: input5.mode, text, blocks, hasImage, initiator, signal });
     }
     if (endpoint === "session/cancel") {
       this.append(session3, "managed/queue-paused", { paused: true });
@@ -125671,8 +125749,9 @@ var ManagedAgentBackend = class {
     if (endpoint === "session/updateQueue") {
       const itemId = id2.parse(request.itemId), item = this.queued(session3).find((item2) => item2.requestId === itemId);
       if (!item || item.state !== "queued") throw new Error("MANAGED_QUEUE_ITEM_UNAVAILABLE");
-      const action = external_exports.discriminatedUnion("kind", [external_exports.object({ kind: external_exports.literal("remove") }).strict(), external_exports.object({ kind: external_exports.literal("edit"), content: promptSchema.shape.content }).strict()]).parse(request.action);
+      const action = external_exports.discriminatedUnion("kind", [external_exports.object({ kind: external_exports.literal("remove") }).strict(), external_exports.object({ kind: external_exports.literal("edit"), content: external_exports.array(external_exports.object({ type: external_exports.literal("text"), text: external_exports.string().max(262144) }).strict()).min(1).max(16) }).strict()]).parse(request.action);
       const pending = this.queued(session3).filter((item2) => item2.state === "queued"), index = pending.findIndex((item2) => item2.requestId === itemId);
+      if (action.kind === "edit" && item.content.some((block) => block.type === "image")) throw new Error("MANAGED_IMAGE_QUEUE_EDIT_UNSUPPORTED");
       if (action.kind === "edit" && !action.content.some((block) => block.text.trim())) throw new Error("MANAGED_EMPTY_PROMPT");
       this.append(session3, action.kind === "remove" ? "managed/queue-status" : "managed/queue-edit", action.kind === "remove" ? { requestId: itemId, state: "removed" } : { requestId: itemId, content: action.content });
       this.append(session3, "agent/inbox/spliced", {
@@ -125692,7 +125771,7 @@ var ManagedAgentBackend = class {
       this.scheduleQueue(session3);
       return { accepted: true };
     }
-    if (endpoint === "managedAgent/chatState") return { questions: [...this.questions.get(session3.id)?.values() ?? []], queue: this.queued(session3).filter((item) => !["sent", "removed"].includes(item.state)), paused: this.queuePaused(session3) };
+    if (endpoint === "managedAgent/chatState") return { questions: [...this.questions.get(session3.id)?.values() ?? []], queue: this.queued(session3).filter((item) => !["sent", "removed"].includes(item.state)), paused: this.queuePaused(session3), running: this.busy.has(session3.id) };
     if (endpoint === "managedAgent/answerQuestion") {
       const input5 = external_exports.object({ sessionId: id2, requestId: id2, answers: answersSchema }).strict().parse(request);
       const operationId2 = `answer:${createHash3("sha256").update(input5.requestId).digest("hex")}`;
@@ -125846,7 +125925,15 @@ var ManagedAgentBackend = class {
       if (this.busy.has(session3.id) || this.queuePaused(session3) || this.queued(session3).find((row4) => row4.requestId === item.requestId)?.state !== "queued") return;
       this.append(session3, "managed/queue-status", { requestId: item.requestId, state: "dispatching" });
       this.append(session3, "agent/inbox/spliced", { target: "next-turn", start: 0, removedCount: 1, inserted: [], outcome: "claimed" });
-      await this.call("session/prompt", { sessionId: session3.id, requestId: item.requestId, content: item.content }, this.closedSignal.signal);
+      await this.submitPrompt(current, {
+        requestId: item.requestId,
+        mode: void 0,
+        text: item.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n"),
+        blocks: item.content,
+        hasImage: item.content.some((block) => block.type === "image"),
+        initiator: item.initiator ?? "unknown",
+        signal: this.closedSignal.signal
+      });
       this.append(session3, "managed/queue-status", { requestId: item.requestId, state: "sent" });
     } catch {
       const receipt = this.store.getOperation(session3, session3.id, item.requestId);
@@ -126438,7 +126525,7 @@ import { spawn as spawn5 } from "node:child_process";
 import { Buffer as Buffer2 } from "node:buffer";
 
 // packages/plugin/src/version.ts
-var PLUGIN_VERSION = "0.7.1-xagent.18";
+var PLUGIN_VERSION = "0.7.1-xagent.19";
 
 // packages/plugin/src/acp/adapters/cursor-process.ts
 var ACP_REQUEST_TIMEOUT_MS = 6e4;
@@ -127436,6 +127523,10 @@ function createClaudeControlSurface(query) {
 
 // packages/plugin/src/managed-agents/claude-adapter.ts
 var record8 = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+function claudePromptContent(text, blocks) {
+  if (blocks === void 0) return text;
+  return blocks.map((block) => block.type === "text" ? { type: "text", text: block.text } : { type: "image", source: { type: "base64", media_type: block.mediaType, data: block.data } });
+}
 var ManagedClaudeAdapter = class {
   constructor(queryFactory, executable = "claude", launches = defaultManagedLaunchRegistry) {
     this.queryFactory = queryFactory;
@@ -127572,14 +127663,14 @@ var ManagedClaudeAdapter = class {
         get defaultModel() {
           return defaultModel;
         },
-        send: async ({ messageId, text }) => {
+        send: async ({ messageId, text, blocks }) => {
           if (closed) throw new Error("Claude Code is unavailable.");
           if (busy) throw new Error("A turn is already running.");
           busy = true;
           turnId = messageId;
           emit2({ type: "turn-started", turnId: messageId });
           try {
-            await inbox.push({ type: "user", session_id: sessionId, message: { role: "user", content: text }, parent_tool_use_id: null });
+            await inbox.push({ type: "user", session_id: sessionId, message: { role: "user", content: claudePromptContent(text, blocks) }, parent_tool_use_id: null });
             return { state: "accepted", providerTurnId: messageId };
           } catch (error123) {
             if (claudeUserMessageWasProvablyUnwritten(error123)) {
@@ -128075,13 +128166,18 @@ var ManagedCodexAdapter = class {
             return "unknown";
           }
         },
-        send: async ({ text }) => {
+        send: async ({ text, blocks }) => {
           if (ended) throw new Error("Codex process is unavailable.");
           if (sending || active2) throw new Error("A turn is already running.");
           sending = true;
           active2 = true;
           try {
-            const result = record9(await client.call("turn/start", { threadId, input: [{ type: "text", text }], ...input5.model ? { model: input5.model } : {}, ...input5.reasoningEffort ? { effort: input5.reasoningEffort } : {} }));
+            const result = record9(await client.call("turn/start", {
+              threadId,
+              input: (blocks ?? [{ type: "text", text }]).map((block) => block.type === "text" ? { type: "text", text: block.text } : { type: "image", url: `data:${block.mediaType};base64,${block.data}` }),
+              ...input5.model ? { model: input5.model } : {},
+              ...input5.reasoningEffort ? { effort: input5.reasoningEffort } : {}
+            }));
             const next = record9(result.turn).id;
             if (typeof next !== "string") return { state: "unknown", reason: "Codex did not return a turn identity." };
             if (active2) turnId = next;
@@ -130454,13 +130550,44 @@ function createManagedAgentRuntime(launches = defaultManagedLaunchRegistry, cust
     steering: "queue",
     approvalEnforcement: "provider"
   };
+  const imageCapabilities = { ...capabilities, imagePrompts: true };
   const registrations = [
-    { definition: { agent: "codex", title: "Codex", icon: "codex", capabilities: { ...capabilities } }, adapter: new ManagedCodexAdapter(void 0, launches) },
-    { definition: { agent: "claude", title: "Claude Code", icon: "claude", capabilities: { ...capabilities } }, adapter: new ManagedClaudeAdapter(void 0, "claude", launches) },
+    { definition: { agent: "codex", title: "Codex", icon: "codex", capabilities: imageCapabilities }, adapter: new ManagedCodexAdapter(void 0, launches) },
+    { definition: { agent: "claude", title: "Claude Code", icon: "claude", capabilities: imageCapabilities }, adapter: new ManagedClaudeAdapter(void 0, "claude", launches) },
     ...BUILTIN_ACP_AGENTS.map((agent) => ({ definition: { agent: agent.id, title: agent.title, icon: agent.icon, capabilities: { ...capabilities } }, adapter: new ManagedAcpAdapter(agent.createClient) })),
     ...customAgents.map((spec) => ({ definition: { agent: spec.id, title: spec.title, icon: spec.icon ?? spec.id, capabilities: { ...capabilities } }, adapter: new ManagedAcpAdapter((input5) => customAcpClient(spec, input5)) }))
   ];
   return new ManagedAgentRuntime(new ManagedAgentRegistry(registrations));
+}
+
+// packages/plugin/src/managed-agents/host-image-store.ts
+function isRecord8(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function hostImageStore(service) {
+  if (!isRecord8(service)) return void 0;
+  const host = service;
+  const limits = host.imageLimits;
+  if (!isRecord8(limits) || typeof limits.maxImagesPerMessage !== "number" || typeof limits.maxImageBytes !== "number" || typeof limits.maxMessageImageBytes !== "number" || !Array.isArray(limits.mediaTypes)) return void 0;
+  if (typeof host.saveImages !== "function" || typeof host.readImage !== "function") return void 0;
+  return {
+    // Every limit passes through: a client reads the pixel and dimension bounds from the same projection.
+    imageLimits: {
+      maxImagesPerMessage: limits.maxImagesPerMessage,
+      maxImageBytes: limits.maxImageBytes,
+      maxMessageImageBytes: limits.maxMessageImageBytes,
+      ...typeof limits.maxImagePixels === "number" ? { maxImagePixels: limits.maxImagePixels } : {},
+      ...typeof limits.maxImageDimension === "number" ? { maxImageDimension: limits.maxImageDimension } : {},
+      mediaTypes: limits.mediaTypes.filter((type) => typeof type === "string")
+    },
+    async saveImages(images) {
+      return await host.saveImages(images);
+    },
+    async readImage(ref, signal) {
+      const stored = await host.readImage(ref, signal);
+      return { ref: stored.ref, data: stored.data };
+    }
+  };
 }
 
 // packages/plugin/src/managed-agent-gateway.ts
@@ -131236,7 +131363,7 @@ var MAX_CACHED_RECORDS_PER_SESSION = 200;
 var MAX_ACP_CACHED_EVENTS_PER_SESSION = 1e4;
 var MAX_UNARY_PAGES_PER_SESSION = 8;
 var MAX_INVALIDATION_KEYS = 256;
-function isRecord8(value) {
+function isRecord9(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function cloneStructured(value) {
@@ -131290,12 +131417,12 @@ function attachSharedInFlight(entry, signal) {
   });
 }
 function extractSessionIdFromGatewayPayload(payload) {
-  if (!isRecord8(payload)) return void 0;
-  const args = isRecord8(payload.args) ? payload.args : payload;
-  const request = isRecord8(args.request) ? args.request : isRecord8(args._request) ? args._request : args;
+  if (!isRecord9(payload)) return void 0;
+  const args = isRecord9(payload.args) ? payload.args : payload;
+  const request = isRecord9(args.request) ? args.request : isRecord9(args._request) ? args._request : args;
   if (typeof request.sessionId === "string" && request.sessionId.length > 0) return request.sessionId;
   if (typeof request.agentId === "string" && request.agentId.length > 0) return request.agentId;
-  if (isRecord8(request.address)) {
+  if (isRecord9(request.address)) {
     const address2 = request.address;
     if (typeof address2.sessionId === "string" && address2.sessionId.length > 0) return address2.sessionId;
     if (typeof address2.childSessionId === "string" && address2.childSessionId.length > 0) return address2.childSessionId;
@@ -131306,9 +131433,9 @@ function isSessionMutationEndpoint(endpoint) {
   return endpoint === "session/prompt" || endpoint === "session/cancel" || endpoint === "session/rename" || endpoint === "session/selectModel" || endpoint === "session/selectPermission" || endpoint === "session/fork" || endpoint === "agentPresets/select" || endpoint === "commands/execute" || endpoint === "workspace/archiveSession";
 }
 function canonicalUnaryHistoryKey(endpoint, payload) {
-  if (!isRecord8(payload)) return endpoint;
-  const args = isRecord8(payload.args) ? payload.args : payload;
-  const request = isRecord8(args.request) ? args.request : isRecord8(args._request) ? args._request : args;
+  if (!isRecord9(payload)) return endpoint;
+  const args = isRecord9(payload.args) ? payload.args : payload;
+  const request = isRecord9(args.request) ? args.request : isRecord9(args._request) ? args._request : args;
   return JSON.stringify([
     endpoint,
     typeof request.beforeSeq === "number" ? request.beforeSeq : null,
@@ -131338,15 +131465,15 @@ var RemoteSessionHistoryCache = class {
     return {
       snapshot: {
         ...snapshot2,
-        ...isRecord8(snapshot2.assistantStream) ? { assistantStream: { ...snapshot2.assistantStream, revision: 0 } } : {}
+        ...isRecord9(snapshot2.assistantStream) ? { assistantStream: { ...snapshot2.assistantStream, revision: 0 } } : {}
       },
       sameClient: entry.client === client,
       cursor: cursor3
     };
   }
   recordFollowSnapshot(client, sessionId, frame) {
-    if (!isRecord8(frame) || frame.type !== "snapshot") return;
-    const id9 = sessionId.length > 0 ? sessionId : isRecord8(frame.header) && typeof frame.header.id === "string" ? frame.header.id : "";
+    if (!isRecord9(frame) || frame.type !== "snapshot") return;
+    const id9 = sessionId.length > 0 ? sessionId : isRecord9(frame.header) && typeof frame.header.id === "string" ? frame.header.id : "";
     if (id9.length === 0) return;
     const existing = this.sessions.get(id9) ?? { unary: /* @__PURE__ */ new Map() };
     const cloned = cloneStructured(frame);
@@ -131364,7 +131491,7 @@ var RemoteSessionHistoryCache = class {
     if (entry === void 0 || entry.client !== client || entry.snapshot === void 0 || !Array.isArray(entry.snapshot.records)) return;
     const bySeq = /* @__PURE__ */ new Map();
     for (const item of [...backfilled, ...entry.snapshot.records]) {
-      if (isRecord8(item) && isRecord8(item.event) && typeof item.event.seq === "number") {
+      if (isRecord9(item) && isRecord9(item.event) && typeof item.event.seq === "number") {
         bySeq.set(item.event.seq, cloneStructured(item));
       }
     }
@@ -131384,10 +131511,10 @@ var RemoteSessionHistoryCache = class {
     this.invalidateUnary(sessionId, entry);
   }
   recordFollowFrame(client, sessionId, frame) {
-    if (sessionId.length === 0 || !isRecord8(frame)) return;
+    if (sessionId.length === 0 || !isRecord9(frame)) return;
     const entry = this.sessions.get(sessionId);
     if (entry === void 0 || entry.client !== client || entry.snapshot === void 0) return;
-    if (frame.type === "event" && isRecord8(frame.event) && typeof frame.event.seq === "number") {
+    if (frame.type === "event" && isRecord9(frame.event) && typeof frame.event.seq === "number") {
       const seq = frame.event.seq;
       const currentCursor = typeof entry.snapshot.cursor === "number" ? entry.snapshot.cursor : -1;
       if (seq <= currentCursor) return;
@@ -131406,8 +131533,8 @@ var RemoteSessionHistoryCache = class {
       return;
     }
     if (frame.type === "projection" && typeof frame.key === "string") {
-      const projections = isRecord8(entry.snapshot.projections) ? entry.snapshot.projections : void 0;
-      if (projections !== void 0 && isRecord8(projections.values)) {
+      const projections = isRecord9(entry.snapshot.projections) ? entry.snapshot.projections : void 0;
+      if (projections !== void 0 && isRecord9(projections.values)) {
         projections.values[frame.key] = cloneStructured(frame.value);
         if (typeof frame.seq === "number" && typeof projections.asOfSeq === "number" && frame.seq > projections.asOfSeq) {
           projections.asOfSeq = frame.seq;
@@ -131486,18 +131613,18 @@ var RemoteSessionHistoryCache = class {
   }
   sliceSnapshotRecords(snapshot2, payload) {
     if (!Array.isArray(snapshot2.records)) return void 0;
-    const args = isRecord8(payload) && isRecord8(payload.args) ? payload.args : isRecord8(payload) ? payload : {};
-    const request = isRecord8(args.request) ? args.request : isRecord8(args._request) ? args._request : args;
+    const args = isRecord9(payload) && isRecord9(payload.args) ? payload.args : isRecord9(payload) ? payload : {};
+    const request = isRecord9(args.request) ? args.request : isRecord9(args._request) ? args._request : args;
     if (request.turnWindow !== void 0) return void 0;
     const snapshotCursor = typeof snapshot2.cursor === "number" ? snapshot2.cursor : -1;
     const throughSeq = typeof request.throughSeq === "number" ? request.throughSeq : snapshotCursor;
     if (throughSeq > snapshotCursor) return void 0;
     const beforeSeq = typeof request.beforeSeq === "number" ? request.beforeSeq : void 0;
     const endSeq = beforeSeq === void 0 ? throughSeq : Math.min(throughSeq, beforeSeq - 1);
-    const window2 = endSeq < 0 ? [] : snapshot2.records.filter((item) => isRecord8(item) && isRecord8(item.event) && typeof item.event.seq === "number" && item.event.seq <= endSeq);
+    const window2 = endSeq < 0 ? [] : snapshot2.records.filter((item) => isRecord9(item) && isRecord9(item.event) && typeof item.event.seq === "number" && item.event.seq <= endSeq);
     if (throughSeq >= 0 && beforeSeq === void 0 && window2.length > 0) {
       const tail = window2.at(-1);
-      if (!isRecord8(tail) || !isRecord8(tail.event) || tail.event.seq !== throughSeq) return void 0;
+      if (!isRecord9(tail) || !isRecord9(tail.event) || tail.event.seq !== throughSeq) return void 0;
     }
     const maxMessages = typeof request.maxMessages === "number" && request.maxMessages > 0 ? request.maxMessages : typeof request.limit === "number" && request.limit > 0 ? request.limit : void 0;
     const records = maxMessages === void 0 ? window2 : window2.slice(Math.max(0, window2.length - maxMessages));
@@ -131889,16 +132016,16 @@ function extractPromptText(content) {
 function extractText(update) {
   const content = update.content;
   if (typeof content === "string") return content;
-  if (isRecord9(content) && typeof content.text === "string") return content.text;
+  if (isRecord10(content) && typeof content.text === "string") return content.text;
   if (Array.isArray(content)) {
-    const parts = content.map((part) => isRecord9(part) && typeof part.text === "string" ? part.text : void 0).filter((part) => part !== void 0);
+    const parts = content.map((part) => isRecord10(part) && typeof part.text === "string" ? part.text : void 0).filter((part) => part !== void 0);
     return parts.length === 0 ? void 0 : parts.join("");
   }
   return typeof update.text === "string" ? update.text : void 0;
 }
 function summarizeQuestions(params) {
   if (!Array.isArray(params.questions)) return void 0;
-  const lines = params.questions.map((question) => isRecord9(question) ? string9(question.prompt) : void 0).filter((line) => line !== void 0);
+  const lines = params.questions.map((question) => isRecord10(question) ? string9(question.prompt) : void 0).filter((line) => line !== void 0);
   return lines.length === 0 ? void 0 : lines.join("\n");
 }
 function sessionIdFromAddress2(address2) {
@@ -131911,7 +132038,7 @@ function sessionIdFromAddress2(address2) {
 }
 function extractSessionId(request) {
   if (typeof request.sessionId === "string" && request.sessionId.length > 0) return request.sessionId;
-  if (isRecord9(request.address)) return sessionIdFromAddress2(request.address);
+  if (isRecord10(request.address)) return sessionIdFromAddress2(request.address);
   throw new Error("The sessionId is required.");
 }
 function sessionPrefix(backend) {
@@ -131940,17 +132067,17 @@ function failure4(code, message, details2 = {}) {
   return { ok: false, error: { code, message, details: details2 } };
 }
 function business2(value) {
-  if (isRecord9(value) && value.ok === false && isRecord9(value.error)) {
+  if (isRecord10(value) && value.ok === false && isRecord10(value.error)) {
     return {
       ok: false,
       error: {
         code: string9(value.error.code) ?? "internal",
         message: string9(value.error.message) ?? "The virtual Harness request failed.",
-        details: isRecord9(value.error.details) ? value.error.details : {}
+        details: isRecord10(value.error.details) ? value.error.details : {}
       }
     };
   }
-  if (isRecord9(value) && value.ok === true) return { ok: true, value: value.value };
+  if (isRecord10(value) && value.ok === true) return { ok: true, value: value.value };
   return { ok: true, value };
 }
 function fail2(code, message, details2 = {}) {
@@ -131962,9 +132089,9 @@ function failFrom2(error123) {
   return fail2(code, source.message);
 }
 function record10(value) {
-  return isRecord9(value) ? value : {};
+  return isRecord10(value) ? value : {};
 }
-function isRecord9(value) {
+function isRecord10(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function array4(value) {
@@ -132169,7 +132296,7 @@ var AcpLiveProjection = class {
       acpSessionId: session3.acpSessionId,
       queue,
       nextSeq: session3.events.length,
-      turn: Math.max(0, ...session3.events.map((entry) => isRecord9(entry.event.data) && typeof entry.event.data.turn === "number" ? entry.event.data.turn : 0)),
+      turn: Math.max(0, ...session3.events.map((entry) => isRecord10(entry.event.data) && typeof entry.event.data.turn === "number" ? entry.event.data.turn : 0)),
       stepOpen: session3.running,
       streamActive: false,
       assistantStreamRevision: 0,
@@ -132228,7 +132355,7 @@ var AcpLiveProjection = class {
       acpSessionId: session3.acpSessionId,
       queue,
       nextSeq: session3.events.length === 0 ? 0 : Math.max(...session3.events.map((entry) => entry.event.seq)) + 1,
-      turn: Math.max(0, ...session3.events.map((entry) => isRecord9(entry.event.data) && typeof entry.event.data.turn === "number" ? entry.event.data.turn : 0)),
+      turn: Math.max(0, ...session3.events.map((entry) => isRecord10(entry.event.data) && typeof entry.event.data.turn === "number" ? entry.event.data.turn : 0)),
       stepOpen: false,
       streamActive: false,
       assistantStreamRevision: 0,
@@ -132266,7 +132393,7 @@ var AcpLiveProjection = class {
     }
   }
   acceptSessionUpdate(follow, params) {
-    const update = isRecord9(params.update) ? params.update : params;
+    const update = isRecord10(params.update) ? params.update : params;
     const kind = string9(update.sessionUpdate) ?? string9(update.type);
     const session3 = this.context.sessions.get(follow.sessionId);
     if (kind === "session_info_update") {
@@ -132275,7 +132402,7 @@ var AcpLiveProjection = class {
       }
       return;
     }
-    if (kind === "model_selection" && isRecord9(update.selected) && update.selected.provider === this.context.backend && typeof update.selected.model === "string") {
+    if (kind === "model_selection" && isRecord10(update.selected) && update.selected.provider === this.context.backend && typeof update.selected.model === "string") {
       this.context.selectedModels.set(follow.sessionId, update.selected);
       this.context.publishProjection(follow.sessionId, "modelSelection", this.context.modelSelectionProjection(follow.sessionId), this.context.nextProjectionSeq());
       return;
@@ -132380,8 +132507,8 @@ var AcpLiveProjection = class {
       const hasLiveContent = follow.stepOpen || follow.streamActive;
       if (!hasLiveContent && Array.isArray(update.catchUp)) {
         for (const item of update.catchUp) {
-          if (!isRecord9(item) || typeof item.method !== "string") continue;
-          const params2 = isRecord9(item.params) ? item.params : {};
+          if (!isRecord10(item) || typeof item.method !== "string") continue;
+          const params2 = isRecord10(item.params) ? item.params : {};
           if (item.method === "session/update") this.acceptSessionUpdate(follow, params2);
         }
       }
@@ -133418,7 +133545,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
         isSeeded: false
       },
       cursor: cursor3,
-      nextTurn: Math.max(0, ...session3.events.map((entry) => isRecord9(entry.event.data) && typeof entry.event.data.turn === "number" ? entry.event.data.turn : 0)) + 1,
+      nextTurn: Math.max(0, ...session3.events.map((entry) => isRecord10(entry.event.data) && typeof entry.event.data.turn === "number" ? entry.event.data.turn : 0)) + 1,
       records,
       hasMore: window2.length > records.length,
       ...session3.running ? { activeTurnId: "cursor-live" } : {},
@@ -135745,7 +135872,7 @@ function record11(value) {
   }
   return value;
 }
-function isRecord10(value) {
+function isRecord11(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function ok3(value) {
@@ -135837,7 +135964,7 @@ async function probeRemoteHostFeatures(client, clientVersion) {
     }
     throw error123;
   }
-  if (!isRecord10(value) || !Array.isArray(value.capabilities) || value.capabilities.length > MAX_REMOTE_CAPABILITY_ENTRIES || value.capabilities.some((capability) => typeof capability !== "string")) {
+  if (!isRecord11(value) || !Array.isArray(value.capabilities) || value.capabilities.length > MAX_REMOTE_CAPABILITY_ENTRIES || value.capabilities.some((capability) => typeof capability !== "string")) {
     throw new ClientModeError("INVALID_MESSAGE", "The remote Host returned invalid transport capabilities.");
   }
   const capabilities = new Set(value.capabilities);
@@ -135927,10 +136054,10 @@ var ClientCodexStreams = class {
       }
     }
     stream.unsubscribe = remote.client.onEvent((event) => {
-      if (event.event === "codex.app.frame" && isRecord10(event.data) && event.data.streamId === value.streamId) {
+      if (event.event === "codex.app.frame" && isRecord11(event.data) && event.data.streamId === value.streamId) {
         this.appendCodexFrame(stream, event.data);
       }
-      if (event.event === "codex.app.stream.closed" && isRecord10(event.data) && event.data.streamId === value.streamId) {
+      if (event.event === "codex.app.stream.closed" && isRecord11(event.data) && event.data.streamId === value.streamId) {
         stream.closed = typeof event.data.reason === "string" ? event.data.reason : "closed";
         stream.wake();
       }
@@ -135957,7 +136084,7 @@ var ClientCodexStreams = class {
     stream.wake();
   };
   appendCodexFrame(stream, data2) {
-    if (!isRecord10(data2) || !isRecord10(data2.frame) || typeof data2.frame.method !== "string") return;
+    if (!isRecord11(data2) || !isRecord11(data2.frame) || typeof data2.frame.method !== "string") return;
     if (stream.frames.length >= 256) {
       stream.closed = "overflow";
     } else {
@@ -144310,7 +144437,7 @@ var ClientControl = class {
         if (typeof value.route !== "string" || !isAllowedPluginRoute(value.route)) {
           throw new ClientModeError("INVALID_MESSAGE", "A valid plugin route is required.");
         }
-        if (!isRecord10(value.body)) throw new ClientModeError("INVALID_MESSAGE", "A plugin route body object is required.");
+        if (!isRecord11(value.body)) throw new ClientModeError("INVALID_MESSAGE", "A plugin route body object is required.");
         return ok3(await this.context.pluginRoute(value.route, value.body, signal));
       }
       if (endpoint === "codex.stream.open") return ok3(await this.context.openCodexStream(payload, signal));
@@ -144359,11 +144486,11 @@ async function readRemoteWorkspaceBaseline(gateway, signal) {
   const iterator = source[Symbol.asyncIterator]();
   try {
     const first2 = await iterator.next();
-    if (first2.done || !isRecord10(first2.value) || first2.value.type !== "baseline" || !isRecord10(first2.value.value) || !Array.isArray(first2.value.value.items)) {
+    if (first2.done || !isRecord11(first2.value) || first2.value.type !== "baseline" || !isRecord11(first2.value.value) || !Array.isArray(first2.value.value.items)) {
       throw new ClientModeError("INVALID_MESSAGE", "The remote Host returned an invalid Workspace baseline.");
     }
     return first2.value.value.items.map((item) => {
-      if (!isRecord10(item) || typeof item.workspaceId !== "string" || typeof item.path !== "string" || typeof item.title !== "string") {
+      if (!isRecord11(item) || typeof item.workspaceId !== "string" || typeof item.path !== "string" || typeof item.title !== "string") {
         throw new ClientModeError("INVALID_MESSAGE", "The remote Host returned an invalid Workspace row.");
       }
       return { workspaceId: item.workspaceId, path: item.path, title: item.title };
@@ -145998,7 +146125,7 @@ function harnessSessionGeneration(version3) {
   const major = Number(match[1]);
   const minor = Number(match[2]);
   const patch = Number(match[3]);
-  return major === 0 && (minor === 1 && patch >= 5 || minor === 2) ? "v3" : "legacy";
+  return major === 0 && (minor > 1 || minor === 1 && patch >= 5) ? "v3" : "legacy";
 }
 async function readHarnessManifestVersion(manifestPath) {
   try {
@@ -146119,15 +146246,15 @@ function normalizeLegacySessionGatewayValue(endpoint, value) {
   return value;
 }
 function normalizeAssistantMessageStreamValue(endpoint, value) {
-  if (endpoint === "session/page" && isRecord11(value)) return { ...value, records: normalizeRecords(value.records) };
-  if (endpoint === "session/follow" && isRecord11(value) && value.type === "snapshot") {
+  if (endpoint === "session/page" && isRecord12(value)) return { ...value, records: normalizeRecords(value.records) };
+  if (endpoint === "session/follow" && isRecord12(value) && value.type === "snapshot") {
     return { ...value, records: normalizeRecords(value.records) };
   }
   if (endpoint === "session/follow") return normalizeEntry(value);
   return value;
 }
 function normalizeFollowFrame(value) {
-  if (!isRecord11(value)) return value;
+  if (!isRecord12(value)) return value;
   if (value.type === "snapshot") {
     return {
       ...value,
@@ -146139,7 +146266,7 @@ function normalizeFollowFrame(value) {
   return normalizeEntry(value);
 }
 function normalizePage(value) {
-  if (!isRecord11(value)) return value;
+  if (!isRecord12(value)) return value;
   return { ...value, records: normalizeRecords(value.records) };
 }
 function normalizeRecords(value) {
@@ -146184,10 +146311,10 @@ function eventTime(value) {
   return typeof value.event.time === "number" && Number.isSafeInteger(value.event.time) ? value.event.time : 0;
 }
 function isEventEntry(value) {
-  return isRecord11(value) && value.type === "event" && isRecord11(value.event);
+  return isRecord12(value) && value.type === "event" && isRecord12(value.event);
 }
 function normalizeHeader(value) {
-  if (!isRecord11(value)) return value;
+  if (!isRecord12(value)) return value;
   const next = {
     ...value,
     version: 3,
@@ -146196,7 +146323,7 @@ function normalizeHeader(value) {
   return next.agentPreset === "code" ? { ...next, agentPreset: "ptc" } : next;
 }
 function normalizeEvent(value) {
-  if (!isRecord11(value)) return value;
+  if (!isRecord12(value)) return value;
   let next = value;
   const type = normalizeEventType(value.type);
   if (type !== value.type) next = { ...next, type };
@@ -146216,7 +146343,7 @@ function normalizeEventType(value) {
   return value;
 }
 function normalizeEventData(type, value) {
-  if (!isRecord11(value)) return value;
+  if (!isRecord12(value)) return value;
   if (type === "assistant/message" && Object.hasOwn(value, "stream") && !Array.isArray(value.stream)) {
     const { stream: _stream, ...rest } = value;
     return rest;
@@ -146233,7 +146360,7 @@ function normalizeEventData(type, value) {
   return value;
 }
 function normalizeRequestHeaderData(value) {
-  if (!isRecord11(value.header)) return value;
+  if (!isRecord12(value.header)) return value;
   const header = normalizeRequestHeader(value.header);
   return header === value.header ? value : { ...value, header };
 }
@@ -146249,7 +146376,7 @@ function normalizeRequestHeader(value) {
       changed = true;
       continue;
     }
-    if (key === "adapterDefaults" && isRecord11(field) && Object.keys(field).length === 0) {
+    if (key === "adapterDefaults" && isRecord12(field) && Object.keys(field).length === 0) {
       changed = true;
       continue;
     }
@@ -146258,12 +146385,12 @@ function normalizeRequestHeader(value) {
   return changed ? next : value;
 }
 function normalizeMessage(value) {
-  if (!isRecord11(value) || !isRecord11(value.source)) return value;
+  if (!isRecord12(value) || !isRecord12(value.source)) return value;
   if (value.source.kind !== "plugin" || value.source.plugin !== "tools-code-mode") return value;
   return { ...value, source: { ...value.source, plugin: "tools-ptc" } };
 }
 function normalizeSurfaceOp(value) {
-  if (!isRecord11(value) || value.op !== "replace") return value;
+  if (!isRecord12(value) || value.op !== "replace") return value;
   const { start, end, ...rest } = value;
   if (start === void 0 && end === void 0) return value;
   return {
@@ -146273,7 +146400,7 @@ function normalizeSurfaceOp(value) {
     ...end === void 0 ? {} : { endSeq: end }
   };
 }
-function isRecord11(value) {
+function isRecord12(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isEventSeq(value) {
@@ -146330,7 +146457,7 @@ var RemoteTypertGateway2 = class {
               }
               return result2;
             } catch (error123) {
-              if (!sharedSignal.aborted && !(isRecord12(error123) && error123.isDSHRemoteError === true)) {
+              if (!sharedSignal.aborted && !(isRecord13(error123) && error123.isDSHRemoteError === true)) {
                 const fallback = this.historyCache.getFallbackUnary(sessionId, endpoint, key, payload);
                 if (fallback !== void 0) return { ok: true, value: fallback };
               }
@@ -146375,11 +146502,11 @@ var RemoteTypertGateway2 = class {
   /** DSH <=0.1.6 cannot persist the 0.1.7 welcome acknowledgement remotely. */
   normalizeLegacyWelcomeSettings(endpoint, payload, result) {
     if (!isLegacyRemoteHost(this.harnessVersion)) return void 0;
-    if (endpoint === "settings/describe" && result.ok && isRecord12(result.value)) {
+    if (endpoint === "settings/describe" && result.ok && isRecord13(result.value)) {
       this.settingsDescribeValue = result.value;
       return this.legacyWelcomeAcknowledged ? { ...result, value: patchWelcomeDescribe(result.value) } : void 0;
     }
-    if (endpoint !== "settings/mutate" || !isRecord12(payload) || !isRecord12(payload.args)) return void 0;
+    if (endpoint !== "settings/mutate" || !isRecord13(payload) || !isRecord13(payload.args)) return void 0;
     const args = payload.args;
     if (args.ns !== WELCOME_NOTICE_NAMESPACE || !isWelcomeNoticeOperation(args.ops)) return void 0;
     const value = patchWelcomeDescribe(this.settingsDescribeValue ?? { namespaces: [] });
@@ -146397,7 +146524,7 @@ var RemoteTypertGateway2 = class {
       try {
         return await this.openRaw(endpoint, payload, signal, sessionId, cached3?.snapshot);
       } catch (error123) {
-        if (cached3 !== void 0 && !signal.aborted && !(isRecord12(error123) && error123.isDSHRemoteError === true)) {
+        if (cached3 !== void 0 && !signal.aborted && !(isRecord13(error123) && error123.isDSHRemoteError === true)) {
           return this.iterateFallbackSnapshot(cached3.snapshot, signal);
         }
         throw error123;
@@ -146429,7 +146556,7 @@ var RemoteTypertGateway2 = class {
     try {
       if (this.frameTransfers === void 0) {
         const description = await this.client.rpc("harness.transport.describe", {}, signal);
-        this.frameTransfers = isRecord12(description) && Array.isArray(description.capabilities) && description.capabilities.includes("harness.remote.stream.transfer.v1");
+        this.frameTransfers = isRecord13(description) && Array.isArray(description.capabilities) && description.capabilities.includes("harness.remote.stream.transfer.v1");
       }
       signal.throwIfAborted();
       await this.client.rpc("harness.remote.stream.open", {
@@ -146489,11 +146616,11 @@ var RemoteTypertGateway2 = class {
         },
         upstreamController.signal
       ).catch(() => void 0);
-      if (!backfilled?.ok || !isRecord12(backfilled.value) || !Array.isArray(backfilled.value.records)) {
+      if (!backfilled?.ok || !isRecord13(backfilled.value) || !Array.isArray(backfilled.value.records)) {
         return void 0;
       }
       const records = backfilled.value.records.filter(
-        (record16) => isRecord12(record16) && isRecord12(record16.event) && typeof record16.event.seq === "number" && record16.event.seq > fromExclusive && record16.event.seq <= toInclusive
+        (record16) => isRecord13(record16) && isRecord13(record16.event) && typeof record16.event.seq === "number" && record16.event.seq > fromExclusive && record16.event.seq <= toInclusive
       );
       if (records.length !== missingCount) return void 0;
       for (let index = 0; index < records.length; index += 1) {
@@ -146510,7 +146637,7 @@ var RemoteTypertGateway2 = class {
         const next = await upstreamIterator.next();
         if (next.done) break;
         const item = next.value;
-        if (isRecord12(item) && item.type === "snapshot") {
+        if (isRecord13(item) && item.type === "snapshot") {
           const upstreamCursor = typeof item.cursor === "number" ? item.cursor : lastCursor;
           if (upstreamCursor < lastCursor) {
             this.historyCache.recordFollowSnapshot(this.client, sessionId, item);
@@ -146519,7 +146646,7 @@ var RemoteTypertGateway2 = class {
           }
           if (Array.isArray(item.records)) {
             const newerRecords = item.records.filter(
-              (record16) => isRecord12(record16) && isRecord12(record16.event) && typeof record16.event.seq === "number" && record16.event.seq > lastCursor
+              (record16) => isRecord13(record16) && isRecord13(record16.event) && typeof record16.event.seq === "number" && record16.event.seq > lastCursor
             );
             for (const record16 of newerRecords) {
               if (record16.event.seq <= lastCursor) continue;
@@ -146553,8 +146680,8 @@ var RemoteTypertGateway2 = class {
               yield missing;
             }
           }
-          if (isRecord12(item.projections) && isRecord12(item.projections.values)) {
-            const cachedProjections = isRecord12(cachedSnapshot.projections) && isRecord12(cachedSnapshot.projections.values) ? cachedSnapshot.projections.values : void 0;
+          if (isRecord13(item.projections) && isRecord13(item.projections.values)) {
+            const cachedProjections = isRecord13(cachedSnapshot.projections) && isRecord13(cachedSnapshot.projections.values) ? cachedSnapshot.projections.values : void 0;
             const asOfSeq = typeof item.projections.asOfSeq === "number" ? item.projections.asOfSeq : lastCursor;
             for (const [key, value] of Object.entries(item.projections.values)) {
               if (cachedProjections === void 0 || JSON.stringify(cachedProjections[key]) !== JSON.stringify(value)) {
@@ -146562,8 +146689,8 @@ var RemoteTypertGateway2 = class {
               }
             }
           }
-          if (isRecord12(item.assistantStream)) {
-            const cachedAssistant = isRecord12(cachedSnapshot.assistantStream) ? cachedSnapshot.assistantStream : void 0;
+          if (isRecord13(item.assistantStream)) {
+            const cachedAssistant = isRecord13(cachedSnapshot.assistantStream) ? cachedSnapshot.assistantStream : void 0;
             const hasActiveStream = item.assistantStream.active === true || item.assistantStream.message != null || Array.isArray(item.assistantStream.entries) && item.assistantStream.entries.length > 0;
             const cachedHadActiveStream = cachedAssistant !== void 0 && (cachedAssistant.active === true || cachedAssistant.message != null || Array.isArray(cachedAssistant.entries) && cachedAssistant.entries.length > 0);
             if (hasActiveStream || cachedHadActiveStream) {
@@ -146578,7 +146705,7 @@ var RemoteTypertGateway2 = class {
           }
           continue;
         }
-        if (isRecord12(item) && item.type === "event" && isRecord12(item.event) && typeof item.event.seq === "number") {
+        if (isRecord13(item) && item.type === "event" && isRecord13(item.event) && typeof item.event.seq === "number") {
           if (item.event.seq <= lastCursor) continue;
           if (item.event.seq > lastCursor + 1) {
             const recovered = await backfillRange(lastCursor, item.event.seq - 1);
@@ -146597,7 +146724,7 @@ var RemoteTypertGateway2 = class {
           yield item;
           continue;
         }
-        if (isRecord12(item) && item.type === "assistant-stream" && isRecord12(item.frame)) {
+        if (isRecord13(item) && item.type === "assistant-stream" && isRecord13(item.frame)) {
           yield {
             ...item,
             frame: {
@@ -146611,7 +146738,7 @@ var RemoteTypertGateway2 = class {
       }
     } catch (error123) {
       if (signal.aborted) return;
-      if (resyncRequired || isRecord12(error123) && error123.isDSHRemoteError === true) throw error123;
+      if (resyncRequired || isRecord13(error123) && error123.isDSHRemoteError === true) throw error123;
       if (this.deferStreamDisconnect) {
         await new Promise((resolve11) => signal.addEventListener("abort", () => resolve11(), { once: true }));
         return;
@@ -146640,7 +146767,7 @@ var RemoteTypertGateway2 = class {
           const descriptor = frame.transfer;
           try {
             const decoded = await this.readTransferred(descriptor, transferSignal);
-            if (!isRecord12(decoded) || decoded.streamId !== streamId || decoded.hasValue !== true || Object.hasOwn(decoded, "transfer")) {
+            if (!isRecord13(decoded) || decoded.streamId !== streamId || decoded.hasValue !== true || Object.hasOwn(decoded, "transfer")) {
               throw new Error("Invalid Harness Remote transferred stream frame");
             }
             frame = decoded;
@@ -146653,9 +146780,9 @@ var RemoteTypertGateway2 = class {
         transferSignal.throwIfAborted();
         const value = frame.value;
         const normalized = this.compatibility === "legacy-to-v3" ? normalizeLegacySessionGatewayValue(endpoint, value) : normalizeAssistantMessageStreamValue(endpoint, value);
-        if (endpoint === "session/follow" && isRecord12(normalized)) {
+        if (endpoint === "session/follow" && isRecord13(normalized)) {
           if (normalized.type === "snapshot") {
-            if (resolvedSessionId.length === 0 && isRecord12(normalized.header) && typeof normalized.header.id === "string") {
+            if (resolvedSessionId.length === 0 && isRecord13(normalized.header) && typeof normalized.header.id === "string") {
               resolvedSessionId = normalized.header.id;
             }
             this.historyCache.recordFollowSnapshot(this.client, resolvedSessionId, normalized);
@@ -146680,7 +146807,7 @@ var RemoteTypertGateway2 = class {
   }
   async deferDisconnect(error123, disconnected, signal) {
     if (!this.deferStreamDisconnect || !disconnected || signal.aborted) return;
-    if (isRecord12(error123) && error123.isDSHRemoteError === true) return;
+    if (isRecord13(error123) && error123.isDSHRemoteError === true) return;
     await new Promise((resolve11) => signal.addEventListener("abort", () => resolve11(), { once: true }));
   }
   async callTransferred(encoded, signal) {
@@ -146816,16 +146943,16 @@ function routeStreamEvent(event, streamId, queue) {
     queue.fail(remoteFailure({
       code: typeof failure6?.code === "string" ? failure6.code : "internal",
       message: typeof failure6?.message === "string" ? failure6.message : "The remote Harness stream failed.",
-      details: isRecord12(failure6?.details) ? failure6.details : {}
+      details: isRecord13(failure6?.details) ? failure6.details : {}
     }));
   } else {
     queue.close();
   }
 }
 function parseRpcResult(value) {
-  if (!isRecord12(value)) throw new Error("The remote Host returned an invalid Gateway result.");
+  if (!isRecord13(value)) throw new Error("The remote Host returned an invalid Gateway result.");
   if (value.ok === true) return Object.hasOwn(value, "value") ? { ok: true, value: value.value } : { ok: true };
-  if (value.ok !== false || !isRecord12(value.error) || typeof value.error.code !== "string" || typeof value.error.message !== "string" || !isRecord12(value.error.details)) {
+  if (value.ok !== false || !isRecord13(value.error) || typeof value.error.code !== "string" || typeof value.error.message !== "string" || !isRecord13(value.error.details)) {
     throw new Error("The remote Host returned an invalid Gateway failure.");
   }
   return {
@@ -146861,10 +146988,10 @@ function base64ToBytes2(value) {
 }
 function normalizeWorkspaceBinaryResult(endpoint, value) {
   if (endpoint !== "workspaceFiles/readBytes" && endpoint !== "officeToPdf/render") return value;
-  if (!isRecord12(value) || typeof value.data !== "string") return value;
+  if (!isRecord13(value) || typeof value.data !== "string") return value;
   return { ...value, data: base64ToBytes2(value.data) };
 }
-function isRecord12(value) {
+function isRecord13(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function hasErrorCode(error123, code) {
@@ -146877,23 +147004,23 @@ function isLegacyRemoteHost(version3) {
   return Number(match[1]) === 0 && Number(match[2]) === 1 && Number(match[3]) < 7;
 }
 function isWelcomeNoticeOperation(value) {
-  return Array.isArray(value) && value.some((operation) => isRecord12(operation) && operation.op === "set" && Array.isArray(operation.path) && operation.path.length === 1 && operation.path[0] === WELCOME_NOTICE_FIELD && operation.value === WELCOME_NOTICE_VERSION);
+  return Array.isArray(value) && value.some((operation) => isRecord13(operation) && operation.op === "set" && Array.isArray(operation.path) && operation.path.length === 1 && operation.path[0] === WELCOME_NOTICE_FIELD && operation.value === WELCOME_NOTICE_VERSION);
 }
 function patchWelcomeDescribe(value) {
   if (!Array.isArray(value.namespaces)) return value;
   const namespaces = value.namespaces.map((namespace) => {
-    if (!isRecord12(namespace) || namespace.ns !== WELCOME_NOTICE_NAMESPACE) return namespace;
-    const current = isRecord12(namespace.value) ? namespace.value : {};
+    if (!isRecord13(namespace) || namespace.ns !== WELCOME_NOTICE_NAMESPACE) return namespace;
+    const current = isRecord13(namespace.value) ? namespace.value : {};
     return { ...namespace, value: { ...current, [WELCOME_NOTICE_FIELD]: WELCOME_NOTICE_VERSION } };
   });
   return { ...value, namespaces };
 }
 function normalizeProjectionResult(endpoint, value) {
-  if (endpoint !== "session/projections" || !isRecord12(value) || value.kind !== void 0) return value;
-  return Number.isSafeInteger(value.asOfSeq) && isRecord12(value.values) ? { ...value, kind: "sequenced" } : value;
+  if (endpoint !== "session/projections" || !isRecord13(value) || value.kind !== void 0) return value;
+  return Number.isSafeInteger(value.asOfSeq) && isRecord13(value.values) ? { ...value, kind: "sequenced" } : value;
 }
 function normalizeThemeSettingsResult(endpoint, result) {
-  if (!result.ok || !isRecord12(result.value)) return result;
+  if (!result.ok || !isRecord13(result.value)) return result;
   const value = result.value;
   if (endpoint === "settings/describe" && Array.isArray(value.namespaces)) {
     const original = value.namespaces;
@@ -146907,7 +147034,7 @@ function normalizeThemeSettingsResult(endpoint, result) {
   return result;
 }
 function normalizeThemeNamespace(namespace) {
-  if (!isRecord12(namespace) || namespace.ns !== "ui-theme" || !isRecord12(namespace.value)) return namespace;
+  if (!isRecord13(namespace) || namespace.ns !== "ui-theme" || !isRecord13(namespace.value)) return namespace;
   const section = namespace.value;
   const defaults = {
     codeFontSize: 11,
@@ -149697,13 +149824,13 @@ var TerminalCarrierCompat = class {
       try {
         for await (const value of source) {
           if (lifetime.aborted) break;
-          if (isRecord13(value) && value.type === "ack") {
+          if (isRecord14(value) && value.type === "ack") {
             const pending = entry.pending.get(Number(value.sequence));
             if (!pending) throw new RpcError("INVALID_MESSAGE", "Unexpected terminal input acknowledgement.");
             entry.pending.delete(Number(value.sequence));
             if (value.refusal) pending.reject(new RpcError("PERMISSION_DENIED", "Terminal input was refused."));
             else pending.resolve();
-          } else if (isRecord13(value) && (value.type === "snapshot" || value.type === "state") && isRecord13(value.info)) {
+          } else if (isRecord14(value) && (value.type === "snapshot" || value.type === "state") && isRecord14(value.info)) {
             entry.writable = value.writable === true;
             yield { ...value, info: { ...value.info, ...entry.writable ? { controllerId: args.attachmentId } : {} } };
           } else yield value;
@@ -149777,7 +149904,7 @@ async function openRemoteTerminal(target4, payload, signal, uplink) {
     try {
       for await (const value of source) {
         if (lifetime.aborted) break;
-        if (isRecord13(value) && (value.type === "snapshot" || value.type === "state") && isRecord13(value.info)) {
+        if (isRecord14(value) && (value.type === "snapshot" || value.type === "state") && isRecord14(value.info)) {
           writable = value.info.controllerId === attachmentId;
           output3.push({ ...value, writable });
           if (value.type === "snapshot") startInput();
@@ -149825,7 +149952,7 @@ async function openRemoteTerminal(target4, payload, signal, uplink) {
     }
   })();
 }
-function isRecord13(value) {
+function isRecord14(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -149988,14 +150115,14 @@ var TypertGatewaySwitch = class {
     if (normalized !== void 0) return normalized;
     const source = error123 instanceof Error ? error123 : new Error("The Harness Gateway rejected the request.");
     const code = "code" in source && typeof source.code === "string" ? source.code : "internal";
-    const details2 = "details" in source && isRecord14(source.details) ? source.details : {};
+    const details2 = "details" in source && isRecord15(source.details) ? source.details : {};
     return { code, message: source.message, details: details2 };
   }
 };
 function workspaceConnectionResult(endpoint, result) {
   if (endpoint === "terminal/environment" && result.ok) return { ...result, value: normalizeTerminalEnvironment(endpoint, result.value) };
   if (endpoint !== "workspaceFiles/readBytes" && endpoint !== "officeToPdf/render") return result;
-  if (!result.ok || !isRecord14(result.value) || !(result.value.data instanceof Uint8Array)) return result;
+  if (!result.ok || !isRecord15(result.value) || !(result.value.data instanceof Uint8Array)) return result;
   return {
     ...result,
     value: { ...result.value, data: null },
@@ -150044,7 +150171,7 @@ function requestFromCarrier(endpoint, payload, signal) {
   if (segments.length !== 2 || segments.some((segment) => segment.length === 0)) {
     throw new Error("The Harness Gateway endpoint is invalid.");
   }
-  if (!isRecord14(payload) || !isRecord14(payload.args)) {
+  if (!isRecord15(payload) || !isRecord15(payload.args)) {
     throw new Error("The Harness Gateway payload is invalid.");
   }
   return { namespace: segments[0], method: segments[1], args: payload.args, signal };
@@ -150059,11 +150186,11 @@ function isLocalOnlyEndpoint(endpoint) {
 function isRemoteCommandMethod(method) {
   return REMOTE_COMMAND_METHODS.includes(method);
 }
-function isRecord14(value) {
+function isRecord15(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function normalizeTerminalEnvironment(endpoint, value) {
-  if (endpoint !== "terminal/environment" || !isRecord14(value) || value.maxBufferedBytes !== void 0) return value;
+  if (endpoint !== "terminal/environment" || !isRecord15(value) || value.maxBufferedBytes !== void 0) return value;
   return { ...value, maxBufferedBytes: 256 * 1024 };
 }
 
@@ -153953,15 +154080,15 @@ function decodeCanonicalBase64(value) {
   }
   return decoded;
 }
-function isRecord15(value) {
+function isRecord16(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function safeErrorCode2(error123) {
-  if (isRecord15(error123) && typeof error123.code === "string") return error123.code;
+  if (isRecord16(error123) && typeof error123.code === "string") return error123.code;
   return "UNKNOWN";
 }
 function safeMethod(input5) {
-  return isRecord15(input5) && typeof input5.method === "string" ? input5.method : "invalid";
+  return isRecord16(input5) && typeof input5.method === "string" ? input5.method : "invalid";
 }
 function concatChunks(chunks, totalBytes) {
   const output3 = new Uint8Array(totalBytes);
@@ -154516,14 +154643,14 @@ var CodexRemoteDomain = class {
       if (codexPermissionPresetFromResponse(result) !== params.permissionPreset) {
         await this.callUpstream("thread/settings/update", { threadId, ...settings });
         assertCurrent();
-        result = { ...isRecord16(result) ? result : {}, ...settings, sandbox: settings.sandboxPolicy };
+        result = { ...isRecord17(result) ? result : {}, ...settings, sandbox: settings.sandboxPolicy };
       }
     }
     await this.publishPermission(threadId, result);
     return result;
   }
   async publishPermission(threadId, value) {
-    const source = isRecord16(value) ? value : {};
+    const source = isRecord17(value) ? value : {};
     const threadSettings = { approvalPolicy: source.approvalPolicy, sandboxPolicy: source.sandboxPolicy ?? source.sandbox };
     await this.handleInbound({ kind: "notification", method: "thread/settings/updated", params: { threadId, threadSettings } });
   }
@@ -154612,7 +154739,7 @@ var CodexRemoteDomain = class {
       if (legacyThread === void 0 || legacyThread.id !== threadId || !Array.isArray(legacyThread.turns)) {
         throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid Thread history.");
       }
-      if (legacyThread.turns.some((turn) => !isRecord16(turn) || typeof turn.id !== "string" || !Array.isArray(turn.items) || turn.items.some((item) => !isRecord16(item)))) {
+      if (legacyThread.turns.some((turn) => !isRecord17(turn) || typeof turn.id !== "string" || !Array.isArray(turn.items) || turn.items.some((item) => !isRecord17(item)))) {
         throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned invalid Thread history content.");
       }
       return legacyThread;
@@ -154646,17 +154773,17 @@ var CodexRemoteDomain = class {
         }
         throw error123;
       }
-      if (!isRecord16(result) || !Array.isArray(result.data)) {
+      if (!isRecord17(result) || !Array.isArray(result.data)) {
         throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid Turn page.");
       }
       const pageResult = result;
       const pageTurns = await Promise.all(result.data.map(async (rawTurn) => {
-        if (!isRecord16(rawTurn) || typeof rawTurn.id !== "string" || rawTurn.id.length === 0 || rawTurn.itemsView === "full" && !Array.isArray(rawTurn.items)) {
+        if (!isRecord17(rawTurn) || typeof rawTurn.id !== "string" || rawTurn.id.length === 0 || rawTurn.itemsView === "full" && !Array.isArray(rawTurn.items)) {
           throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid history Turn.");
         }
         const inlineFull = rawTurn.itemsView === "full" || rawTurn.itemsView === void 0 && itemsView === "full" && Array.isArray(rawTurn.items);
         const items = inlineFull ? rawTurn.items : await this.readThreadItems(threadId, rawTurn.id);
-        if (items.some((item) => !isRecord16(item))) {
+        if (items.some((item) => !isRecord17(item))) {
           throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid history Item.");
         }
         return { ...rawTurn, items };
@@ -154678,11 +154805,11 @@ var CodexRemoteDomain = class {
         sortDirection: "asc",
         ...cursor3 === void 0 ? {} : { cursor: cursor3 }
       });
-      if (!isRecord16(result) || !Array.isArray(result.data)) {
+      if (!isRecord17(result) || !Array.isArray(result.data)) {
         throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid Item page.");
       }
       for (const entry of result.data) {
-        if (!isRecord16(entry) || !isRecord16(entry.item)) {
+        if (!isRecord17(entry) || !isRecord17(entry.item)) {
           throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid history Item.");
         }
         items.push(entry.item);
@@ -154750,7 +154877,7 @@ var CodexRemoteDomain = class {
     return [...this.peers.values()].some((peer) => peer.hasThreadSubscription(threadId));
   }
   resolveUpstreamApproval(params) {
-    if (!isRecord16(params) || typeof params.requestId !== "string" && typeof params.requestId !== "number") return;
+    if (!isRecord17(params) || typeof params.requestId !== "string" && typeof params.requestId !== "number") return;
     for (const [handle, approval] of this.approvals) {
       if (approval.upstreamId === params.requestId) this.approvals.delete(handle);
     }
@@ -155046,8 +155173,8 @@ function findImageBlock(value, attachmentId) {
     }
     return void 0;
   }
-  if (!isRecord16(value)) return void 0;
-  if (value.type === "image" && isRecord16(value.attachment) && value.attachment.attachmentId === attachmentId && typeof value.data === "string") {
+  if (!isRecord17(value)) return void 0;
+  if (value.type === "image" && isRecord17(value.attachment) && value.attachment.attachmentId === attachmentId && typeof value.data === "string") {
     return { attachment: value.attachment, data: value.data };
   }
   for (const child of Object.values(value)) {
@@ -155072,7 +155199,7 @@ function macOSCodexBinaryCandidates(userHome) {
     const codexCli = join12(chatGptApp, "Contents", "Resources", "codex-cli");
     try {
       const manifest = JSON.parse(readFileSync4(join12(codexCli, "codex-package.json"), "utf8"));
-      if (!isRecord16(manifest) || typeof manifest.entrypoint !== "string" || manifest.entrypoint.length === 0) {
+      if (!isRecord17(manifest) || typeof manifest.entrypoint !== "string" || manifest.entrypoint.length === 0) {
         return [];
       }
       const candidate = join12(codexCli, manifest.entrypoint);
@@ -155106,24 +155233,24 @@ function windowsBundledCodexCandidates(userHome) {
   }
 }
 function parseCallEnvelope(input5) {
-  if (!isRecord16(input5) || typeof input5.method !== "string" || !("params" in input5) || Object.keys(input5).some((key) => key !== "method" && key !== "params")) {
+  if (!isRecord17(input5) || typeof input5.method !== "string" || !("params" in input5) || Object.keys(input5).some((key) => key !== "method" && key !== "params")) {
     throw new RpcError("INVALID_MESSAGE", "The Codex call envelope is invalid.");
   }
   return { method: input5.method, params: input5.params };
 }
 function parseRespond(input5) {
-  if (!isRecord16(input5) || typeof input5.requestHandle !== "string" || !["accept", "decline", "cancel"].includes(String(input5.decision)) || Object.keys(input5).some((key) => key !== "requestHandle" && key !== "decision")) {
+  if (!isRecord17(input5) || typeof input5.requestHandle !== "string" || !["accept", "decline", "cancel"].includes(String(input5.decision)) || Object.keys(input5).some((key) => key !== "requestHandle" && key !== "decision")) {
     throw new RpcError("INVALID_MESSAGE", "The Codex approval response is invalid.");
   }
   return input5;
 }
 function accountCanRun(result) {
-  if (!isRecord16(result) || typeof result.requiresOpenaiAuth !== "boolean") return false;
-  return result.requiresOpenaiAuth === false || isRecord16(result.account);
+  if (!isRecord17(result) || typeof result.requiresOpenaiAuth !== "boolean") return false;
+  return result.requiresOpenaiAuth === false || isRecord17(result.account);
 }
 function sanitizeAccount(result) {
-  if (!isRecord16(result)) throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned invalid account state.");
-  const account = isRecord16(result.account) ? result.account : void 0;
+  if (!isRecord17(result)) throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned invalid account state.");
+  const account = isRecord17(result.account) ? result.account : void 0;
   return {
     authenticated: account !== void 0 || result.requiresOpenaiAuth === false,
     requiresOpenaiAuth: result.requiresOpenaiAuth === true,
@@ -155136,11 +155263,11 @@ function sanitizeAccount(result) {
   };
 }
 function sanitizeThreadList(result) {
-  if (!isRecord16(result) || !Array.isArray(result.data)) {
+  if (!isRecord17(result) || !Array.isArray(result.data)) {
     throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid thread list.");
   }
   const data2 = result.data.flatMap((value) => {
-    if (!isRecord16(value) || typeof value.id !== "string") return [];
+    if (!isRecord17(value) || typeof value.id !== "string") return [];
     return [{
       id: value.id,
       ...typeof value.sessionId === "string" ? { sessionId: value.sessionId } : {},
@@ -155152,7 +155279,7 @@ function sanitizeThreadList(result) {
       ...typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) ? { updatedAt: value.updatedAt } : {},
       ...typeof value.archived === "boolean" ? { archived: value.archived } : {},
       ...typeof value.isPinned === "boolean" ? { isPinned: value.isPinned } : {},
-      ...isRecord16(value.status) ? { status: value.status } : {}
+      ...isRecord17(value.status) ? { status: value.status } : {}
     }];
   });
   return {
@@ -155162,18 +155289,18 @@ function sanitizeThreadList(result) {
   };
 }
 function filterThreadListByWorkspaceAuthority(result, authority) {
-  if (!isRecord16(result) || !Array.isArray(result.data)) {
+  if (!isRecord17(result) || !Array.isArray(result.data)) {
     throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid thread list.");
   }
   return {
     ...result,
-    data: result.data.map((record16) => isRecord16(record16) ? record16 : void 0).filter((thread) => thread !== void 0 && isThreadAllowedByWorkspaceAuthority(thread, authority))
+    data: result.data.map((record16) => isRecord17(record16) ? record16 : void 0).filter((thread) => thread !== void 0 && isThreadAllowedByWorkspaceAuthority(thread, authority))
   };
 }
 function sanitizeProject(value) {
-  if (!isRecord16(value) || typeof value.id !== "string" || typeof value.name !== "string") return void 0;
+  if (!isRecord17(value) || typeof value.id !== "string" || typeof value.name !== "string") return void 0;
   const roots = Array.isArray(value.roots) ? value.roots.flatMap((root2) => {
-    const path = isRecord16(root2) && typeof root2.path === "string" && root2.path.length > 0 ? root2.path : void 0;
+    const path = isRecord17(root2) && typeof root2.path === "string" && root2.path.length > 0 ? root2.path : void 0;
     return path === void 0 || !isAbsolute6(path) ? [] : [{ path }];
   }) : [];
   if (roots.length === 0) return void 0;
@@ -155187,7 +155314,7 @@ function sanitizeProject(value) {
   };
 }
 function sanitizeProjectList(result) {
-  if (!isRecord16(result) || !Array.isArray(result.data)) {
+  if (!isRecord17(result) || !Array.isArray(result.data)) {
     throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid project list.");
   }
   const data2 = result.data.flatMap((value) => sanitizeProject(value) ?? []);
@@ -155197,7 +155324,7 @@ function sanitizeProjectList(result) {
   };
 }
 function sanitizeProjectCreate(result) {
-  const project2 = isRecord16(result) ? sanitizeProject(result.project) : void 0;
+  const project2 = isRecord17(result) ? sanitizeProject(result.project) : void 0;
   if (project2 === void 0) {
     throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid created project.");
   }
@@ -155229,23 +155356,23 @@ function codexDirectoryCrumbs(root2, path) {
   return crumbs2;
 }
 function extractThread(result) {
-  return isRecord16(result) && isRecord16(result.thread) ? result.thread : void 0;
+  return isRecord17(result) && isRecord17(result.thread) ? result.thread : void 0;
 }
 function extractTurnId(result) {
-  if (!isRecord16(result)) return void 0;
+  if (!isRecord17(result)) return void 0;
   if (typeof result.turnId === "string" && result.turnId.length > 0) return result.turnId;
-  if (isRecord16(result.turn) && typeof result.turn.id === "string" && result.turn.id.length > 0) return result.turn.id;
+  if (isRecord17(result.turn) && typeof result.turn.id === "string" && result.turn.id.length > 0) return result.turn.id;
   return void 0;
 }
 function extractThreadId(params) {
-  if (!isRecord16(params)) return void 0;
+  if (!isRecord17(params)) return void 0;
   if (typeof params.threadId === "string") return params.threadId;
-  if (isRecord16(params.thread) && typeof params.thread.id === "string") return params.thread.id;
-  if (isRecord16(params.turn) && typeof params.turn.threadId === "string") return params.turn.threadId;
+  if (isRecord17(params.thread) && typeof params.thread.id === "string") return params.thread.id;
+  if (isRecord17(params.turn) && typeof params.turn.threadId === "string") return params.turn.threadId;
   return void 0;
 }
 function isTerminalThreadStatus(params) {
-  if (!isRecord16(params) || !isRecord16(params.status) || typeof params.status.type !== "string") return false;
+  if (!isRecord17(params) || !isRecord17(params.status) || typeof params.status.type !== "string") return false;
   return params.status.type !== "active";
 }
 function optionalInteger3(value) {
@@ -155287,13 +155414,13 @@ function mapCodexImageInputs(params) {
   return {
     ...params,
     input: params.input.map((value) => {
-      if (!isRecord16(value) || value.type !== "image" || typeof value.mediaType !== "string" || typeof value.data !== "string") return value;
+      if (!isRecord17(value) || value.type !== "image" || typeof value.mediaType !== "string" || typeof value.data !== "string") return value;
       return { type: "image", url: `data:${value.mediaType};base64,${value.data}` };
     })
   };
 }
 function sanitizeApprovalParams(params, requestHandle) {
-  if (!isRecord16(params)) return { requestHandle };
+  if (!isRecord17(params)) return { requestHandle };
   const safe = { ...params };
   delete safe.proposedExecpolicyAmendment;
   delete safe.additionalPermissions;
@@ -155334,7 +155461,7 @@ function isProjectListFallbackError(error123) {
 function canTryNextBinary(error123) {
   return !(error123 instanceof RpcError) || !["CODEX_AUTH_REQUIRED", "CODEX_CLOSED"].includes(error123.code);
 }
-function isRecord16(value) {
+function isRecord17(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function maskId(value) {
@@ -156146,8 +156273,8 @@ var WorkspaceBridge = class {
   }
 };
 function argsOf2(payload) {
-  const value = isRecord17(payload) ? payload : {};
-  return isRecord17(value.args) ? value.args : value;
+  const value = isRecord18(payload) ? payload : {};
+  return isRecord18(value.args) ? value.args : value;
 }
 function toolScope(endpoint, args) {
   const session3 = args.agentId ?? args.sessionId;
@@ -156157,13 +156284,13 @@ function toolScope(endpoint, args) {
   }
   return session3;
 }
-function isRecord17(value) {
+function isRecord18(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function byteOrLineRange(args) {
-  const options = isRecord17(args.options) ? args.options : void 0;
-  if (options !== void 0 && isRecord17(options.range)) return options.range;
-  return isRecord17(args.range) ? args.range : args;
+  const options = isRecord18(args.options) ? args.options : void 0;
+  if (options !== void 0 && isRecord18(options.range)) return options.range;
+  return isRecord18(args.range) ? args.range : args;
 }
 function readOffset(args) {
   const range = byteOrLineRange(args);
@@ -157055,15 +157182,15 @@ function decodeCanonicalBase642(value) {
   }
   return decoded;
 }
-function isRecord18(value) {
+function isRecord19(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function safeErrorCode3(error123) {
-  if (isRecord18(error123) && typeof error123.code === "string") return error123.code;
+  if (isRecord19(error123) && typeof error123.code === "string") return error123.code;
   return "UNKNOWN";
 }
 function safeMethod2(input5) {
-  return isRecord18(input5) && typeof input5.method === "string" ? input5.method : "invalid";
+  return isRecord19(input5) && typeof input5.method === "string" ? input5.method : "invalid";
 }
 function concatChunks2(chunks, totalBytes) {
   const output3 = new Uint8Array(totalBytes);
@@ -157470,7 +157597,7 @@ var AcpRemoteGateway = class {
       const requested = typeof call.params.backend === "string" ? call.params.backend : selected ?? this.defaultBackend();
       if (selected !== void 0 && selected !== requested) throw new RpcError("INVALID_MESSAGE", "The ACP session backend does not match.");
       this.requireAcp(requested);
-      if (Array.isArray(call.params.prompt) && call.params.prompt.some((part) => isRecord19(part) && part.type === "image") && requested !== "antigravity" && requested !== "hermes") throw new RpcError("METHOD_NOT_ALLOWED", "This ACP backend does not accept image prompts.");
+      if (Array.isArray(call.params.prompt) && call.params.prompt.some((part) => isRecord20(part) && part.type === "image") && requested !== "antigravity" && requested !== "hermes") throw new RpcError("METHOD_NOT_ALLOWED", "This ACP backend does not accept image prompts.");
       this.sessionBackends.set(sessionId, requested);
     }
     if (call.method === "session/load") {
@@ -157596,7 +157723,7 @@ var AcpRemoteGateway = class {
       const result = await task.client.call("session/prompt", params);
       await this.inboundChain;
       if (!current()) return;
-      const stopReason = isRecord19(result) && typeof result.stopReason === "string" ? result.stopReason : "end_turn";
+      const stopReason = isRecord20(result) && typeof result.stopReason === "string" ? result.stopReason : "end_turn";
       const catchUp = takeTurnCatchUp(this.turnCatchUp, sessionId);
       this.logger.info("ACP prompt finished", {
         sessionId: shortSessionId(sessionId),
@@ -158039,7 +158166,7 @@ var AcpRemoteGateway = class {
       await peer.publishInbound(sessionId, {
         method: message.method,
         params: {
-          ...isRecord19(message.params) ? message.params : {},
+          ...isRecord20(message.params) ? message.params : {},
           requestHandle,
           sessionId,
           upstreamMethod: message.method
@@ -158067,8 +158194,8 @@ var AcpRemoteGateway = class {
   recordTurnCatchUp(sessionId, frame) {
     const list2 = this.turnCatchUp.get(sessionId);
     if (list2 === void 0 || frame.method !== "session/update") return;
-    const params = isRecord19(frame.params) ? frame.params : void 0;
-    const update = params !== void 0 && isRecord19(params.update) ? params.update : params;
+    const params = isRecord20(frame.params) ? frame.params : void 0;
+    const update = params !== void 0 && isRecord20(params.update) ? params.update : params;
     const kind = update !== void 0 && typeof update.sessionUpdate === "string" ? update.sessionUpdate : void 0;
     if (kind === void 0 || !CATCH_UP_SESSION_UPDATES.has(kind)) return;
     list2.push({ method: frame.method, params: frame.params });
@@ -158241,11 +158368,11 @@ var AcpRemoteGateway = class {
     for (let page = 0; page < 100; page++) {
       const result = await client.call("session/list", { ...cwd2 ? { cwd: cwd2 } : {}, ...cursor3 ? { cursor: cursor3 } : {} });
       assertCurrent();
-      if (!isRecord19(result) || !Array.isArray(result.sessions) || result.nextCursor != null && (typeof result.nextCursor !== "string" || result.nextCursor.length === 0)) {
+      if (!isRecord20(result) || !Array.isArray(result.sessions) || result.nextCursor != null && (typeof result.nextCursor !== "string" || result.nextCursor.length === 0)) {
         throw new RpcError("INVALID_MESSAGE", "The ACP session catalog response is invalid.");
       }
       for (const item of result.sessions) {
-        if (!isRecord19(item) || typeof item.sessionId !== "string" || typeof item.cwd !== "string") continue;
+        if (!isRecord20(item) || typeof item.sessionId !== "string" || typeof item.cwd !== "string") continue;
         const canonical2 = await this.requireExistingDirectory(item.cwd).catch(() => void 0);
         assertCurrent();
         if (!canonical2 || cwd2 && canonical2 !== cwd2) continue;
@@ -158342,24 +158469,24 @@ var AcpRemoteGateway = class {
   }
 };
 function parseCallEnvelope2(input5) {
-  if (!isRecord19(input5) || typeof input5.method !== "string") {
+  if (!isRecord20(input5) || typeof input5.method !== "string") {
     throw new RpcError("INVALID_MESSAGE", "The Cursor call envelope is invalid.");
   }
   return { method: input5.method, params: input5.params ?? {} };
 }
 function parseRespondEnvelope(input5) {
-  if (!isRecord19(input5) || typeof input5.requestHandle !== "string" || input5.requestHandle.length === 0 || Object.keys(input5).some((key) => !["requestHandle", "decision", "result"].includes(key)) || typeof input5.decision !== "string" || !["allow-once", "reject-once", "cancel"].includes(input5.decision)) {
+  if (!isRecord20(input5) || typeof input5.requestHandle !== "string" || input5.requestHandle.length === 0 || Object.keys(input5).some((key) => !["requestHandle", "decision", "result"].includes(key)) || typeof input5.decision !== "string" || !["allow-once", "reject-once", "cancel"].includes(input5.decision)) {
     throw new RpcError("INVALID_MESSAGE", "The ACP respond envelope is invalid.");
   }
   return input5;
 }
 function permissionOptions(params) {
-  if (!isRecord19(params) || !Array.isArray(params.options) || params.options.length === 0) {
+  if (!isRecord20(params) || !Array.isArray(params.options) || params.options.length === 0) {
     throw new Error("Missing permission options");
   }
   const ids = /* @__PURE__ */ new Set();
   const options = params.options.map((option) => {
-    if (!isRecord19(option) || typeof option.optionId !== "string" || !option.optionId || typeof option.kind !== "string" || !["allow_once", "allow_always", "reject_once", "reject_always"].includes(option.kind) || ids.has(option.optionId)) throw new Error("Invalid permission option");
+    if (!isRecord20(option) || typeof option.optionId !== "string" || !option.optionId || typeof option.kind !== "string" || !["allow_once", "allow_always", "reject_once", "reject_always"].includes(option.kind) || ids.has(option.optionId)) throw new Error("Invalid permission option");
     ids.add(option.optionId);
     return { kind: option.kind, optionId: option.optionId };
   });
@@ -158380,21 +158507,21 @@ function mapPermissionDecision(params, pending) {
   }
   const outcome = pending.method === "cursor/create_plan" ? params.decision === "allow-once" ? "accepted" : params.decision === "cancel" ? "cancelled" : "rejected" : "cancelled";
   if (params.result !== void 0) {
-    if (!isRecord19(params.result) || Object.keys(params.result).length !== 1 || !isRecord19(params.result.outcome) || Object.keys(params.result.outcome).length !== 1 || params.result.outcome.outcome !== outcome) throw invalid();
+    if (!isRecord20(params.result) || Object.keys(params.result).length !== 1 || !isRecord20(params.result.outcome) || Object.keys(params.result.outcome).length !== 1 || params.result.outcome.outcome !== outcome) throw invalid();
   }
   return { outcome: { outcome } };
 }
 function readSessionId(value) {
-  if (!isRecord19(value)) return void 0;
+  if (!isRecord20(value)) return void 0;
   return typeof value.sessionId === "string" ? value.sessionId : void 0;
 }
 function readNestedSessionId(value) {
-  if (!isRecord19(value)) return void 0;
-  if (isRecord19(value.update) && typeof value.update.sessionId === "string") return value.update.sessionId;
+  if (!isRecord20(value)) return void 0;
+  if (isRecord20(value.update) && typeof value.update.sessionId === "string") return value.update.sessionId;
   return void 0;
 }
 function sanitizeSessionResult(value) {
-  if (!isRecord19(value)) return value;
+  if (!isRecord20(value)) return value;
   const next = {};
   for (const [key, entry] of Object.entries(value)) {
     if (key === "sessionId" || key === "stopReason" || key === "mode") next[key] = entry;
@@ -158454,7 +158581,7 @@ function takeTurnCatchUp(turnCatchUp, sessionId) {
   turnCatchUp.delete(sessionId);
   return list2;
 }
-function isRecord19(value) {
+function isRecord20(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -159512,18 +159639,18 @@ function editableConfig(config3) {
     ...config3.acp === void 0 ? {} : { acp: { enabled: config3.acp.enabled, backends: config3.acp.backends } }
   };
 }
-function isRecord20(value) {
+function isRecord21(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function record14(value) {
-  if (!isRecord20(value)) throw new ClientModeError("INVALID_MESSAGE", "The control request payload is invalid.");
+  if (!isRecord21(value)) throw new ClientModeError("INVALID_MESSAGE", "The control request payload is invalid.");
   return value;
 }
 function ok4(value) {
   return { ok: true, value };
 }
 function withUpdate(result, update, selfUpdate) {
-  if (!result.ok || !isRecord20(result.value)) return result;
+  if (!result.ok || !isRecord21(result.value)) return result;
   const merged = { ...result.value };
   if (update !== void 0) merged.update = update;
   if (selfUpdate !== void 0) merged.selfUpdate = selfUpdate;
@@ -160248,9 +160375,9 @@ function diagnosticReason2(error123) {
   return message.replace(/\s+/g, " ").slice(0, 160) || "Unknown peer connection failure.";
 }
 function extractEndpoint(message) {
-  if (!isRecord21(message) || !isRecord21(message.payload)) return void 0;
+  if (!isRecord22(message) || !isRecord22(message.payload)) return void 0;
   const payload = message.payload;
-  if (isRecord21(payload.params)) {
+  if (isRecord22(payload.params)) {
     if (typeof payload.params.endpoint === "string") return payload.params.endpoint;
     if (typeof payload.params.method === "string") return payload.params.method;
   }
@@ -160258,7 +160385,7 @@ function extractEndpoint(message) {
   if (typeof payload.method === "string") return payload.method;
   return void 0;
 }
-function isRecord21(value) {
+function isRecord22(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function shortId2(value) {
@@ -162368,7 +162495,7 @@ var HarnessRemoteBridge = class {
       const record16 = await this.schedule.create(sessionId, request, AbortSignal.timeout(6e4));
       return { ok: true, value: record16 };
     } catch (error123) {
-      const published = isRecord22(error123) && typeof error123.code === "string" ? PUBLIC_SCHEDULE_ERRORS[error123.code] : void 0;
+      const published = isRecord23(error123) && typeof error123.code === "string" ? PUBLIC_SCHEDULE_ERRORS[error123.code] : void 0;
       if (published === void 0) {
         return {
           ok: false,
@@ -162586,8 +162713,8 @@ var HarnessRemoteBridge = class {
     const args = parsed.data.args;
     const result = await this.gateway.dispatch(plugin ? "pluginManager/listPlugins" : "pluginManager/listBundles", { args: {} }, AbortSignal.timeout(6e4));
     if (!result.ok || !Array.isArray(result.value)) throw new RpcError("PERMISSION_DENIED", "Cannot verify the Host plugin inventory.");
-    const row4 = result.value.find((value) => isRecord22(value) && value[plugin ? "entryId" : "name"] === args[key]);
-    if (!isRecord22(row4) || row4.readOnlyReason !== void 0) throw new RpcError("PERMISSION_DENIED", "The Host plugin cannot be changed remotely.");
+    const row4 = result.value.find((value) => isRecord23(value) && value[plugin ? "entryId" : "name"] === args[key]);
+    if (!isRecord23(row4) || row4.readOnlyReason !== void 0) throw new RpcError("PERMISSION_DENIED", "The Host plugin cannot be changed remotely.");
     if (remoteOwnedBundleRow(row4, plugin)) {
       throw new RpcError("PERMISSION_DENIED", "The Remote plugin can only be enabled or disabled locally on the Host.");
     }
@@ -162607,8 +162734,8 @@ var HarnessRemoteBridge = class {
     if (!parsed.success) throw new RpcError("INVALID_MESSAGE", "Invalid plugin update request.");
     const result = await this.gateway.dispatch("pluginManager/listBundles", { args: {} }, AbortSignal.timeout(6e4));
     if (!result.ok || !Array.isArray(result.value)) throw new RpcError("PERMISSION_DENIED", "Cannot verify the Host plugin inventory.");
-    const row4 = result.value.find((value) => isRecord22(value) && value.name === parsed.data.args.name);
-    if (!isRecord22(row4) || row4.readOnlyReason !== void 0 || row4.updatable !== true) {
+    const row4 = result.value.find((value) => isRecord23(value) && value.name === parsed.data.args.name);
+    if (!isRecord23(row4) || row4.readOnlyReason !== void 0 || row4.updatable !== true) {
       throw new RpcError("PERMISSION_DENIED", "The Host plugin cannot be updated remotely.");
     }
     if (remoteOwnedBundleRow(row4, false)) {
@@ -162698,7 +162825,7 @@ var HarnessRemoteBridge = class {
     }
   }
   async assertNativeWorkspaceFileCall(endpoint, payload, signal) {
-    const rootPayload = isRecord22(payload) ? payload : {};
+    const rootPayload = isRecord23(payload) ? payload : {};
     const args = requestArgs(payload);
     const sessionId = typeof args.workspaceFileScopeId === "string" ? args.workspaceFileScopeId : typeof args.sessionId === "string" ? args.sessionId : typeof args.agentId === "string" ? args.agentId : void 0;
     if (sessionId === void 0) {
@@ -162708,7 +162835,7 @@ var HarnessRemoteBridge = class {
     if (!sessionWorkspace) {
       throw workspaceFileFailure("WORKSPACE_UNAVAILABLE", "The workspace is unavailable.", "authority-unavailable");
     }
-    const options = isRecord22(args.options) ? args.options : void 0;
+    const options = isRecord23(args.options) ? args.options : void 0;
     const rawBaseFile = endpoint === "workspaceFiles/readBytes" ? typeof options?.baseFile === "string" ? options.baseFile : typeof args.baseFile === "string" ? args.baseFile : void 0 : void 0;
     if (endpoint === "workspaceFiles/readBytes") {
       if (options !== void 0 && "baseFile" in options && options.baseFile !== void 0 && typeof options.baseFile !== "string") {
@@ -162742,8 +162869,8 @@ var HarnessRemoteBridge = class {
       }
       safeRel = await this.verifyWorkspacePathContainment(sessionWorkspace.root, path, endpoint);
     }
-    let finalArgs = isRecord22(rootPayload.args) ? { ...rootPayload.args, path: safeRel } : { ...rootPayload, path: safeRel };
-    if (isRecord22(finalArgs.options)) {
+    let finalArgs = isRecord23(rootPayload.args) ? { ...rootPayload.args, path: safeRel } : { ...rootPayload, path: safeRel };
+    if (isRecord23(finalArgs.options)) {
       const { baseFile: _baseFile, ...restOptions } = finalArgs.options;
       finalArgs.options = restOptions;
     }
@@ -162755,11 +162882,11 @@ var HarnessRemoteBridge = class {
       const boundedLength = Math.min(rawLength, MAX_READ_BYTES2);
       const normalizedRange = { offset, length: boundedLength };
       if (requiresWorkspaceChangePath(this.harnessVersion)) {
-        finalArgs.options = { ...isRecord22(finalArgs.options) ? finalArgs.options : {}, range: normalizedRange };
+        finalArgs.options = { ...isRecord23(finalArgs.options) ? finalArgs.options : {}, range: normalizedRange };
         delete finalArgs.range;
       } else {
         finalArgs.range = normalizedRange;
-        if (isRecord22(finalArgs.options)) {
+        if (isRecord23(finalArgs.options)) {
           finalArgs.options = { ...finalArgs.options, range: normalizedRange };
         }
       }
@@ -162768,7 +162895,7 @@ var HarnessRemoteBridge = class {
         finalArgs.length = boundedLength;
       }
     }
-    return isRecord22(rootPayload.args) ? { ...rootPayload, args: finalArgs } : finalArgs;
+    return isRecord23(rootPayload.args) ? { ...rootPayload, args: finalArgs } : finalArgs;
   }
   async resolveWorkspaceRootForSession(sessionId, signal) {
     signal.throwIfAborted();
@@ -162882,17 +163009,17 @@ function isPathOutside(rel) {
   return rel.startsWith("../");
 }
 function byteOrLineRange2(args) {
-  const options = isRecord22(args.options) ? args.options : void 0;
-  if (options !== void 0 && isRecord22(options.range)) return options.range;
-  return isRecord22(args.range) ? args.range : args;
+  const options = isRecord23(args.options) ? args.options : void 0;
+  if (options !== void 0 && isRecord23(options.range)) return options.range;
+  return isRecord23(args.range) ? args.range : args;
 }
 function normalizeWorkspaceChangesPayload(endpoint, payload, harnessVersion) {
   if (endpoint !== "workspaceFiles/changes" || !requiresWorkspaceChangePath(harnessVersion)) return payload;
-  if (!isRecord22(payload) || !isRecord22(payload.args) || Object.hasOwn(payload.args, "path")) return payload;
+  if (!isRecord23(payload) || !isRecord23(payload.args) || Object.hasOwn(payload.args, "path")) return payload;
   return { ...payload, args: { ...payload.args, path: "." } };
 }
 function normalizeWorkspaceRequestPayload(endpoint, payload, harnessVersion) {
-  if (!isRecord22(payload) || !isRecord22(payload.args)) return payload;
+  if (!isRecord23(payload) || !isRecord23(payload.args)) return payload;
   const args = payload.args;
   if (endpoint === "workspaceFiles/readBytes" && requiresWorkspaceChangePath(harnessVersion)) {
     if (!Object.hasOwn(args, "range") || Object.hasOwn(args, "options")) return payload;
@@ -162906,10 +163033,10 @@ function normalizeWorkspaceRequestPayload(endpoint, payload, harnessVersion) {
   return payload;
 }
 async function normalizeSessionAttachmentPayload(endpoint, payload, harnessVersion, gateway, signal) {
-  if (endpoint !== "session/attachment" || !isRecord22(payload) || !isRecord22(payload.args)) return payload;
-  const request = isRecord22(payload.args.request) ? payload.args.request : void 0;
+  if (endpoint !== "session/attachment" || !isRecord23(payload) || !isRecord23(payload.args)) return payload;
+  const request = isRecord23(payload.args.request) ? payload.args.request : void 0;
   if (request === void 0) return payload;
-  const attachment = isRecord22(request.attachment) ? request.attachment : void 0;
+  const attachment = isRecord23(request.attachment) ? request.attachment : void 0;
   const attachmentId = attachment !== void 0 && typeof attachment.attachmentId === "string" ? attachment.attachmentId : typeof request.attachmentId === "string" ? request.attachmentId : void 0;
   if (attachmentId === void 0) return payload;
   if (!isDshV022OrNewer(harnessVersion)) {
@@ -162941,7 +163068,7 @@ async function findSessionAttachmentReference(gateway, sessionId, attachmentId, 
       const result = await gateway.dispatch("session/page", { args: { request: pageRequest } }, signal);
       const reference = extractAttachmentReference(result, attachmentId);
       if (reference !== void 0) return reference;
-      if (result.ok === true && isRecord22(result.value)) {
+      if (result.ok === true && isRecord23(result.value)) {
         if (result.value.hasMore === true && typeof result.value.beforeSeq === "number") {
           beforeSeq = result.value.beforeSeq;
           continue;
@@ -162965,7 +163092,7 @@ function extractAttachmentReference(result, attachmentId) {
   const value = result.value;
   let records;
   if (Array.isArray(value)) records = value;
-  else if (isRecord22(value)) {
+  else if (isRecord23(value)) {
     if (Array.isArray(value.records)) records = value.records;
     else if (Array.isArray(value.events)) records = value.events;
   }
@@ -162986,7 +163113,7 @@ function findImageReference(value, attachmentId, depth) {
     return void 0;
   }
   const block = value;
-  const candidate = isRecord22(block.attachment) ? block.attachment : block;
+  const candidate = isRecord23(block.attachment) ? block.attachment : block;
   const candidateId = typeof candidate.attachmentId === "string" ? candidate.attachmentId : void 0;
   if (candidateId === attachmentId && isCompleteImageReference(candidate)) {
     return {
@@ -163134,7 +163261,7 @@ var DANGEROUS_KEYS = /* @__PURE__ */ new Set(["__proto__", "prototype", "constru
 var MAX_WHITELIST_PROJECTION_BYTES = 64 * 1024;
 var MAX_UNKNOWN_PROJECTION_BYTES = 4096;
 function filterSessionProjections(session3) {
-  if (!isRecord22(session3) || !isRecord22(session3.projections) || !isRecord22(session3.projections.values)) {
+  if (!isRecord23(session3) || !isRecord23(session3.projections) || !isRecord23(session3.projections.values)) {
     return session3;
   }
   const originalValues = session3.projections.values;
@@ -163175,15 +163302,15 @@ function trimSessionCatalogRows(endpoint, items) {
   return kept.length <= SESSION_LIST_ROW_BUDGET ? kept : kept.slice().sort((left, right) => updatedAtOf(right) - updatedAtOf(left)).slice(0, SESSION_LIST_ROW_BUDGET);
 }
 function isListableRemoteSession(session3) {
-  return isRecord22(session3) && session3.parentSessionId === void 0 && session3.origin !== "subagent";
+  return isRecord23(session3) && session3.parentSessionId === void 0 && session3.origin !== "subagent";
 }
 function updatedAtOf(session3) {
-  return isRecord22(session3) && typeof session3.updatedAt === "number" ? session3.updatedAt : 0;
+  return isRecord23(session3) && typeof session3.updatedAt === "number" ? session3.updatedAt : 0;
 }
 function withSessionRowTitle(session3) {
-  if (!isRecord22(session3) || typeof session3.title === "string" && session3.title !== "") return session3;
-  const values = isRecord22(session3.projections) ? session3.projections.values : void 0;
-  const title = isRecord22(values) ? values.title : void 0;
+  if (!isRecord23(session3) || typeof session3.title === "string" && session3.title !== "") return session3;
+  const values = isRecord23(session3.projections) ? session3.projections.values : void 0;
+  const title = isRecord23(values) ? values.title : void 0;
   return typeof title === "string" && title !== "" ? { ...session3, title } : session3;
 }
 function filterSessionListProjections(resultOrEndpoint, maybeResult) {
@@ -163192,7 +163319,7 @@ function filterSessionListProjections(resultOrEndpoint, maybeResult) {
   if (endpoint !== void 0 && endpoint !== "session/list" && endpoint !== "session/search") return result;
   if (!result || !result.ok) return result;
   const filterList = (items) => trimSessionCatalogRows(endpoint, items).map(filterSessionProjections).map(withSessionRowTitle);
-  if (isRecord22(result.value)) {
+  if (isRecord23(result.value)) {
     let changed = false;
     const updated = { ...result.value };
     if (Array.isArray(result.value.items)) {
@@ -163216,27 +163343,27 @@ function filterSessionListProjections(resultOrEndpoint, maybeResult) {
 function filterRemotePluginInventory(endpoint, result) {
   if (!result.ok) return result;
   const isRemote = (value) => typeof value === "string" && /^(?:xcodex-remote|dsh-remote)(?:\/|$)/.test(value);
-  const filterEntries = (entries) => entries.filter((entry) => !isRecord22(entry) || !isRemote(entry.moduleName));
+  const filterEntries = (entries) => entries.filter((entry) => !isRecord23(entry) || !isRemote(entry.moduleName));
   if (endpoint === "pluginManager/listPlugins" && Array.isArray(result.value)) {
     return { ...result, value: filterEntries(result.value) };
   }
   if (endpoint === "pluginManager/listBundles" && Array.isArray(result.value)) {
-    return { ...result, value: result.value.filter((bundle) => !isRecord22(bundle) || !isRemote(bundle.name)).map((bundle) => isRecord22(bundle) && Array.isArray(bundle.rows) ? { ...bundle, rows: filterEntries(bundle.rows) } : bundle) };
+    return { ...result, value: result.value.filter((bundle) => !isRecord23(bundle) || !isRemote(bundle.name)).map((bundle) => isRecord23(bundle) && Array.isArray(bundle.rows) ? { ...bundle, rows: filterEntries(bundle.rows) } : bundle) };
   }
-  if (endpoint === "pluginInventory/list" && isRecord22(result.value) && Array.isArray(result.value.entries)) {
+  if (endpoint === "pluginInventory/list" && isRecord23(result.value) && Array.isArray(result.value.entries)) {
     return { ...result, value: { ...result.value, entries: filterEntries(result.value.entries) } };
   }
   return result;
 }
 function requestArgs(payload) {
   const root2 = record15(payload);
-  const args = isRecord22(root2.args) ? root2.args : root2;
+  const args = isRecord23(root2.args) ? root2.args : root2;
   return record15(args.request ?? args._request ?? args);
 }
 function record15(value) {
-  return isRecord22(value) ? value : {};
+  return isRecord23(value) ? value : {};
 }
-function isRecord22(value) {
+function isRecord23(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isCompactSnapshot(value) {
@@ -163245,7 +163372,7 @@ function isCompactSnapshot(value) {
 function remoteOwnedBundleRow(row4, plugin) {
   const remoteModule = (value) => typeof value === "string" && /^(?:xcodex-remote|dsh-remote)(?:\/|$)/.test(value);
   if (remoteModule(plugin ? row4.moduleName : row4.name)) return true;
-  return !plugin && (!Array.isArray(row4.rows) || row4.rows.some((value) => !isRecord22(value) || remoteModule(value.moduleName)) || Array.isArray(row4.overrides) && row4.overrides.some((value) => remoteModule(value)));
+  return !plugin && (!Array.isArray(row4.rows) || row4.rows.some((value) => !isRecord23(value) || remoteModule(value.moduleName)) || Array.isArray(row4.overrides) && row4.overrides.some((value) => remoteModule(value)));
 }
 
 // packages/plugin/src/service.ts
@@ -165203,7 +165330,16 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
     };
     const ownership = process.platform === "linux" ? new ManagedProcessOwnership(join23(`${defaultIdentityDirectory}-agent-sessions`, scopeKey, "process-ownership"), { exclusiveHostLockHeld: true }) : void 0;
     const launches = new ManagedLaunchRegistry({ profiles: config3.managedAgents.profiles }, void 0, ownership ? (input5) => ownership.forSession(input5) : void 0);
-    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches, config3.managedAgents.agents ?? []), () => currentManagedScope(), async (signal) => (await workspaceSnapshot(signal)).items, { launches, idleTimeoutMs: config3.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async (signal) => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] });
+    managedBackend = new ManagedAgentBackend(
+      store,
+      createManagedAgentRuntime(launches, config3.managedAgents.agents ?? []),
+      () => currentManagedScope(),
+      async (signal) => (await workspaceSnapshot(signal)).items,
+      { launches, idleTimeoutMs: config3.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async (signal) => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] },
+      // Managed prompt images are stored by the Host attachment service, never in the session journal.
+      // A Host without that service keeps managed sessions text-only.
+      hostImageStore(ctx.get("attachments", false))
+    );
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend);
   } else {
     const rawGateway = new TypertGatewaySwitch(nativeTypertGateway, () => fallbackPeer).local();

@@ -4,6 +4,44 @@ import { ManagedClaudeAdapter, type ClaudeQueryFactory } from '../src/managed-ag
 import { createClaudeUserMessageQueue, claudeUserMessageWasProvablyUnwritten } from '../src/managed-agents/claude-message-queue.js'
 import type { ManagedAgentEvent } from '../src/managed-agents/types.js'
 
+describe('Claude prompt payloads', () => {
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+  function capture() {
+    const messages: unknown[] = []
+    let release!: () => void
+    // The generator yields after the pump hands over each frame; close() ends it.
+    const done = new Promise<void>(resolve => { release = resolve })
+    const factory: ClaudeQueryFactory = input => ({
+      initializationResult: async () => ({}), close: () => release(),
+      async *[Symbol.asyncIterator]() {
+        for await (const message of input.prompt) messages.push(message.message.content)
+        await done
+      },
+    } as unknown as Query)
+    return { messages, factory }
+  }
+  it('sends a prompt with an image as the SDK content array, keeping part order and the resume identity', async () => {
+    const { messages, factory } = capture()
+    const connection = await new ManagedClaudeAdapter(factory).open({ sessionId: 'managed', agent: 'claude', workspacePath: '/work/a', providerSessionId: 'existing' }, () => undefined)
+    expect(await connection.send({ messageId: 'm1', text: 'first\nsecond', blocks: [
+      { type: 'text', text: 'first' }, { type: 'image', mediaType: 'image/png', data: PNG }, { type: 'text', text: 'second' },
+    ] })).toEqual({ state: 'accepted', providerTurnId: 'm1' })
+    expect(messages).toEqual([[
+      { type: 'text', text: 'first' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG } },
+      { type: 'text', text: 'second' },
+    ]])
+    await connection.close()
+  })
+  it('keeps the text-only path as the SDK string form', async () => {
+    const { messages, factory } = capture()
+    const connection = await new ManagedClaudeAdapter(factory).open({ sessionId: 'managed', agent: 'claude', workspacePath: '/work/a' }, () => undefined)
+    await connection.send({ messageId: 'm1', text: 'plain text' })
+    expect(messages).toEqual(['plain text'])
+    await connection.close()
+  })
+})
+
 describe('Orca Claude management extraction', () => {
   it('distinguishes an unwritten message from an ambiguous in-flight write', async () => {
     const queue = createClaudeUserMessageQueue()

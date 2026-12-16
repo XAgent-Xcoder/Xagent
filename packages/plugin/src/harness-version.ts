@@ -30,8 +30,12 @@ export function normalizeHarnessVersion(value: unknown): string | undefined {
 
 /**
  * Select the Typert Session wire generation used by supported DSH builds.
- * Unknown builds stay on the established v0.1.2 profile; package peer ranges
- * prevent them from being presented as supported installations.
+ * The Session V3 wire shipped in 0.1.5 and every later 0.x build keeps it —
+ * 0.3.x in particular dropped the legacy `images` carrier argument in favour
+ * of `submittedAttachments` — so the rule is a floor (0.x no lower than 0.1.5
+ * → v3), not a version allowlist that would silently misreport each new 0.x
+ * release. Unknown builds stay on the established v0.1.2 profile; package peer
+ * ranges prevent them from being presented as supported installations.
  */
 export function harnessSessionGeneration(version: string | undefined): HarnessSessionGeneration {
   if (version === undefined) return 'legacy'
@@ -40,8 +44,9 @@ export function harnessSessionGeneration(version: string | undefined): HarnessSe
   const major = Number(match[1])
   const minor = Number(match[2])
   const patch = Number(match[3])
-  // 0.2.0 retains the existing Remote carrier; its on-disk format is unrelated.
-  return major === 0 && ((minor === 1 && patch >= 5) || minor === 2) ? 'v3' : 'legacy'
+  // 0.1.5 and every later 0.x build share the Session V3 wire. Major bumps
+  // (1.0.0+) are unverified, so they remain legacy by default.
+  return major === 0 && (minor > 1 || (minor === 1 && patch >= 5)) ? 'v3' : 'legacy'
 }
 
 /** Read a candidate manifest, ignoring every package that is not the Harness CLI. */

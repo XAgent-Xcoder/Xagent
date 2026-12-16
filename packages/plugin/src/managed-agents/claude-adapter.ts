@@ -3,13 +3,21 @@ import { questionsSchema, validateAnswers, type ManagedQuestion } from './questi
 import { ClaudeChatProjection } from './claude-projection.js'
 // Orca SDK lifecycle adaptation; Copyright (c) 2026 Lovecast Inc. MIT; see ORCA-LICENSE.
 import { randomUUID } from 'node:crypto'
-import type { Options, PermissionResult, Query } from '@anthropic-ai/claude-agent-sdk'
+import type { Options, PermissionResult, Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { createClaudeUserMessageQueue, claudeUserMessageWasProvablyUnwritten } from './claude-message-queue.js'
 import { createClaudeControlSurface } from './claude-controls.js'
-import type { ManagedAgentAdapter, ManagedAgentConnection, ManagedAgentEmit, ManagedAgentOpen } from './types.js'
+import type { ManagedAgentAdapter, ManagedAgentConnection, ManagedAgentEmit, ManagedAgentOpen, ManagedPromptBlock } from './types.js'
 
-export type ClaudeQueryFactory = (input: { prompt: AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>; options: Options }) => Query
+export type ClaudeQueryFactory = (input: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+
+/** Text-only prompts keep the SDK's string form. A prompt with images uses the SDK content array. */
+function claudePromptContent(text: string, blocks: ManagedPromptBlock[] | undefined): string | SDKUserMessage['message']['content'] {
+  if (blocks === undefined) return text
+  return blocks.map(block => block.type === 'text'
+    ? { type: 'text', text: block.text }
+    : { type: 'image', source: { type: 'base64', media_type: block.mediaType, data: block.data } })
+}
 
 /** Native installed Claude Code; no Orca process and no ACP bridge executable. */
 export class ManagedClaudeAdapter implements ManagedAgentAdapter {
@@ -125,14 +133,14 @@ export class ManagedClaudeAdapter implements ManagedAgentAdapter {
       return {
         providerSessionId: sessionId,
         get defaultModel() { return defaultModel },
-        send: async ({ messageId, text }) => {
+        send: async ({ messageId, text, blocks }) => {
           if (closed) throw new Error('Claude Code is unavailable.')
           if (busy) throw new Error('A turn is already running.')
           busy = true
           turnId = messageId
           emit({ type: 'turn-started', turnId: messageId })
           try {
-            await inbox.push({ type: 'user', session_id: sessionId, message: { role: 'user', content: text }, parent_tool_use_id: null })
+            await inbox.push({ type: 'user', session_id: sessionId, message: { role: 'user', content: claudePromptContent(text, blocks) }, parent_tool_use_id: null })
             return { state: 'accepted', providerTurnId: messageId }
           } catch (error) {
             if (claudeUserMessageWasProvablyUnwritten(error)) { busy = false; turnId = undefined; return { state: 'rejected', reason: 'Claude message was not delivered.' } }

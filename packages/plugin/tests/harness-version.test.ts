@@ -24,9 +24,19 @@ describe('Harness version discovery', () => {
       expect(harnessSessionGeneration(version), version).toBe('v3')
     }
     expect(harnessSessionGeneration('dsh-v0.2.0-rc.1')).toBe('v3')
-    expect(harnessSessionGeneration('0.3.0')).toBe('legacy')
     expect(harnessSessionGeneration('1.0.0')).toBe('legacy')
     expect(harnessSessionGeneration(undefined)).toBe('legacy')
+  })
+
+  it('uses the V3 wire for every 0.x build no lower than 0.1.5 and stays conservative across majors', () => {
+    for (const version of ['0.1.5', '0.2.9', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '0.3.1', 'dsh-v0.3.0-rc.2', '0.4.0', '0.4.12']) {
+      expect(harnessSessionGeneration(version), version).toBe('v3')
+    }
+    for (const version of ['0.1.4', '0.1.4-rc.9', 'dsh-v0.1.4']) {
+      expect(harnessSessionGeneration(version), version).toBe('legacy')
+    }
+    expect(harnessSessionGeneration('1.0.0')).toBe('legacy')
+    expect(harnessSessionGeneration('2.0.0-rc.1')).toBe('legacy')
   })
 })
 

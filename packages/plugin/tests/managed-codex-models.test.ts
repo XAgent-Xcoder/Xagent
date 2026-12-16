@@ -11,6 +11,28 @@ function fixture(call: CodexAppServerLike['call']) {
   return { client, adapter: new ManagedCodexAdapter(() => client) }
 }
 const input = { sessionId: 's1', agent: 'codex', workspacePath: '/workspace' }
+describe('Codex prompt payloads', () => {
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+  const startParams = (client: CodexAppServerLike) => vi.mocked(client.call).mock.calls.find(([method]) => method === 'turn/start')![1] as Record<string, unknown>
+  it('maps each part in order, sending an image as a data URL and keeping model and effort', async () => {
+    const { client, adapter } = fixture(async method => method === 'thread/start' ? { thread: { id: 'thread1' } } : { turn: { id: 'turn1' } })
+    const connection = await adapter.open({ ...input, model: 'gpt-test', reasoningEffort: 'high' }, () => {})
+    expect(await connection.send({ messageId: 'm1', text: 'first\nsecond', blocks: [
+      { type: 'text', text: 'first' }, { type: 'image', mediaType: 'image/png', data: PNG }, { type: 'text', text: 'second' },
+    ] })).toEqual({ state: 'accepted', providerTurnId: 'turn1' })
+    expect(startParams(client)).toEqual({ threadId: 'thread1', model: 'gpt-test', effort: 'high', input: [
+      { type: 'text', text: 'first' }, { type: 'image', url: `data:image/png;base64,${PNG}` }, { type: 'text', text: 'second' },
+    ] })
+    await connection.close()
+  })
+  it('keeps the text-only path unchanged when no blocks are supplied', async () => {
+    const { client, adapter } = fixture(async method => method === 'thread/start' ? { thread: { id: 'thread1' } } : { turn: { id: 'turn1' } })
+    const connection = await adapter.open(input, () => {})
+    await connection.send({ messageId: 'm1', text: 'plain text' })
+    expect(startParams(client)).toEqual({ threadId: 'thread1', input: [{ type: 'text', text: 'plain text' }] })
+    await connection.close()
+  })
+})
 describe('Codex model discovery', () => {
   it('starts paginated discovery while thread startup is pending, then reuses the catalog for selection', async () => {
     let release!: (value: unknown) => void

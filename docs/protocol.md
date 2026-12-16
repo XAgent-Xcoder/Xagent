@@ -918,8 +918,9 @@ Host handshake 的 capability 例子：
 建立 Noise channel 后，Desktop/Web/Android Client 必须先调用 `harness.transport.describe`，Params 为
 空对象，Result 为 `{ "capabilities": string[], "workspaceTypes"?: RemoteWorkspaceTypeDescription[] }`。当前 Host 按实际注入服务动态返回
 `harness.remote.v1` 或 `harness.remote.v3`，不得宣告不存在的 carrier。
-Typert Host 必须只宣告与本机 Session wire 对应的一项：v0.1.2 使用
-`harness.remote.v1`，v0.1.5 rc.1 使用 `harness.remote.v3`；禁止同时宣告两项。旧 Host 返回
+Typert Host 必须只宣告与本机 Session wire 对应的一项：0.1.2 与 0.1.x 低于 0.1.5 的版本使用
+`harness.remote.v1`，0.1.5 及以后所有 0.x 构建使用 `harness.remote.v3`；主版本跨越（1.0.0 及以上）在核验前默认回落
+`harness.remote.v1`；禁止同时宣告两项。旧 Host 返回
 `METHOD_NOT_FOUND` 时，当前 Plugin Client 与 Android 必须拒绝连接，不得按版本号推测 ApiProxy 能力。
 
 支持 `remote.history.compact.v1` 的 Host 接受加密 RPC `remote.history.configure`，
@@ -1031,7 +1032,7 @@ carrier 或 Session 代际不一致时，Desktop Client 必须在选择目标、
 | `0.3.24–0.3.36` / rc.2 | `harness.api.v1` | 不支持（已移除） | provider 存在时支持 | `harness.api.transfer.v1` |
 | `0.4.x` / rc.2 | capability 探测返回 `harness.api.v1` | 不支持（已移除） | provider 存在时支持 | `harness.api.transfer.v1` |
 | `0.4.x` / v0.1.2 alpha.1–rc.1 | capability 探测返回 `harness.remote.v1` | 支持 | provider 存在时支持 | `harness.remote.transfer.v1` |
-| `0.4.12+` / v0.1.5 rc.1 与 v0.1.6 alpha.1 | capability 探测返回 `harness.remote.v3` | 支持 | provider 存在时支持 | `harness.remote.transfer.v1` |
+| `0.4.12+` / v0.1.5 rc.1 及以后所有 0.x（含 0.3.x、0.4.x） | capability 探测返回 `harness.remote.v3` | 支持 | provider 存在时支持 | `harness.remote.transfer.v1` |
 
 当前 Plugin Client 与 Android 必须使用加密通道上的 capability 探测，不从 `clientVersion` 推测或降级到旧 ApiProxy。
 
@@ -1256,6 +1257,20 @@ permission id、decision enum 或额外响应状态机。
 `permissionPresets/catalog`（`{ args: {} }`）读取，返回 `{ options: [{ value, name, description? }] }`。
 Host 固定 allowlist 仅增加该只读 endpoint；预设切换继续使用官方 `commands/execute`。
 旧版投影自带 `options` 时继续使用原选项。catalog 不可用时不得猜测选项或提升权限。
+
+### 托管会话的图片输入
+
+托管会话是 Host 插件在可信工作区内自行创建、由 Claude Code 或 Codex 执行的会话（不是 DSH 原生会话）。它们复用同一 `harness.remote.call` → `session/prompt`，图片规则如下，供各端对接。
+
+- **提交方式**：与原生 DSH 手机端一致，`content` 中放有序的内联块 `{ "type": "image", "mediaType", "data" }`，`data` 为规范 base64。图片可在文本之前、之后或混排，顺序保持与原消息一致。纯文本请求不变。
+- **能力**：是否可发图由 `projections.values.managedAgent.capabilities.imagePrompts` 和 `managedAgent/agents` 的同一字段决定。当前仅为 `claude`、`codex` 声明；ACP 批量 Agent 与用户自定义 Agent 恒为 `false`，`fileAttachments` 始终为 `false`。
+- **格式与限额**：只接受 PNG、JPEG、WebP、GIF。单张、每消息张数与总字节上限由 Host 附件服务决定，客户端不得自行放宽。接受图片的 Agent 在 `capabilities.imageLimits` 中公布这组限额（`maxImageBytes`、`maxImagesPerMessage`、`maxMessageImageBytes`、`mediaTypes`），客户端应在输入阶段按它校验，不要在代码里另存一份常量；不接受图片的 Agent 没有该字段。
+- **存储**：Host 把图片交给附件服务校验并保存，会话事件只记引用 `{ "type": "image", "attachment": { attachmentId, mediaType, bytes, width, height } }`，不写入图片字节。历史渲染沿用官方 `session/attachment`，传入完整引用即可读回，不检查会话归属。
+- **幂等**：同一 `requestId` 重试时，相同图片得到同一内容寻址引用，返回原结果；换了图片字节则返回冲突，不得自动改发。未知投递结果先核对，不盲目重发。
+- **运行状态**：`managedAgent/chatState` 返回 `running`，表示当前是否有轮次在进行。它与 `paused`（队列是否暂停）含义不同。客户端据此决定是否显示停止操作，页面刷新后也能停止运行中的会话。
+- **队列**：忙时或 `mode: "queue"` 的图文请求进入队列，保留引用；重开与 Host 重启后可恢复，重启后仍需显式恢复队列。队列编辑只接受纯文本，含图片的待发项不允许编辑替换，避免丢图，需移除后重发。
+- **拒绝**：能力未开放返回 `MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED`；非 PNG/JPEG/WebP/GIF 返回 `MANAGED_IMAGE_TYPE_UNSUPPORTED`；非规范 base64 或空图返回 `MANAGED_IMAGE_INVALID`；单图超限返回 `MANAGED_IMAGE_TOO_LARGE`；张数或总量超限返回 `MANAGED_IMAGE_TOO_MANY_IMAGES`、`MANAGED_IMAGE_IMAGES_TOO_LARGE`；其他存储失败统一返回 `MANAGED_IMAGE_REJECTED`，不回显宿主内部错误码。
+- **桌面端限制**：DSH 桌面输入框对普通会话先上传图片再以 `{ type: "file", receiptId }` 引用。该上传按原生会话表解析会话，托管会话不在其中，故桌面端选图仍会失败；托管会话不接受 `fileReceiptIds`，非空即拒绝。手机端内联路径不受影响。
 
 ### Native sidebar: read-only files and Host-configurable terminal
 

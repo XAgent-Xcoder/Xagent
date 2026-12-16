@@ -1,8 +1,10 @@
 import { brandIcon } from './client/brand.js'
 import { installManagedModelDirectories, type ManagedModelServices } from './client/managed-model-directory.js'
+import type { ModelDirectoryLike } from './client/managed-composer/composer-model.js'
 import { createXagentPanel } from './client/panel.js'
 import { createChatActions } from './client/chat-actions.js'
 import { createManagedAgentUi } from './client/managed-agent.js'
+import { installManagedComposer } from './client/managed-composer/index.js'
 import { createBrowserLogin } from './client/browser-login.js'
 import { renderBodyPortal } from './client/portal.js'
 import type { Translate } from './client-locale.js'
@@ -581,8 +583,12 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
         name: 'conversation.session.header.utilities', id: 'xcodex-chat-actions', order: 30,
       }, ChatActions))
+      let managedModelResolver: ManagedModelServices['resolver'] | undefined
       ctx.inject(['modelDirectories'], scope => {
         const resolver = scope.get<ManagedModelServices['resolver']>('modelDirectories')
+        // The composer's model menu reads the same per-session directory the native selector uses,
+        // so a choice made in either surface is the one state.
+        if (resolver) managedModelResolver = resolver
         if (resolver) scope.effect(() => installManagedModelDirectories({ resolver,
           sessions: ctx.sessions as unknown as ManagedModelServices['sessions'],
           call: (endpoint, payload) => control(endpoint, payload),
@@ -605,6 +611,20 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({
         name: 'sidebar.session.row.leading', id: 'xcodex-managed-agent-logo', order: -100,
       }, managedUi.SessionLogo))
+      // Managed sessions get the plugin's composer; the chain selector declines
+      // every other session, so native DSH sessions keep their own composer.
+      installManagedComposer(React, ctx, {
+        isManaged: managedUi.isManaged,
+        chinese: ctx.locale.getLocale().active === 'zh',
+        dependencies: {
+          prompt: payload => control('session/prompt', payload),
+          cancel: sessionId => control('session/cancel', { sessionId }),
+          chatState: sessionId => control('managedAgent.chatState', { sessionId }),
+          newRequestId: () => crypto.randomUUID(),
+          imageLimits: sessionId => managedUi.imageLimits(sessionId),
+          modelDirectory: sessionId => managedModelResolver?.directoryFor(sessionId) as ModelDirectoryLike | undefined,
+        },
+      })
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
         name: 'sidebar.footer.action', id: 'xcodex-managed-agent-create', order: -30,
       }, managedUi.NewSession))

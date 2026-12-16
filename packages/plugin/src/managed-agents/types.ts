@@ -40,10 +40,42 @@ export type ManagedAgentDispatch =
   /** Provider proved no input was delivered; retry requires a new operation ID. */
   | { state: 'rejected'; reason: string }
 
+/** Raster formats the Host attachment store and both provider SDKs accept. */
+export const MANAGED_IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
+export type ManagedImageMediaType = typeof MANAGED_IMAGE_MEDIA_TYPES[number]
+export function isManagedImageMediaType(value: unknown): value is ManagedImageMediaType {
+  return MANAGED_IMAGE_MEDIA_TYPES.some(type => type === value)
+}
+
+/** One ordered part of a user prompt. An image carries canonical base64 bytes. */
+export type ManagedPromptBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mediaType: ManagedImageMediaType; data: string }
+
+export type ManagedAgentSendInput = { messageId: string; text: string; blocks?: ManagedPromptBlock[] }
+
+/** Durable reference to one image the Host attachment store already holds. Never a path. */
+export type ManagedImageReference = {
+  attachmentId: string
+  mediaType: ManagedImageMediaType
+  bytes: number
+  width: number
+  height: number
+  name?: string
+}
+
+/** Minimal seam over the Host attachment store: validate and store images, read one back by reference. */
+export interface ManagedImageStore {
+  imageLimits: { maxImagesPerMessage: number; maxImageBytes: number; maxMessageImageBytes: number; maxImagePixels?: number; maxImageDimension?: number; mediaTypes: readonly string[] }
+  saveImages(images: readonly { data: Uint8Array; mediaType: ManagedImageMediaType; name?: string }[]): Promise<readonly ManagedImageReference[]>
+  readImage(ref: ManagedImageReference, signal?: AbortSignal): Promise<{ ref: ManagedImageReference; data: Uint8Array }>
+}
+
 export interface ManagedAgentConnection {
   providerSessionId: string
   readonly defaultModel?: { model: string; reasoningEffort?: string }
-  send(input: { messageId: string; text: string }): Promise<ManagedAgentDispatch>
+  /** `text` stays the text-only form every caller used before images. `blocks` is present only when the prompt carries an image and then carries every part in order. */
+  send(input: ManagedAgentSendInput): Promise<ManagedAgentDispatch>
   answerQuestion?(requestId: string, answers: Record<string, string[]>): Promise<void>
   isIdle?(): Promise<'idle' | 'busy' | 'unknown'>
   cancel(): Promise<void>

@@ -1,5 +1,6 @@
 import type { ClientReact } from './types.js'
 import { gptWorkspaceIcon } from './icons.js'
+import type { ImageLimits } from './managed-composer/composer-images.js'
 
 interface Snapshot<T> { getSnapshot(): T; subscribe(listener: () => void): () => void }
 interface SessionRow { id: string; retainedBy?: Record<string, number>; agentId?: string; projections?: { values?: Record<string, unknown> } }
@@ -32,6 +33,10 @@ function agentGlyph(React: ClientReact, id: string): unknown {
 export function createManagedAgentUi(React: ClientReact, ctx: ManagedAgentUiContext): {
   NewSession: (props: { wide?: boolean }) => unknown
   SessionLogo: (props: { sessionId: string }) => unknown
+  /** Whether a DSH session id is a session this plugin created. */
+  isManaged(sessionId: string): boolean
+  /** The Host image limits for one managed session, or undefined when it accepts no images. */
+  imageLimits(sessionId: string): Promise<ImageLimits | undefined>
 } {
   const managedIds = new Map<string, string>()
   let catalogFlight: Promise<void> | undefined
@@ -69,6 +74,26 @@ export function createManagedAgentUi(React: ClientReact, ctx: ManagedAgentUiCont
     if (!id || id === 'dsh' || id === 'deepseek') return null
     const src = id === 'codex' ? gptWorkspaceIcon : id === 'claude' || id === 'claude-code' ? claudeIcon : undefined
     return src ? React.createElement('img', { src, alt: id, title: id, width: 16, height: 16, style: { flexShrink: 0 } }) : React.createElement('span', { title: id, 'aria-label': id }, id.slice(0, 1).toUpperCase())
+  }
+  /** Same identity source SessionLogo reads: the Host-written projection first, then the catalog. */
+  function isManaged(sessionId: string): boolean {
+    const session = ctx.sessions.list.getSnapshot().byId?.[sessionId]
+    const projected = record(session?.projections?.values?.managedAgent).agentId
+    const id = typeof projected === 'string' ? projected : managedIds.get(sessionId)
+    return id !== undefined && id !== 'dsh' && id !== 'deepseek'
+  }
+  /** The Host's image limits for one managed session, read from the projection it already publishes.
+   *  Undefined for a session that is not managed or whose agent accepts no images; no request is made. */
+  async function imageLimits(sessionId: string): Promise<ImageLimits | undefined> {
+    if (!isManaged(sessionId)) return undefined
+    const session = ctx.sessions.list.getSnapshot().byId?.[sessionId]
+    const capabilities = record(record(session?.projections?.values?.managedAgent).capabilities)
+    if (capabilities.imagePrompts !== true) return undefined
+    const limits = record(capabilities.imageLimits)
+    if (typeof limits.maxImageBytes !== 'number' || typeof limits.maxImagesPerMessage !== 'number'
+      || typeof limits.maxMessageImageBytes !== 'number' || !Array.isArray(limits.mediaTypes)) return undefined
+    return { maxImageBytes: limits.maxImageBytes, maxImagesPerMessage: limits.maxImagesPerMessage,
+      maxMessageImageBytes: limits.maxMessageImageBytes, mediaTypes: limits.mediaTypes.filter((type): type is string => typeof type === 'string') }
   }
   function NewSession({ wide }: { wide?: boolean }): unknown {
     useSnapshots()
@@ -175,5 +200,5 @@ export function createManagedAgentUi(React: ClientReact, ctx: ManagedAgentUiCont
             onClick: () => setReload(value => value + 1),
           }, refreshIcon(React), ctx.chinese ? '重新加载 Agent' : 'Reload Agents'))) : null)
   }
-  return { NewSession, SessionLogo }
+  return { NewSession, SessionLogo, isManaged, imageLimits }
 }

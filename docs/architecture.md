@@ -14,7 +14,7 @@
 
 1. 通过同一服务发现主机。按[网络协商](architecture/network.md)选择直连或中继，经 [Noise](architecture/end-to-end-encryption.md) 建立加密业务通道。可选能力取决于双方及部署环境。
 2. `managedAgent/agents` 返回注册项，实际执行还需主机 CLI 可用。`managedAgent/create` 指定工作区、Agent 和 operationId。重试复用操作 ID，不能静默改建原生会话。原生 DSH 使用自身创建接口。
-3. 从 `projections.values.managedAgent` 判断归属。`session/modelCatalog` 按会话查询。当前[托管运行时](../packages/plugin/src/managed-agents/index.ts)为 Claude Code 和 Codex 声明队列能力，不能据此推断所有客户端都已提供入口。
+3. 从 `projections.values.managedAgent` 判断归属。`session/modelCatalog` 按会话查询。当前[托管运行时](../packages/plugin/src/managed-agents/index.ts)为 Claude Code 和 Codex 声明队列能力和图片输入，不能据此推断所有客户端都已提供入口。托管会话的输入框按 [ADR-002](decisions/ADR-002.md) 由插件提供，会话列表仍在 DSH 侧栏，实施见[设计文档](design/managed-composer.md)。
 4. 打开原 Host 和会话 ID，`session/follow` 先接收快照再接收增量。按游标去重，未知投递结果先核对。重连后分别检查历史、队列和当前审批。
 
 ## 会话生命周期

@@ -149,13 +149,18 @@ export class ManagedCodexAdapter implements ManagedAgentAdapter {
             return status.type === 'idle' ? 'idle' : status.type === 'active' ? 'busy' : 'unknown'
           } catch { return 'unknown' }
         },
-        send: async ({ text }) => {
+        send: async ({ text, blocks }) => {
           if (ended) throw new Error('Codex process is unavailable.')
           if (sending || active) throw new Error('A turn is already running.')
           sending = true
           active = true
           try {
-            const result = record(await client.call('turn/start', { threadId, input: [{ type: 'text', text }], ...(input.model ? { model: input.model } : {}), ...(input.reasoningEffort ? { effort: input.reasoningEffort } : {}) }))
+            const result = record(await client.call('turn/start', { threadId,
+              input: (blocks ?? [{ type: 'text', text }]).map(block => block.type === 'text'
+                ? { type: 'text', text: block.text }
+                // Same shape the CodeX domain already sends to App Server.
+                : { type: 'image', url: `data:${block.mediaType};base64,${block.data}` }),
+              ...(input.model ? { model: input.model } : {}), ...(input.reasoningEffort ? { effort: input.reasoningEffort } : {}) }))
             const next = record(result.turn).id
             if (typeof next !== 'string') return { state: 'unknown', reason: 'Codex did not return a turn identity.' }
             // Notifications may complete the turn before the RPC response arrives.

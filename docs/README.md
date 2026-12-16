@@ -14,5 +14,6 @@
 - **连接与协议**　[通信协议](protocol.md) · [网络选路](architecture/network.md) · [恢复条件](architecture/recovery.md) · [加密边界](architecture/end-to-end-encryption.md)
 - **账号与设备**　[认证契约](protocol/xcodex-account-auth.md) · [浏览器登录](protocol/xcodex-account-auth.md#浏览器授权) · [兑换失败排查](protocol/xcodex-account-auth.md#兑换失败排查)
 - **后端接入**　[Host 插件](integrations/plugin-integration.md) · [远程工具](integrations/plugin-integration.md#远程工具) · [Codex](integrations/codex-remote.md) · [ACP 后端与适配器](integrations/acp-remote.md)
+- **托管会话**　[输入框设计与任务拆分](design/managed-composer.md) · [技术决策](decisions/README.md)
 
 [历史索引](archive/README.md)保留旧安装方式、实验方案和当时的验证记录。正式安装请使用上方快速开始。旧 Android 已停止维护，浏览器扩展、VS Code 和 TUI 暂停迭代。

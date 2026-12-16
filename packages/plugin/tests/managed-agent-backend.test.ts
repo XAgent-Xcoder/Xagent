@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,18 +15,18 @@ import { ManagedSessionStore } from '../src/managed-session-store/index.js'
 import { ManagedAgentBackend } from '../src/managed-agent-backend.js'
 import { ManagedAgentRuntime } from '../src/managed-agents/runtime.js'
 import { ManagedAgentRegistry } from '../src/managed-agents/registry.js'
-import type { ManagedAgentAdapter, ManagedAgentEmit, ManagedAgentDispatch } from '../src/managed-agents/types.js'
+import type { ManagedAgentAdapter, ManagedAgentEmit, ManagedAgentDispatch, ManagedAgentSendInput, ManagedImageReference } from '../src/managed-agents/types.js'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
-function fixture(existingDirectory?: string, services: ConstructorParameters<typeof ManagedAgentBackend>[4] = {}) {
+function fixture(existingDirectory?: string, services: ConstructorParameters<typeof ManagedAgentBackend>[4] = {}, options: { imagePrompts?: boolean; attachments?: ManagedAgentBackend['attachments'] } = {}) {
   const directory = existingDirectory ?? mkdtempSync(join(tmpdir(), 'managed-backend-'))
   const store = ManagedSessionStore.open(directory)
   let emit: ManagedAgentEmit = () => {}
   let principal: { ownerId: string; hostId: string } | undefined = { ownerId: 'owner', hostId: 'host' }
   let workspaces = [{ workspaceId: 'a', path: '/project/a' }, { workspaceId: 'b', path: '/project/b' }]
   let workspaceResolver = async (): Promise<typeof workspaces> => workspaces
-  const send = vi.fn(async (_input: { messageId: string; text: string }): Promise<ManagedAgentDispatch> => ({ state: 'accepted', providerTurnId: 'turn-1' }))
+  const send = vi.fn(async (_input: ManagedAgentSendInput): Promise<ManagedAgentDispatch> => ({ state: 'accepted', providerTurnId: 'turn-1' }))
   const cancel = vi.fn(async () => {}), close = vi.fn(async () => {}), approve = vi.fn(async () => {})
   const models = vi.fn(async (): Promise<unknown> => ({ data: [{ id: 'gpt-test', model: 'gpt-test', displayName: 'Test model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }, { reasoningEffort: 'low' }] }] }))
   const answerQuestion = vi.fn(async (_id: string, _answers: Record<string, string[]>) => {})
@@ -34,18 +35,22 @@ function fixture(existingDirectory?: string, services: ConstructorParameters<typ
     emit = callback
     return { providerSessionId: input.providerSessionId ?? 'provider-1', send, cancel, close, approve, models, setOption, answerQuestion }
   })
-  const registry = new ManagedAgentRegistry([{ definition: { agent: 'codex', title: 'Codex', icon: 'codex', capabilities: {
-    rewind: false, compact: false, threadGoal: false, contextUsage: false, imagePrompts: false, steering: 'queue', approvalEnforcement: 'provider',
-  } }, adapter: { open } }])
+  const capabilities = {
+    rewind: false, compact: false, threadGoal: false, contextUsage: false, imagePrompts: options.imagePrompts === true, steering: 'queue' as const, approvalEnforcement: 'provider' as const,
+  }
+  const registry = new ManagedAgentRegistry([
+    { definition: { agent: 'codex', title: 'Codex', icon: 'codex', capabilities }, adapter: { open } },
+    { definition: { agent: 'claude', title: 'Claude Code', icon: 'claude', capabilities }, adapter: { open } },
+  ])
   const runtime = new ManagedAgentRuntime(registry)
-  const backend = new ManagedAgentBackend(store, runtime, () => principal, async () => workspaceResolver(), services)
+  const backend = new ManagedAgentBackend(store, runtime, () => principal, async () => workspaceResolver(), services, options.attachments)
   cleanups.push(async () => { await backend.close(); rmSync(directory, { recursive: true, force: true }) })
   const call = async (endpoint: string, request: Record<string, unknown>) => {
     const result = await backend.dispatch(endpoint, { args: request }, new AbortController().signal)
     if (!result.ok) throw new Error(result.error.message)
     return result.value as any
   }
-  const create = async (workspaceId = 'a', operationId = 'create-a') => (await call('managedAgent/create', { workspaceId, operationId, agentId: 'codex' })).sessionId as string
+  const create = async (workspaceId = 'a', operationId = 'create-a', agentId = 'codex') => (await call('managedAgent/create', { workspaceId, operationId, agentId })).sessionId as string
   const prompt = (sessionId: string, requestId = 'message-1', text = 'hello') => call('session/prompt', { sessionId, requestId, content: [{ type: 'text', text }] })
   return { directory, backend, store, runtime, open, send, close, cancel, approve, models, setOption, answerQuestion, call, create, prompt,
     emit: (event: Parameters<ManagedAgentEmit>[0]) => emit(event),
@@ -93,6 +98,20 @@ describe('managed backend integration', () => {
     const sequences = published.map(item => item.event.seq)
     expect(sequences).toEqual([...sequences].sort((a, b) => a - b))
     controller.abort(); await consuming
+  })
+
+  it('reports whether a turn is running in chatState so a reopened composer can still stop it', async () => {
+    // The plugin composer decides whether to show Stop from this flag. After a page reload no
+    // send is in flight on the client, so without it a running turn could not be stopped.
+    const f = fixture(), sessionId = await f.create()
+    expect((await f.call('managedAgent/chatState', { sessionId })).running).toBe(false)
+    await f.prompt(sessionId)
+    expect((await f.call('managedAgent/chatState', { sessionId })).running).toBe(true)
+    f.emit({ type: 'turn-completed', status: 'completed' })
+    expect((await f.call('managedAgent/chatState', { sessionId })).running).toBe(false)
+    await f.prompt(sessionId, 'second-turn')
+    f.emit({ type: 'unavailable', code: 'PROCESS_EXITED' })
+    expect((await f.call('managedAgent/chatState', { sessionId })).running).toBe(false)
   })
 
   it('keeps a durable FIFO queue in the native inbox and dispatches once after completion', async () => {
@@ -173,6 +192,23 @@ describe('managed backend integration', () => {
     await restored.call('managedAgent/resumeQueue', { sessionId })
     await vi.waitFor(() => expect(restored.send).toHaveBeenCalledTimes(1))
     expect(restored.open.mock.calls[0]![0].providerSessionId).toBe('provider-1')
+  })
+  it('queues a request that arrives while a queued item is still being dispatched', async () => {
+    // While drainQueue awaits the provider for item "next", the session is busy and the queue pump is
+    // held. A queue-mode request arriving now must join the queue, not be refused as busy.
+    const f = fixture(), sessionId = await f.create()
+    await f.prompt(sessionId)
+    await f.call('session/prompt', { sessionId, requestId: 'next', mode: 'queue', content: [{ type: 'text', text: 'second' }] })
+    let release!: (value: ManagedAgentDispatch) => void
+    f.send.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    f.emit({ type: 'turn-completed', status: 'completed' })
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(2))
+    expect(f.send.mock.calls[1]![0].text).toBe('second')
+    expect(await f.call('session/prompt', { sessionId, requestId: 'behind', mode: 'queue', content: [{ type: 'text', text: 'third' }] })).toEqual({ accepted: true, queued: true })
+    release({ state: 'accepted', providerTurnId: 'turn-2' })
+    f.emit({ type: 'turn-completed', status: 'completed' })
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(3))
+    expect(f.send.mock.calls[2]![0].text).toBe('third')
   })
 
   it('advertises implemented mobile capabilities in discovery and session snapshots without probing a CLI', async () => {
@@ -574,4 +610,169 @@ describe('managed backend integration', () => {
     expect(restored.send).toHaveBeenCalledTimes(1)
   })
 
+})
+
+describe('managed image prompts', () => {
+  // 1x1 transparent PNG.
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+  const referenceOf = (data: string) => ({ attachmentId: `sha256:${createHash('sha256').update(Buffer.from(data, 'base64')).digest('hex').slice(0, 16)}`, mediaType: 'image/png', bytes: Buffer.from(data, 'base64').byteLength, width: 1, height: 1 })
+  const attachments = (limits = { maxImagesPerMessage: 4, maxImageBytes: 8 * 1024 * 1024, maxMessageImageBytes: 32 * 1024 * 1024 }) => {
+    // Like the Host store, a reference is the content digest of the stored bytes: saving the same image
+    // twice yields the same reference, which is what makes a retried request idempotent.
+    const digest = (data: Uint8Array) => createHash('sha256').update(data).digest('hex').slice(0, 16)
+    const objects = new Map<string, Uint8Array>()
+    return {
+      imageLimits: { ...limits, mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] },
+      saveImages: vi.fn(async (images: readonly { data: Uint8Array; mediaType: ManagedImageReference['mediaType']; name?: string }[]) => {
+        if (images.length > limits.maxImagesPerMessage) throw Object.assign(new Error('Image batch exceeds the configured image-count limit.'), { code: 'TOO_MANY_IMAGES' })
+        if (images.reduce((sum, image) => sum + image.data.byteLength, 0) > limits.maxMessageImageBytes) throw Object.assign(new Error('Image batch exceeds the configured aggregate image-byte limit.'), { code: 'IMAGES_TOO_LARGE' })
+        return images.map(image => {
+          const attachmentId = `sha256:${digest(image.data)}`
+          objects.set(attachmentId, image.data)
+          return { attachmentId, mediaType: image.mediaType, bytes: image.data.byteLength, width: 1, height: 1,
+            ...(image.name === undefined ? {} : { name: image.name }) }
+        })
+      }),
+      readImage: vi.fn(async (ref: ManagedImageReference) => {
+        const data = objects.get(ref.attachmentId)
+        if (data === undefined) throw new Error('ATTACHMENT_NOT_FOUND')
+        return { ref, data }
+      }),
+    }
+  }
+  const imageFixture = (imagePrompts = true, other: ConstructorParameters<typeof ManagedAgentBackend>[4] = {}, limits?: Parameters<typeof attachments>[0]) =>
+    fixture(undefined, other, { imagePrompts, attachments: attachments(limits) })
+  const imagePrompt = (sessionId: string, requestId: string, text: string, data = PNG) => ({ sessionId, requestId, content: [{ type: 'text', text }, { type: 'image', mediaType: 'image/png', data }] })
+
+  it.each(['claude', 'codex'] as const)('delivers ordered text and image blocks to %s on the first turn and a follow-up, and keeps only the reference in history', async agentId => {
+    const f = imageFixture()
+    const sessionId = await f.create('a', 'create-image', agentId)
+    await f.call('session/prompt', imagePrompt(sessionId, 'image-first', 'look at this'))
+    expect(f.send).toHaveBeenCalledTimes(1)
+    expect(f.send.mock.calls[0]![0].blocks).toEqual([
+      { type: 'text', text: 'look at this' },
+      { type: 'image', mediaType: 'image/png', data: PNG },
+    ])
+    f.emit({ type: 'turn-completed', status: 'completed' })
+    await f.call('session/prompt', imagePrompt(sessionId, 'image-second', 'and this one'))
+    expect(f.send).toHaveBeenCalledTimes(2)
+    expect(f.send.mock.calls[1]![0]).toMatchObject({ blocks: [{ type: 'text', text: 'and this one' }, { type: 'image', mediaType: 'image/png' }] })
+    // The durable user message keeps the reference, never the image bytes.
+    const records = (await f.call('session/history', { sessionId })).records.filter((record: any) => record.event.type === 'user/message')
+    expect(records).toHaveLength(2)
+    expect(records[0].event.data.content[1]).toEqual({ type: 'image', attachment: referenceOf(PNG) })
+    expect(JSON.stringify(records)).not.toContain(PNG)
+  })
+
+  it('rejects image prompts from a registered agent that does not advertise image support', async () => {
+    const f = imageFixture(false)
+    const sessionId = await f.create()
+    await expect(f.call('session/prompt', imagePrompt(sessionId, 'image-unsupported', 'no images here'))).rejects.toThrow('MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED')
+    expect(f.send).not.toHaveBeenCalled()
+  })
+
+  it('rejects a retried request that reuses the same identity with different image bytes', async () => {
+    const f = imageFixture()
+    const sessionId = await f.create()
+    await f.call('session/prompt', imagePrompt(sessionId, 'image-retry', 'same request'))
+    const other = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    await expect(f.call('session/prompt', imagePrompt(sessionId, 'image-retry', 'same request', other))).rejects.toThrow('CONFLICT')
+    await f.call('session/prompt', imagePrompt(sessionId, 'image-retry', 'same request'))
+    expect(f.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects an image over the advertised limit and accepts the maximum', async () => {
+    // This deployment admits one image per message; two image parts exceed the count.
+    const f = imageFixture(true, {}, { maxImagesPerMessage: 1, maxImageBytes: 8 * 1024 * 1024, maxMessageImageBytes: 32 * 1024 * 1024 })
+    const sessionId = await f.create()
+    const two = { sessionId, requestId: 'image-two', content: [{ type: 'image', mediaType: 'image/png', data: PNG }, { type: 'image', mediaType: 'image/png', data: PNG }] }
+    await expect(f.call('session/prompt', two)).rejects.toThrow('MANAGED_IMAGE_TOO_MANY_IMAGES')
+    expect(f.send).not.toHaveBeenCalled()
+    // The maximum itself is accepted.
+    await f.call('session/prompt', { sessionId, requestId: 'image-one', content: [{ type: 'image', mediaType: 'image/png', data: PNG }] })
+    expect(f.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects an image type outside the four raster formats before storing it', async () => {
+    const f = imageFixture()
+    const sessionId = await f.create()
+    await expect(f.call('session/prompt', { sessionId, requestId: 'image-bmp', content: [{ type: 'image', mediaType: 'image/bmp', data: PNG }] })).rejects.toThrow('MANAGED_IMAGE_TYPE_UNSUPPORTED')
+    expect(f.send).not.toHaveBeenCalled()
+  })
+
+  it('never leaks a host-internal store code; an unmapped failure becomes the generic rejection', async () => {
+    const store = attachments()
+    store.saveImages.mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'EACCES' }))
+    const f = fixture(undefined, {}, { imagePrompts: true, attachments: store })
+    const sessionId = await f.create()
+    await expect(f.call('session/prompt', imagePrompt(sessionId, 'image-store-fail', 'look'))).rejects.toThrow('MANAGED_IMAGE_REJECTED')
+    expect(f.send).not.toHaveBeenCalled()
+  })
+
+  it('queues image prompts while busy and dispatches the stored reference after completion', async () => {
+    const f = imageFixture()
+    const sessionId = await f.create()
+    await f.call('session/prompt', imagePrompt(sessionId, 'image-busy', 'first'))
+    const queued = await f.call('session/prompt', { ...imagePrompt(sessionId, 'image-queued', 'later'), mode: 'queue' })
+    expect(queued).toMatchObject({ queued: true })
+    const inbox = (await f.call('session/projections', { sessionId })).values.inbox['next-turn']
+    expect(inbox).toHaveLength(1)
+    expect(inbox[0].content[1]).toMatchObject({ type: 'image', attachment: { attachmentId: referenceOf(PNG).attachmentId } })
+    f.emit({ type: 'turn-completed', status: 'completed' })
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(2))
+    expect(f.send.mock.calls[1]![0].blocks).toEqual([{ type: 'text', text: 'later' }, { type: 'image', mediaType: 'image/png', data: PNG }])
+  })
+
+  it('rejects a queue edit that adds or replaces an image with text-only content', async () => {
+    const f = imageFixture()
+    const sessionId = await f.create()
+    await f.call('session/prompt', imagePrompt(sessionId, 'image-busy', 'first'))
+    await f.call('session/prompt', { ...imagePrompt(sessionId, 'image-queued', 'later'), mode: 'queue' })
+    await expect(f.call('session/updateQueue', { sessionId, itemId: 'image-queued', action: { kind: 'edit', content: [{ type: 'text', text: 'edited' }] } })).rejects.toThrow('MANAGED_IMAGE_QUEUE_EDIT_UNSUPPORTED')
+  })
+
+  it('keeps an image prompt in a restored queue after a Host restart', async () => {
+    // The Host attachment store outlives a process; both Host generations share it.
+    const shared = attachments()
+    const f = fixture(undefined, {}, { imagePrompts: true, attachments: shared })
+    const sessionId = await f.create()
+    await f.call('session/prompt', imagePrompt(sessionId, 'image-busy', 'first'))
+    await f.call('session/prompt', { ...imagePrompt(sessionId, 'image-queued', 'later'), mode: 'queue' })
+    await f.backend.close()
+    // Same store directory: the restarted Host restores the queue without sending it.
+    const restored = fixture(f.directory, {}, { imagePrompts: true, attachments: shared })
+    const state = await restored.call('managedAgent/chatState', { sessionId })
+    expect(state).toMatchObject({ paused: true, queue: [{ requestId: 'image-queued', state: 'queued' }] })
+    // The queued image survives as the same content-addressed reference, not as bytes.
+    expect(state.queue[0].content[1]).toMatchObject({ type: 'image', attachment: { attachmentId: expect.stringMatching(/^sha256:/) } })
+    expect(restored.send).not.toHaveBeenCalled()
+    await restored.call('managedAgent/resumeQueue', { sessionId })
+    await vi.waitFor(() => expect(restored.send).toHaveBeenCalledTimes(1))
+    expect(restored.send.mock.calls[0]![0].blocks).toEqual([{ type: 'text', text: 'later' }, { type: 'image', mediaType: 'image/png', data: PNG }])
+  })
+
+  it('advertises image prompts only for agents registered with the capability', async () => {
+    const f = imageFixture(true)
+    const agents = (await f.call('managedAgent/agents', {})).items
+    for (const agent of agents) expect(agent.capabilities.imagePrompts).toBe(true)
+    const g = imageFixture(false)
+    const capped = (await g.call('managedAgent/agents', {})).items
+    for (const agent of capped) expect(agent.capabilities.imagePrompts).toBe(false)
+  })
+
+  it('publishes the Host image limits with an agent that accepts images, and none for a text-only agent', async () => {
+    // The client checks pasted images against these numbers before sending; they must be the Host's,
+    // not a copy, so a stricter deployment refuses the image in the composer instead of at send time.
+    const f = imageFixture(true, {}, { maxImagesPerMessage: 2, maxImageBytes: 3 * 1024 * 1024, maxMessageImageBytes: 5 * 1024 * 1024 })
+    const agents = (await f.call('managedAgent/agents', {})).items as Array<{ capabilities: Record<string, unknown> }>
+    for (const agent of agents) {
+      expect(agent.capabilities.imageLimits).toEqual({
+        maxImagesPerMessage: 2, maxImageBytes: 3 * 1024 * 1024, maxMessageImageBytes: 5 * 1024 * 1024,
+        mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+      })
+    }
+    const g = imageFixture(false)
+    const capped = (await g.call('managedAgent/agents', {})).items as Array<{ capabilities: Record<string, unknown> }>
+    for (const agent of capped) expect(agent.capabilities.imageLimits).toBeUndefined()
+  })
 })

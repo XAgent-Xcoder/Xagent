@@ -32,6 +32,15 @@ describe('managed agent catalog', () => {
     }
   })
 
+  it('declares image prompts for the native pair only; ACP agents stay text-only', () => {
+    const runtime = createManagedAgentRuntime(undefined, [{ id: 'myagent', title: 'My Agent', command: 'myagent' }])
+    const imagePrompts = (id: string) => runtime.registry.capabilities(id)?.imagePrompts
+    expect(imagePrompts('claude')).toBe(true)
+    expect(imagePrompts('codex')).toBe(true)
+    // The ACP seam sends one text part; it has no image path.
+    for (const id of [...builtinIds, 'myagent']) expect(imagePrompts(id)).toBe(false)
+  })
+
   it('keeps native adapters for Codex/Claude and the ACP seam for the batch', () => {
     const runtime = createManagedAgentRuntime()
     expect(runtime.registry.registration('codex')?.adapter).toBeInstanceOf(ManagedCodexAdapter)

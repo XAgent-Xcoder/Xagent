@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { ManagedAgentBackend } from './managed-agent-backend.js'
 import { ManagedSessionStore } from './managed-session-store/index.js'
 import { createManagedAgentRuntime } from './managed-agents/index.js'
+import { hostImageStore } from './managed-agents/host-image-store.js'
 import { installManagedAgentGateway, installLiveActivityRoute } from './managed-agent-gateway.js'
 import { NativeLiveActivityTracker } from './native-live-activity.js'
 import * as DshConnection from '@deepseek-ai/dsh-client-connection'
@@ -312,7 +313,10 @@ async function activate(
     }
     const ownership = process.platform === 'linux' ? new ManagedProcessOwnership(join(`${defaultIdentityDirectory}-agent-sessions`, scopeKey, 'process-ownership'), { exclusiveHostLockHeld: true }) : undefined
     const launches = new ManagedLaunchRegistry({ profiles: config.managedAgents.profiles }, undefined, ownership ? input => ownership.forSession(input) : undefined)
-    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches, config.managedAgents.agents ?? []), () => currentManagedScope(), async signal => (await workspaceSnapshot(signal)).items!, { launches, idleTimeoutMs: config.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async signal => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] })
+    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches, config.managedAgents.agents ?? []), () => currentManagedScope(), async signal => (await workspaceSnapshot(signal)).items!, { launches, idleTimeoutMs: config.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async signal => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] },
+      // Managed prompt images are stored by the Host attachment service, never in the session journal.
+      // A Host without that service keeps managed sessions text-only.
+      hostImageStore(ctx.get('attachments', false)))
     removeManagedGateway = installManagedAgentGateway(nativeTypertGateway, managedBackend)
   } else {
     // Pure native DSH: managedAgents is off, so the tracker still watches $events and reports

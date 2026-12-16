@@ -56,6 +56,15 @@ describe('desktop managed Agent controls', () => {
       else expect(root).toBeNull()
     }
   })
+  it('reads the image limits a managed session publishes, and none for a text-only or native session', async () => {
+    const limits = { maxImagesPerMessage: 2, maxImageBytes: 4096, maxMessageImageBytes: 8192, mediaTypes: ['image/png'] }
+    const managed = fixture({ S: { id: 'S', projections: { values: { managedAgent: { agentId: 'claude', capabilities: { imagePrompts: true, imageLimits: limits } } } } } })
+    expect(await managed.ui.imageLimits('S')).toEqual(limits)
+    const textOnly = fixture({ S: { id: 'S', projections: { values: { managedAgent: { agentId: 'claude', capabilities: { imagePrompts: false } } } } } })
+    expect(await textOnly.ui.imageLimits('S')).toBeUndefined()
+    const native = fixture({ S: { id: 'S', projections: { values: {} } } })
+    expect(await native.ui.imageLimits('S')).toBeUndefined()
+  })
   it('creates an Agent session in an empty workspace without an existing conversation', async () => {
     const f = fixture()
     let root = f.renderNew()

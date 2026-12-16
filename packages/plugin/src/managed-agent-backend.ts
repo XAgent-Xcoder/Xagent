@@ -8,14 +8,19 @@ import type { LiveActivityState, LiveActivityStateReport, LiveActivityInitiator 
 import { ManagedSessionStore, type ManagedSession, type ManagedSessionScope, type JsonValue } from './managed-session-store/index.js'
 import { ManagedAgentRuntime } from './managed-agents/runtime.js'
 import { OrchestrationService } from './orchestration/service.js'
-import type { ManagedAgentConnection, ManagedAgentEvent } from './managed-agents/types.js'
+import type { ManagedAgentConnection, ManagedAgentEvent, ManagedImageStore, ManagedImageReference, ManagedPromptBlock } from './managed-agents/types.js'
+import { isManagedImageMediaType } from './managed-agents/types.js'
 import type { TypertGatewayRequest, TypertRpcResult } from './typert-gateway-contract.js'
 import { AsyncValueQueue, carrierArgs, requestArg } from './codex/virtual-contract.js'
 import { adaptEventData } from './codex/virtual-history.js'
 
 const id = z.string().min(1).max(512)
 const createSchema = z.object({ workspaceId: id, agentId: id, operationId: id, profileId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/).optional() }).strict()
-const promptSchema = z.object({ sessionId: id, requestId: id, content: z.array(z.object({ type: z.literal('text'), text: z.string().max(262144) }).strict()).min(1).max(16), mode: z.enum(['queue', 'steer']).optional() })
+const promptBlockSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('text'), text: z.string().max(262144) }).strict(),
+  z.object({ type: z.literal('image'), mediaType: z.string().max(64), data: z.string().max(96 * 1024 * 1024) }).strict(),
+])
+const promptSchema = z.object({ sessionId: id, requestId: id, content: z.array(promptBlockSchema).min(1).max(16), mode: z.enum(['queue', 'steer']).optional() })
 const slug = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/)
 const orchestrationTaskSchema = z.object({
   id: slug, title: z.string().trim().min(1).max(256), prompt: z.string().min(1).max(262144), agent: id,
@@ -28,6 +33,8 @@ const orchestrationGateSchema = z.object({ runId: id, taskId: id, approve: z.boo
 const orchestrationCancelSchema = z.object({ runId: id }).strict()
 type Workspace = { workspaceId: string; path: string }
 type Principal = { ownerId: string; hostId: string }
+/** A stored prompt part: an image is already saved and carries only its durable reference. */
+type PromptBlock = { type: 'text'; text: string } | { type: 'image'; attachment: ManagedImageReference }
 type NativeRecord = { type: 'event'; event: { type: string; seq: number; time: number; data: unknown; surfaceOp?: 'append' } }
 
 /** Map a managed session's agentId to the report's optional source. Claude Code normalizes to
@@ -87,6 +94,8 @@ export class ManagedAgentBackend {
     private readonly principal: () => Principal | undefined,
     private readonly workspaces: (signal?: AbortSignal) => Promise<readonly Workspace[]>,
     private readonly services: { launches?: ManagedLaunchRegistry; idleTimeoutMs?: number; orchestrationMaxParallel?: number; nativeArchived?: (signal: AbortSignal) => Promise<string[]>; generateTitle?: (input: ManagedTitleInput) => Promise<string> } = {},
+    /** Host attachment store. Absent when the Host composes none; image prompts are then not offered. */
+    readonly attachments?: ManagedImageStore,
   ) {
     this.peerDeviceResolver = this.defaultPeerDeviceResolver
     runtime.startIdleMaintenance(services.idleTimeoutMs ?? 0, sessionId => {
@@ -271,12 +280,24 @@ export class ManagedAgentBackend {
   }
   /** Transport capabilities describe implemented endpoints, not Orca adapter aspirations.
    * Registration alone does not prove a CLI is installed or its credentials work. */
+  /** An agent offers images only when its registration says so and the Host can store them. */
+  private imagePrompts(agentId: string): boolean {
+    return this.attachments !== undefined && this.runtime.registry.capabilities(agentId)?.imagePrompts === true
+  }
   private agentIdentity(agentId: string) {
     const definition = this.runtime.registry.definition(agentId)
+    const imagePrompts = this.imagePrompts(agentId)
+    // The composer checks pasted images against these before sending. Only an agent that accepts
+    // images carries them; the numbers are the Host attachment store's, not a client-side copy.
+    const limits = imagePrompts ? this.attachments!.imageLimits : undefined
     return { agentId, name: definition?.title ?? agentId, icon: definition?.icon ?? agentId,
       registered: definition !== null, availability: 'unverified' as const,
       capabilities: {
-        textPrompts: true, imagePrompts: false, fileAttachments: false,
+        textPrompts: true, imagePrompts, fileAttachments: false,
+        ...(limits === undefined ? {} : { imageLimits: {
+          maxImagesPerMessage: limits.maxImagesPerMessage, maxImageBytes: limits.maxImageBytes,
+          maxMessageImageBytes: limits.maxMessageImageBytes, mediaTypes: [...limits.mediaTypes],
+        } }),
         steering: false, queueWhileBusy: true, modelSelection: true,
         reasoningEffort: agentId === 'codex', rename: true, archive: true, unarchive: true,
         pin: false, move: false, fork: false, rewind: false, compact: false,
@@ -284,8 +305,119 @@ export class ManagedAgentBackend {
       },
     }
   }
+  /** Queue or dispatch one prompt whose images are already stored as references. Both a fresh request and
+   *  drainQueue's replay of a queued item land here, so both share the same admission and idempotency. */
+  private async submitPrompt(session: ManagedSession, prompt: {
+    requestId: string; mode: 'queue' | 'steer' | undefined; text: string; blocks: PromptBlock[]; hasImage: boolean
+    initiator: LiveActivityInitiator; signal: AbortSignal
+  }): Promise<{ accepted: true; queued?: true }> {
+    const { requestId, mode, text, blocks, hasImage, initiator, signal } = prompt
+    // A drainQueue replay has already claimed its item; it must not re-enter the queue. Every other
+    // request keeps the original enqueue rules: an idempotent repeat, a busy queue-mode send, and any
+    // request arriving behind pending work all join the queue.
+    if (!this.queuePumps.has(session.id) && this.queued(session).find(item => item.requestId === requestId)) return this.enqueuePrompt(session, { requestId, content: blocks }, initiator)
+    if (mode === 'queue' && this.busy.has(session.id)) return this.enqueuePrompt(session, { requestId, content: blocks }, initiator)
+    if (!this.queuePumps.has(session.id) && this.queued(session).some(item => ['queued', 'dispatching', 'unknown'].includes(item.state))) return this.enqueuePrompt(session, { requestId, content: blocks }, initiator)
+    const previous = this.store.getOperation(session, session.id, requestId)
+    if (!previous && (this.busy.has(session.id) || this.optionFlights.has(session.id) || this.store.listOperations(session, session.id).some(operation =>
+      operation.kind === 'send' && (operation.status === 'pending' || operation.status === 'unknown')))) throw new Error('MANAGED_SESSION_BUSY')
+    // A text-only request keeps the receipt it always had. A request with an image additionally records
+    // the part order and each stored reference, so a retried id that swapped the image conflicts.
+    const admission = this.store.beginOperation(session, session.id, { operationId: requestId, kind: 'send',
+      input: hasImage ? { text, blocks } : { text } })
+    if (!admission.execute) {
+      if (admission.receipt.status === 'completed') return { accepted: true }
+      if (admission.receipt.status === 'failed') throw new Error('MANAGED_SEND_REJECTED')
+      throw new Error('MANAGED_SEND_OUTCOME_UNKNOWN')
+    }
+    if (!this.queuePumps.has(session.id) && this.records(session).some(record => record.event.type === 'managed/queue-paused')) this.append(session, 'managed/queue-paused', { paused: false })
+    this.busy.add(session.id)
+    this.liveStart(session, initiator)
+    const turn = this.records(session).filter(item => item.event.type === 'turn/start').length + 1
+    this.turns.set(session.id, turn)
+    this.steps.set(session.id, 1)
+    this.stream(session)
+    this.append(session, 'user/message', { id: requestId, role: 'user', content: blocks, source: { kind: 'user', rpcId: requestId } }, `user:${requestId}`)
+    const records = this.records(session)
+    if (session.title === 'New conversation' && !records.some(record => record.event.type === 'session/title')) {
+      const first = records.find(record => record.event.type === 'user/message')
+      const title = this.promptTitle(first?.event.data)
+      if (title && first) this.rename(session, title, 'fallback', [first.event.seq])
+    }
+    this.append(session, 'turn/start', { turn })
+    this.append(session, 'step/start', { turn, step: this.steps.get(session.id) ?? 1 })
+    let dispatched = false
+    try {
+      const connection = await this.connect(session)
+      this.assertPrincipal(session, signal)
+      dispatched = true
+      // The adapter reads each stored image back from the Host store; bytes never enter the journal.
+      const result = await connection.send({ messageId: requestId, text, ...(hasImage ? { blocks: await this.sendableBlocks(blocks, signal) } : {}) })
+      if (result.state === 'rejected') {
+        this.store.completeOperation(session, session.id, requestId, 'failed', { code: 'MANAGED_SEND_REJECTED' })
+        if (this.busy.has(session.id)) this.emit(session, { type: 'turn-completed', status: 'failed' })
+        throw new Error('MANAGED_SEND_REJECTED')
+      }
+      if (result.state !== 'accepted') throw new Error('MANAGED_SEND_OUTCOME_UNKNOWN')
+      this.store.completeOperation(session, session.id, requestId, 'completed', JSON.parse(JSON.stringify(result)))
+      this.generateTitle(session, this.selection(session)?.model ?? connection.defaultModel?.model)
+      if (!this.busy.has(session.id)) this.scheduleQueue(session)
+      return { accepted: true }
+    } catch (error) {
+      if (!dispatched) {
+        this.store.completeOperation(session, session.id, requestId, 'failed', { code: 'MANAGED_START_FAILED' })
+        if (this.busy.has(session.id)) this.emit(session, { type: 'turn-completed', status: 'failed' })
+      }
+      throw error
+    }
+  }
+  /** Validate and store the request's images, then describe every part by its durable reference. */
+  private async admitImages(session: ManagedSession, content: z.infer<typeof promptSchema>['content'], signal: AbortSignal): Promise<PromptBlock[]> {
+    const store = this.attachments
+    const images = content.filter((part): part is Extract<typeof part, { type: 'image' }> => part.type === 'image')
+    // Text parts pass through unchanged; an image becomes a reference to what the Host store saved.
+    const texts = content.filter((part): part is Extract<typeof part, { type: 'text' }> => part.type === 'text')
+    if (images.length === 0) return texts.map(part => ({ type: 'text', text: part.text }))
+    if (store === undefined) throw new Error('MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED')
+    // Decode and cheaply bound-check before the store sees anything: malformed base64 or a part
+    // outside the deployment's media types must fail without starting a write.
+    const decoded = images.map(image => {
+      // Only the four raster formats both provider SDKs accept; the store re-validates the decoded bytes.
+      if (!isManagedImageMediaType(image.mediaType) || !store.imageLimits.mediaTypes.includes(image.mediaType)) throw new Error('MANAGED_IMAGE_TYPE_UNSUPPORTED')
+      if (!/^[A-Za-z0-9+/]*={0,2}$/u.test(image.data) || image.data.length % 4 !== 0) throw new Error('MANAGED_IMAGE_INVALID')
+      const data = Buffer.from(image.data, 'base64')
+      if (data.byteLength === 0 || data.byteLength > store.imageLimits.maxImageBytes) throw new Error('MANAGED_IMAGE_TOO_LARGE')
+      return { data, mediaType: image.mediaType }
+    })
+    signal.throwIfAborted()
+    // The store enforces the per-message image count and aggregate byte limit. Map only its known
+    // rejection reasons; anything else becomes the generic rejection so a host-internal code never leaks.
+    let refs: readonly ManagedImageReference[]
+    try { refs = await store.saveImages(decoded) }
+    catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      throw new Error(code === 'TOO_MANY_IMAGES' || code === 'IMAGES_TOO_LARGE' || code === 'UNSUPPORTED_IMAGE_TYPE' ? `MANAGED_IMAGE_${code}` : 'MANAGED_IMAGE_REJECTED')
+    }
+    this.assertPrincipal(session, signal)
+    let index = 0
+    return content.map(part => part.type === 'text' ? { type: 'text', text: part.text } : { type: 'image', attachment: refs[index++]! })
+  }
+  /** Read each stored image back so an adapter can hand the model its bytes. */
+  private async sendableBlocks(blocks: PromptBlock[], signal: AbortSignal): Promise<ManagedPromptBlock[]> {
+    const store = this.attachments
+    if (store === undefined) throw new Error('MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED')
+    const result: ManagedPromptBlock[] = []
+    for (const block of blocks) {
+      if (block.type === 'text') { result.push(block); continue }
+      const stored = await store.readImage(block.attachment, signal)
+      if (!isManagedImageMediaType(stored.ref.mediaType)) throw new Error('MANAGED_IMAGE_TYPE_UNSUPPORTED')
+      result.push({ type: 'image', mediaType: stored.ref.mediaType, data: Buffer.from(stored.data).toString('base64') })
+    }
+    return result
+  }
   private promptTitle(data: unknown): string | undefined {
     const content = (data as { content?: Array<{ type?: string; text?: string }> } | undefined)?.content
+    // An image part has no text; only text parts can name a session.
     const text = content?.filter(block => block.type === 'text').map(block => block.text ?? '').join(' ').replace(/\s+/gu, ' ').trim()
     if (!text) return undefined
     const characters = Array.from(text)
@@ -528,69 +660,24 @@ export class ManagedAgentBackend {
       if (session.archived) throw new Error('MANAGED_SESSION_ARCHIVED')
       if (request.fileReceiptIds !== undefined && (!Array.isArray(request.fileReceiptIds) || request.fileReceiptIds.length > 0)) throw new Error('MANAGED_ATTACHMENTS_NOT_SUPPORTED')
       const input = promptSchema.parse(request)
-      const text = input.content.map(item => item.text).join('\n')
-      if (!text.trim()) throw new Error('MANAGED_EMPTY_PROMPT')
+      const text = input.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n')
+      const hasImage = input.content.some(item => item.type === 'image')
+      if (hasImage && !this.imagePrompts(session.agentId)) throw new Error('MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED')
+      if (!text.trim() && !hasImage) throw new Error('MANAGED_EMPTY_PROMPT')
       if (input.mode === 'steer') throw new Error('MANAGED_STEERING_NOT_SUPPORTED')
-      const queued = this.queued(session).find(item => item.requestId === input.requestId)
+      // Image bytes live only until the Host attachment store returns a durable reference. Everything
+      // after this point — queue, history, dispatch — carries the reference, never the bytes.
+      const blocks = await this.admitImages(session, input.content, signal)
+      this.assertPrincipal(session, signal)
       // Initiator is decided from the authenticated peer, NEVER the request body, so a remote
       // peer cannot forge `local` to fan out to the Host owner's phones. An external call always
       // carries a peer (invoke → dispatch → call), so it computes local/remote from that peer and
       // the persisted origin is only read when the peer is ABSENT — i.e. drainQueue's internal
       // re-dispatch of an item it previously enqueued, which must replay the same origin.
       const initiator: LiveActivityInitiator = peer === undefined
-        ? (queued?.initiator ?? 'unknown')
+        ? (this.queued(session).find(item => item.requestId === input.requestId)?.initiator ?? 'unknown')
         : this.initiatorFromPeer(peer)
-      if (queued && !this.queuePumps.has(session.id)) return this.enqueuePrompt(session, input, initiator)
-      if (input.mode === 'queue' && this.busy.has(session.id)) return this.enqueuePrompt(session, input, initiator)
-      if (!this.queuePumps.has(session.id) && this.queued(session).some(item => ['queued', 'dispatching', 'unknown'].includes(item.state))) return this.enqueuePrompt(session, input, initiator)
-      const previous = this.store.getOperation(session, session.id, input.requestId)
-      if (!previous && (this.busy.has(session.id) || this.optionFlights.has(session.id) || this.store.listOperations(session, session.id).some(operation =>
-        operation.kind === 'send' && (operation.status === 'pending' || operation.status === 'unknown')))) throw new Error('MANAGED_SESSION_BUSY')
-      const admission = this.store.beginOperation(session, session.id, { operationId: input.requestId, kind: 'send', input: { text } })
-      if (!admission.execute) {
-        if (admission.receipt.status === 'completed') return { accepted: true }
-        if (admission.receipt.status === 'failed') throw new Error('MANAGED_SEND_REJECTED')
-        throw new Error('MANAGED_SEND_OUTCOME_UNKNOWN')
-      }
-      if (!this.queuePumps.has(session.id) && this.records(session).some(record => record.event.type === 'managed/queue-paused')) this.append(session, 'managed/queue-paused', { paused: false })
-      this.busy.add(session.id)
-      this.liveStart(session, initiator)
-      const turn = this.records(session).filter(item => item.event.type === 'turn/start').length + 1
-      this.turns.set(session.id, turn)
-      this.steps.set(session.id, 1)
-      this.stream(session)
-      this.append(session, 'user/message', { id: input.requestId, role: 'user', content: input.content, source: { kind: 'user', rpcId: input.requestId } }, `user:${input.requestId}`)
-      const records = this.records(session)
-      if (session.title === 'New conversation' && !records.some(record => record.event.type === 'session/title')) {
-        const first = records.find(record => record.event.type === 'user/message')
-        const title = this.promptTitle(first?.event.data)
-        if (title && first) this.rename(session, title, 'fallback', [first.event.seq])
-      }
-      this.append(session, 'turn/start', { turn })
-      this.append(session, 'step/start', { turn, step: this.steps.get(session.id) ?? 1 })
-      let dispatched = false
-      try {
-        const connection = await this.connect(session)
-        this.assertPrincipal(session, signal)
-        dispatched = true
-        const result = await connection.send({ messageId: input.requestId, text })
-        if (result.state === 'rejected') {
-          this.store.completeOperation(session, session.id, input.requestId, 'failed', { code: 'MANAGED_SEND_REJECTED' })
-          if (this.busy.has(session.id)) this.emit(session, { type: 'turn-completed', status: 'failed' })
-          throw new Error('MANAGED_SEND_REJECTED')
-        }
-        if (result.state !== 'accepted') throw new Error('MANAGED_SEND_OUTCOME_UNKNOWN')
-        this.store.completeOperation(session, session.id, input.requestId, 'completed', JSON.parse(JSON.stringify(result)))
-        this.generateTitle(session, this.selection(session)?.model ?? connection.defaultModel?.model)
-        if (!this.busy.has(session.id)) this.scheduleQueue(session)
-        return { accepted: true }
-      } catch (error) {
-        if (!dispatched) {
-          this.store.completeOperation(session, session.id, input.requestId, 'failed', { code: 'MANAGED_START_FAILED' })
-          if (this.busy.has(session.id)) this.emit(session, { type: 'turn-completed', status: 'failed' })
-        }
-        throw error
-      }
+      return this.submitPrompt(session, { requestId: input.requestId, mode: input.mode, text, blocks, hasImage, initiator, signal })
     }
     if (endpoint === 'session/cancel') {
       this.append(session, 'managed/queue-paused', { paused: true })
@@ -600,8 +687,10 @@ export class ManagedAgentBackend {
     if (endpoint === 'session/updateQueue') {
       const itemId = id.parse(request.itemId), item = this.queued(session).find(item => item.requestId === itemId)
       if (!item || item.state !== 'queued') throw new Error('MANAGED_QUEUE_ITEM_UNAVAILABLE')
-      const action = z.discriminatedUnion('kind', [z.object({ kind: z.literal('remove') }).strict(), z.object({ kind: z.literal('edit'), content: promptSchema.shape.content }).strict()]).parse(request.action)
+      const action = z.discriminatedUnion('kind', [z.object({ kind: z.literal('remove') }).strict(), z.object({ kind: z.literal('edit'), content: z.array(z.object({ type: z.literal('text'), text: z.string().max(262144) }).strict()).min(1).max(16) }).strict()]).parse(request.action)
       const pending = this.queued(session).filter(item => item.state === 'queued'), index = pending.findIndex(item => item.requestId === itemId)
+      // An edit replaces the whole prompt with text. Dropping a queued image silently would lose it, so refuse instead.
+      if (action.kind === 'edit' && item.content.some(block => block.type === 'image')) throw new Error('MANAGED_IMAGE_QUEUE_EDIT_UNSUPPORTED')
       if (action.kind === 'edit' && !action.content.some(block => block.text.trim())) throw new Error('MANAGED_EMPTY_PROMPT')
       this.append(session, action.kind === 'remove' ? 'managed/queue-status' : 'managed/queue-edit', action.kind === 'remove' ? { requestId: itemId, state: 'removed' } : { requestId: itemId, content: action.content })
       this.append(session, 'agent/inbox/spliced', { target: 'next-turn', start: index, removedCount: 1,
@@ -613,7 +702,9 @@ export class ManagedAgentBackend {
       if (this.queued(session).some(item => ['dispatching', 'unknown'].includes(item.state))) throw new Error('MANAGED_SEND_OUTCOME_UNKNOWN')
       this.stream(session); this.append(session, 'managed/queue-paused', { paused: false }); this.scheduleQueue(session); return { accepted: true }
     }
-    if (endpoint === 'managedAgent/chatState') return { questions: [...(this.questions.get(session.id)?.values() ?? [])], queue: this.queued(session).filter(item => !['sent', 'removed'].includes(item.state)), paused: this.queuePaused(session) }
+    // `running` is whether a turn is in progress. `paused` is queue state, not activity: a reloaded
+    // client sees no pending send, so Stop is offered from `running` alone.
+    if (endpoint === 'managedAgent/chatState') return { questions: [...(this.questions.get(session.id)?.values() ?? [])], queue: this.queued(session).filter(item => !['sent', 'removed'].includes(item.state)), paused: this.queuePaused(session), running: this.busy.has(session.id) }
 
     if (endpoint === 'managedAgent/answerQuestion') {
       const input = z.object({ sessionId: id, requestId: id, answers: answersSchema }).strict().parse(request)
@@ -701,17 +792,17 @@ export class ManagedAgentBackend {
     if (method === 'cancel') { const input = orchestrationCancelSchema.parse(request); return this.orchestration.cancel(input.runId, ownerKey) }
     throw new Error('MANAGED_METHOD_NOT_SUPPORTED')
   }
-  private queued(session: ManagedSession): Array<{ requestId: string; content: Array<{ type: 'text'; text: string }>; state: string; initiator?: LiveActivityInitiator }> {
-    const items = new Map<string, { requestId: string; content: Array<{ type: 'text'; text: string }>; state: string; initiator?: LiveActivityInitiator }>()
+  private queued(session: ManagedSession): Array<{ requestId: string; content: PromptBlock[]; state: string; initiator?: LiveActivityInitiator }> {
+    const items = new Map<string, { requestId: string; content: PromptBlock[]; state: string; initiator?: LiveActivityInitiator }>()
     for (const { event } of this.records(session)) {
-      const value = event.data as { requestId: string; content: Array<{ type: 'text'; text: string }>; state: string; initiator?: LiveActivityInitiator }
+      const value = event.data as { requestId: string; content: PromptBlock[]; state: string; initiator?: LiveActivityInitiator }
       if (event.type === 'managed/queued') items.set(value.requestId, { ...value, state: 'queued' })
       if (event.type === 'managed/queue-status' && items.has(value.requestId)) items.get(value.requestId)!.state = value.state
       if (event.type === 'managed/queue-edit' && items.has(value.requestId)) items.get(value.requestId)!.content = value.content
     }
     return [...items.values()]
   }
-  private queueMessage(item: { requestId: string; content: Array<{ type: 'text'; text: string }> }) {
+  private queueMessage(item: { requestId: string; content: PromptBlock[] }) {
     return { id: item.requestId, role: 'user', content: item.content, source: { kind: 'user', rpcId: item.requestId } }
   }
   private queuePaused(session: ManagedSession): boolean {
@@ -719,7 +810,7 @@ export class ManagedAgentBackend {
     // A new Host must not silently execute a queue left by a previous process.
     return !this.streams.has(session.id) || (record?.event.data as { paused?: boolean } | undefined)?.paused === true
   }
-  private enqueuePrompt(session: ManagedSession, input: z.infer<typeof promptSchema>, initiator: LiveActivityInitiator = 'unknown') {
+  private enqueuePrompt(session: ManagedSession, input: { requestId: string; content: PromptBlock[] }, initiator: LiveActivityInitiator = 'unknown'): { accepted: true; queued: true } {
     const existing = this.records(session).find(item => item.event.type === 'managed/queued' && (item.event.data as { requestId?: string }).requestId === input.requestId)
     if (existing) {
       if (JSON.stringify((existing.event.data as { content: unknown }).content) !== JSON.stringify(input.content)) throw new Error('MANAGED_OPERATION_CONFLICT')
@@ -748,7 +839,12 @@ export class ManagedAgentBackend {
       if (this.busy.has(session.id) || this.queuePaused(session) || this.queued(session).find(row => row.requestId === item.requestId)?.state !== 'queued') return
       this.append(session, 'managed/queue-status', { requestId: item.requestId, state: 'dispatching' })
       this.append(session, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'claimed' })
-      await this.call('session/prompt', { sessionId: session.id, requestId: item.requestId, content: item.content }, this.closedSignal.signal)
+      await this.submitPrompt(current, {
+        requestId: item.requestId, mode: undefined,
+        text: item.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'),
+        blocks: item.content, hasImage: item.content.some(block => block.type === 'image'),
+        initiator: item.initiator ?? 'unknown', signal: this.closedSignal.signal,
+      })
       this.append(session, 'managed/queue-status', { requestId: item.requestId, state: 'sent' })
     } catch {
       const receipt = this.store.getOperation(session, session.id, item.requestId)
