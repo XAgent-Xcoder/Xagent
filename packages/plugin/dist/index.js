@@ -125010,7 +125010,9 @@ var id2 = external_exports.string().min(1).max(512);
 var createSchema = external_exports.object({ workspaceId: id2, agentId: id2, operationId: id2, profileId: external_exports.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/).optional() }).strict();
 var promptBlockSchema = external_exports.discriminatedUnion("type", [
   external_exports.object({ type: external_exports.literal("text"), text: external_exports.string().max(262144) }).strict(),
-  external_exports.object({ type: external_exports.literal("image"), mediaType: external_exports.string().max(64), data: external_exports.string().max(96 * 1024 * 1024) }).strict()
+  // The native phone client attaches the picked file's name; the attachment store persists it on the
+  // reference (see ManagedImageReference). It never reaches the model, only history/readback.
+  external_exports.object({ type: external_exports.literal("image"), mediaType: external_exports.string().max(64), data: external_exports.string().max(96 * 1024 * 1024), name: external_exports.string().min(1).max(512).optional() }).strict()
 ]);
 var promptSchema = external_exports.object({ sessionId: id2, requestId: id2, content: external_exports.array(promptBlockSchema).min(1).max(16), mode: external_exports.enum(["queue", "steer"]).optional() });
 var slug = external_exports.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
@@ -125404,7 +125406,7 @@ var ManagedAgentBackend = class {
       if (!/^[A-Za-z0-9+/]*={0,2}$/u.test(image.data) || image.data.length % 4 !== 0) throw new Error("MANAGED_IMAGE_INVALID");
       const data2 = Buffer.from(image.data, "base64");
       if (data2.byteLength === 0 || data2.byteLength > store.imageLimits.maxImageBytes) throw new Error("MANAGED_IMAGE_TOO_LARGE");
-      return { data: data2, mediaType: image.mediaType };
+      return { data: data2, mediaType: image.mediaType, name: image.name };
     });
     signal.throwIfAborted();
     let refs;

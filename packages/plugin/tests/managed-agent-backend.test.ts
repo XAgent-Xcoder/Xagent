@@ -648,7 +648,11 @@ describe('managed image prompts', () => {
   }
   const imageFixture = (imagePrompts = true, other: ConstructorParameters<typeof ManagedAgentBackend>[4] = {}, limits?: Parameters<typeof attachments>[0]) =>
     fixture(undefined, other, { imagePrompts, attachments: attachments(limits) })
-  const imagePrompt = (sessionId: string, requestId: string, text: string, data = PNG) => ({ sessionId, requestId, content: [{ type: 'text', text }, { type: 'image', mediaType: 'image/png', data }] })
+  const imagePrompt = (sessionId: string, requestId: string, text: string, data = PNG, name?: string) =>
+    ({ sessionId, requestId, content: [
+      { type: 'text', text },
+      { type: 'image', mediaType: 'image/png', data, ...(name === undefined ? {} : { name }) },
+    ] })
 
   it('detects a Host attachment service registered after the managed backend', async () => {
     let service: ManagedAgentBackend['attachments']
@@ -706,6 +710,28 @@ describe('managed image prompts', () => {
     expect(records).toHaveLength(2)
     expect(records[0].event.data.content[1]).toEqual({ type: 'image', attachment: referenceOf(PNG) })
     expect(JSON.stringify(records)).not.toContain(PNG)
+  })
+
+  it('accepts the native phone image block with its file name; the name stays on the durable reference only', async () => {
+    const f = imageFixture()
+    const sessionId = await f.create()
+    await f.call('session/prompt', { sessionId, requestId: 'image-named', content: [
+      { type: 'text', text: 'look at this' },
+      { type: 'image', mediaType: 'image/png', data: PNG, name: 'IMG_1234.PNG' },
+    ] })
+    expect(f.send).toHaveBeenCalledTimes(1)
+    // The model never sees the picked file name...
+    expect(f.send.mock.calls[0]![0].blocks).toEqual([
+      { type: 'text', text: 'look at this' },
+      { type: 'image', mediaType: 'image/png', data: PNG },
+    ])
+    // ...but the durable reference keeps it, so native history display can label the attachment.
+    const records = (await f.call('session/history', { sessionId })).records.filter((record: any) => record.event.type === 'user/message')
+    expect(records[0].event.data.content[1]).toEqual({ type: 'image', attachment: { ...referenceOf(PNG), name: 'IMG_1234.PNG' } })
+    // Any other unknown field is still refused by the strict schema.
+    await expect(f.call('session/prompt', { sessionId, requestId: 'image-extra', content: [
+      { type: 'image', mediaType: 'image/png', data: PNG, width: 1 },
+    ] })).rejects.toThrow('Invalid managed Agent request.')
   })
 
   it('reads a stored reference back through session/attachment, the native history path', async () => {

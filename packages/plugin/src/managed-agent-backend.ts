@@ -19,7 +19,9 @@ const id = z.string().min(1).max(512)
 const createSchema = z.object({ workspaceId: id, agentId: id, operationId: id, profileId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/).optional() }).strict()
 const promptBlockSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string().max(262144) }).strict(),
-  z.object({ type: z.literal('image'), mediaType: z.string().max(64), data: z.string().max(96 * 1024 * 1024) }).strict(),
+  // The native phone client attaches the picked file's name; the attachment store persists it on the
+  // reference (see ManagedImageReference). It never reaches the model, only history/readback.
+  z.object({ type: z.literal('image'), mediaType: z.string().max(64), data: z.string().max(96 * 1024 * 1024), name: z.string().min(1).max(512).optional() }).strict(),
 ])
 const promptSchema = z.object({ sessionId: id, requestId: id, content: z.array(promptBlockSchema).min(1).max(16), mode: z.enum(['queue', 'steer']).optional() })
 const slug = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/)
@@ -396,7 +398,7 @@ private readonly logger?: SafeLogger
       if (!/^[A-Za-z0-9+/]*={0,2}$/u.test(image.data) || image.data.length % 4 !== 0) throw new Error('MANAGED_IMAGE_INVALID')
       const data = Buffer.from(image.data, 'base64')
       if (data.byteLength === 0 || data.byteLength > store.imageLimits.maxImageBytes) throw new Error('MANAGED_IMAGE_TOO_LARGE')
-      return { data, mediaType: image.mediaType }
+      return { data, mediaType: image.mediaType, name: image.name }
     })
     signal.throwIfAborted()
     // The store enforces the per-message image count and aggregate byte limit. Map only its known
