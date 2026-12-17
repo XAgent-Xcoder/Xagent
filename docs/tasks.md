@@ -29,6 +29,7 @@
 | [BUG-020](#bug-020--托管会话输入框功能缺口) 托管会话输入框功能缺口 | 部分已实现（队列坞、图片读回） | 相关 6 文件 177 项通过 | 排队与图片读回待实机，余下缺口未做 | 已重建 .19，未发布 | 待验证 |
 | [BUG-021](#bug-021--手机连接被拒绝) 手机连接被拒绝 | 诊断日志已实现 | server-connection 28 项通过 | 待现场日志定分支 | 已重建 .19，未发布 | 待验证 |
 | [BUG-022](#bug-022--原生模型目录兼容) 原生模型目录兼容 | 端点映射已实现 | 相关 5 文件 149 项通过 | Android 待实机复验 | 已重建 .19，未发布 | 待验证 |
+| [BUG-023](#bug-023--手机图片块-name-字段被拒) 手机图片块 name 字段被拒 | 已放宽校验 | 相关 1 文件 53 项通过 | 待真机发图 | 已重建 .19，未发布 | 待验证 |
 
 ## 验收与交接
 
@@ -320,3 +321,13 @@
 - 未覆盖。未在真实 Android 与新旧宿主上实测；托管功能开启与关闭两种 Host 组合的实机结果待验。
 - 映射须同步的两处。其一，`managed-agent-gateway.ts:81` 的 `globalModelCatalog()` 只识别 `session/modelCatalog`，改端点后需同时识别 `models/catalog`，否则托管模型不再并入全局目录（当前 `managedModelCatalog` 返回空，暂无实际损失，但改动时不能漏）。其二，映射必须发生在托管归属判定之后，带 `sessionId` 的请求继续交给托管后端，只有无会话 ID 的全局请求才映射，避免串模型。
 - 验收。补新旧宿主的分发测试，覆盖原生目录、默认模型初始化、托管隔离及错误透传。Android 真机连接新旧宿主，验证能列模型、切换并发送首条消息。无凭据或查询失败时应有明确状态，不无限加载。记录宿主版本、协商能力和实测结果。
+
+### BUG-023 · 手机图片块 name 字段被拒
+
+- P0 · Xagent 插件 Host · 2026-12-16 · main 基线 `8aeb071`（本地 .19 改动之上）· 关联 [BUG-012](#bug-012--托管会话图片输入)、[TASK-014](#task-014--托管会话文本与图片输入)。
+- 现象。手机在桌面托管的 Claude Code、Codex 会话里发图失败、纯文字正常；桌面自己发的图手机又看得到。定位与桌面分析一致：手机内联图片块除 `type`/`mediaType`/`data` 外还带一个 `name`（文件名），托管主机 `managed-agent-backend.ts` 的 `promptBlockSchema` image 臂为 `.strict()`，多一个未知字段即按 ZodError 整体拒收，回执泛化为 `Invalid managed Agent request.`。桌面输入框（`client/managed-composer/composer-images.ts` 的 `readImageBlock`）只产出三字段干净块，故桌面发图正常；协议文档 `protocol.md`「与原生 DSH 手机端一致」本就描述会带 `name` 的原生手机，是托管主机单方面偏严。
+- 修改（2026-12-16）。image 臂放宽为 `name: z.string().min(1).max(512).optional()`，`admitImages` 把校验通过的 `name` 透传给宿主附件服务 `saveImages`。`ManagedImageStore.saveImages` 与 `ManagedImageReference` 本就预留 `name?: string`，文件名落在持久引用上供历史展示，不进模型；会话事件仍是 `{ type: 'image', attachment: { attachmentId, mediaType, bytes, width, height, name? } }`，不写图片字节。其他未知字段仍被严格模式拒绝。改动集中在 `managed-agent-backend.ts:22`（schema）与 `:399`（透传）。
+- 验证。`tests/managed-agent-backend.test.ts` 新增 1 项：带 `name` 的图片块被接受、模型收到不含 `name` 的三字段块、持久引用保留 `name`、另一未知字段 `width` 仍被拒（`Invalid managed Agent request.`）。相关 1 文件 53 项通过，`pnpm check` 通过。Node v26.8.1 下全量套件 955 通过、29 失败，失败均为沙箱禁监听本地端口的 `EPERM listen` 与本机已移除 `--experimental-transform-types`，非本改动引入（同一基线复跑同样失败）。
+- 重建。保持 `.19` 未升版，生产模式 `pnpm build` 重建 `dist/index.js`（schema 放宽与 name 透传已核对进入 bundle），`dist/client.github.js` 不受影响。未打包 .tgz，覆盖安装需先卸载旧 `.19` 并重启 DSH。未推送、未打标签、未发布。
+- 未覆盖。未在真实手机与桌面实机复现失败、亦未实测发图成功，需真机验收。桌面分析标为「未确认原生引擎是否使用 name 字段」一项，已核实：原生 DSH 历史展示读取 `name`（`ds-harness-remote/.../event-reducer.ts:744`），托管链路不消费但保留该字段不产生副作用。
+- 验收。手机连接桌面托管 Host，在 Claude Code 与 Codex 会话分别发图，确认消息送达、模型可见图片、历史重开图片读回正常、文件名不出现在模型输入。桌面自发的图手机仍可看到（回归）。纯文字、忙时排队、含图队列移除不受影响。记录手机型号与系统、插件版本。
