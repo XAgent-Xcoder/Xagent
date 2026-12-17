@@ -1262,10 +1262,10 @@ Host 固定 allowlist 仅增加该只读 endpoint；预设切换继续使用官�
 
 托管会话是 Host 插件在可信工作区内自行创建、由 Claude Code 或 Codex 执行的会话（不是 DSH 原生会话）。它们复用同一 `harness.remote.call` → `session/prompt`，图片规则如下，供各端对接。
 
-- **提交方式**：与原生 DSH 手机端一致，`content` 中放有序的内联块 `{ "type": "image", "mediaType", "data" }`，`data` 为规范 base64。图片可在文本之前、之后或混排，顺序保持与原消息一致。纯文本请求不变。
+- **提交方式**：与原生 DSH 手机端一致，`content` 中放有序的内联块 `{ "type": "image", "mediaType", "data" }`，`data` 为规范 base64。手机端会额外携带文件名 `name`（可选字符串），Host 接受并保留；除 `type`、`mediaType`、`data`、`name` 外的未知字段仍拒绝。图片可在文本之前、之后或混排，顺序保持与原消息一致。纯文本请求不变。
 - **能力**：是否可发图由 `projections.values.managedAgent.capabilities.imagePrompts` 和 `managedAgent/agents` 的同一字段决定。当前仅为 `claude`、`codex` 声明；ACP 批量 Agent 与用户自定义 Agent 恒为 `false`，`fileAttachments` 始终为 `false`。
 - **格式与限额**：只接受 PNG、JPEG、WebP、GIF。单张、每消息张数与总字节上限由 Host 附件服务决定，客户端不得自行放宽。接受图片的 Agent 在 `capabilities.imageLimits` 中公布这组限额（`maxImageBytes`、`maxImagesPerMessage`、`maxMessageImageBytes`、`mediaTypes`），客户端应在输入阶段按它校验，不要在代码里另存一份常量；不接受图片的 Agent 没有该字段。
-- **存储**：Host 把图片交给附件服务校验并保存，会话事件只记引用 `{ "type": "image", "attachment": { attachmentId, mediaType, bytes, width, height } }`，不写入图片字节。历史渲染沿用官方 `session/attachment`，传入完整引用即可读回，不检查会话归属。
+- **存储**：Host 把图片交给附件服务校验并保存，会话事件只记引用 `{ "type": "image", "attachment": { attachmentId, mediaType, bytes, width, height, name? } }`，不写入图片字节。`name` 只在提交时携带才出现在引用上，供历史展示，不进模型。历史渲染沿用官方 `session/attachment`，传入完整引用即可读回，不检查会话归属。
 - **幂等**：同一 `requestId` 重试时，相同图片得到同一内容寻址引用，返回原结果；换了图片字节则返回冲突，不得自动改发。未知投递结果先核对，不盲目重发。
 - **运行状态**：`managedAgent/chatState` 返回 `running`，表示当前是否有轮次在进行。它与 `paused`（队列是否暂停）含义不同。客户端据此决定是否显示停止操作，页面刷新后也能停止运行中的会话。
 - **队列**：忙时或 `mode: "queue"` 的图文请求进入队列，保留引用；重开与 Host 重启后可恢复，重启后仍需显式恢复队列。队列编辑只接受纯文本，含图片的待发项不允许编辑替换，避免丢图，需移除后重发。
