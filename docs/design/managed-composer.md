@@ -39,7 +39,7 @@
 | --- | --- |
 | 模型与推理强度 | 已接入：`client/managed-composer/composer-model.ts` 读取 `ManagedModelDirectory`，与原生选择共用同一实例 |
 | 停止、发送中状态 | 插件输入框自己提供 |
-| 队列、提问、审批入口 | 会话顶部现有的 `xcodex-chat-actions` 继续提供；审批与提问本身由 DSH 面板在输入框位置接管 |
+| 队列、提问、审批入口 | 队列：输入框上方的队列坞（`composer-body.ts` 的 `managed-queue-dock`，参考 DSH `conversation.input.dock`）显示待发消息、可移除、暂停后可就近恢复。提问、审批：会话顶部的 `xcodex-chat-actions` 提供按钮；审批与提问的表单仍由 DSH 面板在输入框位置接管 |
 | 权限模式、指令菜单、文件引用 | 托管会话当前不支持或由 DSH 面板负责，不在输入框内提供；不承诺与原生一致 |
 
 ## 任务拆分
