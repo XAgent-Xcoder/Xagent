@@ -3158,6 +3158,12 @@ Minimum version required to store current data is: ` + bestVersion + `.
   }
 
   // packages/plugin/src/client/managed-composer/composer-body.ts
+  function queuePreview(content, chinese) {
+    if (!Array.isArray(content) || content.length === 0) return chinese ? "\u5F85\u53D1\u9001\u6D88\u606F" : "Pending message";
+    let images = 0, text = content.filter((part) => part.type === "text" && typeof part.text == "string").map((part) => part.text.trim()).filter(Boolean).join(" ");
+    for (let part of content) part.type === "image" && (images += 1);
+    return text === "" ? chinese ? `${images} \u5F20\u56FE\u7247` : `${images} image${images === 1 ? "" : "s"}` : images === 0 ? text : `${text} \xB7 ${chinese ? `${images} \u5F20\u56FE\u7247` : `${images} image${images === 1 ? "" : "s"}`}`;
+  }
   var CHAT_STATE_POLL_MS = 1e3;
   function record3(value) {
     return typeof value == "object" && value !== null ? value : {};
@@ -3191,7 +3197,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
   function createComposerBody(React, chinese, dependencies) {
     let lookupDirectory = dependencies.modelDirectory ? (sessionId) => dependencies.modelDirectory(sessionId) ?? void 0 : void 0, ModelPicker = lookupDirectory ? createModelPicker(React, { directory: lookupDirectory }, chinese) : void 0;
     return function(props) {
-      let sessionId = props.sessionId ?? props.matched?.sessionId ?? "", agent = dependencies.agentId?.(sessionId), agentName = agent === "claude" || agent === "claude-code" ? "Claude Code" : agent === "codex" ? "Codex" : agent, [draft, setDraft] = React.useState(""), [sending, setSending] = React.useState(!1), [error, setError] = React.useState(""), [notice, setNotice] = React.useState(""), [queueRunning, setQueueRunning] = React.useState(!1), [turnRunning, setTurnRunning] = React.useState(!1), images = React.useRef(void 0), fileInput = React.useRef(null);
+      let sessionId = props.sessionId ?? props.matched?.sessionId ?? "", agent = dependencies.agentId?.(sessionId), agentName = agent === "claude" || agent === "claude-code" ? "Claude Code" : agent === "codex" ? "Codex" : agent, [draft, setDraft] = React.useState(""), [sending, setSending] = React.useState(!1), [error, setError] = React.useState(""), [notice, setNotice] = React.useState(""), [queueRunning, setQueueRunning] = React.useState(!1), [turnRunning, setTurnRunning] = React.useState(!1), [queueItems, setQueueItems] = React.useState([]), [queuePaused, setQueuePaused] = React.useState(!1), queueBusy = React.useRef(!1), images = React.useRef(void 0), fileInput = React.useRef(null);
       images.current === void 0 && (images.current = createPendingImages());
       let [imageCount, setImageCount] = React.useState(0), [imageError, setImageError] = React.useState(""), [dragging, setDragging] = React.useState(!1), limits = React.useRef(void 0), [supportsImages, setSupportsImages] = React.useState(!1), showPicker = supportsImages || agent === "claude" || agent === "claude-code" || agent === "codex", sessionEpoch = React.useRef(0), reading = React.useRef(!1), [loadingImage, setLoadingImage] = React.useState(!1);
       React.useEffect(() => {
@@ -3212,13 +3218,13 @@ Minimum version required to store current data is: ` + bestVersion + `.
       let inFlight = React.useRef(!1), attempt = React.useRef(void 0);
       React.useEffect(() => {
         let live = !0, pending = !1, unavailable = !1;
-        setQueueRunning(!1), setTurnRunning(!1), setError(""), setNotice(""), setDragging(!1), setDraft(""), setSending(!1), setLoadingImage(!1), inFlight.current = !1, reading.current = !1, images.current = createPendingImages(), setImageCount(0), setImageError(""), attempt.current = void 0;
+        setQueueRunning(!1), setTurnRunning(!1), setError(""), setNotice(""), setDragging(!1), setDraft(""), setSending(!1), setLoadingImage(!1), setQueueItems([]), setQueuePaused(!1), queueBusy.current = !1, inFlight.current = !1, reading.current = !1, images.current = createPendingImages(), setImageCount(0), setImageError(""), attempt.current = void 0;
         let refresh = async () => {
           if (!(pending || unavailable)) {
             pending = !0;
             try {
               let state = readChatState(await dependencies.chatState(sessionId));
-              live && (setQueueRunning(state.queue.some((item) => item.state === "dispatching")), setTurnRunning(state.running));
+              live && (setQueueRunning(state.queue.some((item) => item.state === "dispatching")), setTurnRunning(state.running), setQueueItems(state.queue.filter((item) => item.state === "queued")), setQueuePaused(state.paused && state.queue.some((item) => item.state === "queued")));
             } catch (reason2) {
               live && errorCode(reason2).includes("MANAGED_SESSION_NOT_FOUND") && (unavailable = !0);
             } finally {
@@ -3328,10 +3334,32 @@ Minimum version required to store current data is: ` + bestVersion + `.
         } catch (reason2) {
           epoch === sessionEpoch.current && setError(errorCode(reason2));
         }
+      }, removeFromQueue = async (requestId) => {
+        if (queueBusy.current) return;
+        queueBusy.current = !0, setError("");
+        let epoch = sessionEpoch.current;
+        try {
+          await dependencies.removeFromQueue?.(sessionId, requestId);
+        } catch (reason2) {
+          epoch === sessionEpoch.current && setError(errorCode(reason2));
+        } finally {
+          queueBusy.current = !1;
+        }
+      }, resume = async () => {
+        if (queueBusy.current) return;
+        queueBusy.current = !0, setError("");
+        let epoch = sessionEpoch.current;
+        try {
+          await dependencies.resumeQueue?.(sessionId);
+        } catch (reason2) {
+          epoch === sessionEpoch.current && setError(errorCode(reason2));
+        } finally {
+          queueBusy.current = !1;
+        }
       }, onKeyDown = (event) => {
         let key = event;
         key.key !== "Enter" || key.shiftKey || key.isComposing || (key.preventDefault(), send());
-      };
+      }, dockOpen = queueItems.length > 0;
       return React.createElement(
         "div",
         { className: "xaManagedSeat" },
@@ -3340,6 +3368,44 @@ Minimum version required to store current data is: ` + bestVersion + `.
           { className: "xaManagedHeading" },
           agentGlyph(React, agent),
           agentName
+        ) : null,
+        dockOpen ? React.createElement(
+          "div",
+          { className: "xcodexManagedQueueDock", "data-testid": "managed-queue-dock" },
+          React.createElement(
+            "ul",
+            null,
+            ...queueItems.map((item) => React.createElement(
+              "li",
+              {
+                key: item.requestId,
+                className: "xcodexManagedQueueRow",
+                "data-state": item.state
+              },
+              React.createElement("span", { className: "xcodexManagedQueuePreview" }, queuePreview(item.content, chinese)),
+              React.createElement("button", {
+                type: "button",
+                "data-testid": "managed-queue-remove",
+                "aria-label": chinese ? "\u79FB\u9664\u6392\u961F\u6D88\u606F" : "Remove queued message",
+                title: chinese ? "\u79FB\u9664" : "Remove",
+                disabled: queueBusy.current,
+                onClick: () => {
+                  removeFromQueue(item.requestId);
+                }
+              }, "\xD7")
+            ))
+          )
+        ) : null,
+        queuePaused ? React.createElement(
+          "div",
+          { className: "xcodexManagedQueueResume", "data-testid": "managed-queue-resume" },
+          React.createElement("button", {
+            type: "button",
+            disabled: queueBusy.current,
+            onClick: () => {
+              resume();
+            }
+          }, chinese ? "\u7EE7\u7EED\u53D1\u9001\u6392\u961F\u6D88\u606F" : "Resume queued messages")
         ) : null,
         React.createElement(
           "div",
@@ -5588,6 +5654,22 @@ If a code was sent, recover the original submission without changing it.`,
   padding:0 var(--xa-gutter) 14px;margin-inline:auto
 }
 .xaManagedHeading{display:none}
+.xcodexManagedQueueDock{
+  --ink:var(--dsw-alias-label-primary,CanvasText);
+  --sub:var(--dsw-alias-label-secondary,color-mix(in srgb,var(--ink) 64%,transparent));
+  --line:var(--dsw-alias-border-l2,color-mix(in srgb,var(--ink) 14%,transparent));
+  --paper:var(--dsw-alias-bg-layer-2,Canvas);
+  --hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,var(--ink) 6%,transparent));
+  box-sizing:border-box;width:100%;max-width:min(760px,var(--dsh-composer-card-max-width,760px));margin:0 0 10px;padding:4px 0 10px;border-bottom:1px solid var(--line)
+}
+.xcodexManagedQueueDock ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.xcodexManagedQueueRow{display:flex;align-items:center;gap:10px;box-sizing:border-box;padding:6px 10px;border-radius:9px;background:color-mix(in srgb,var(--ink) 3%,transparent)}
+.xcodexManagedQueuePreview{flex:1;min-width:0;color:var(--sub);font-size:13px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xcodexManagedQueueRow button{flex:none;width:24px;height:24px;border:0;border-radius:50%;background:transparent;color:var(--sub);font-size:16px;line-height:1;cursor:pointer}
+.xcodexManagedQueueRow button:hover:enabled{background:var(--hover);color:var(--ink)}
+.xcodexManagedQueueResume{width:100%;max-width:min(760px,var(--dsh-composer-card-max-width,760px));margin:0 0 10px;text-align:center}
+.xcodexManagedQueueResume button{background:transparent;border:0;color:var(--dsw-alias-accent-label,#23996e);font:inherit;font-size:13px;font-weight:500;cursor:pointer;padding:4px 8px;border-radius:7px}
+.xcodexManagedQueueResume button:hover:enabled{background:color-mix(in srgb,var(--dsw-alias-accent-label,#23996e) 10%,transparent)}
 :is([data-content-phase=hero],[data-phase=hero]) .xaManagedSeat{padding-bottom:32px}
 :is([data-content-phase=hero],[data-phase=hero]) .xaManagedHeading{display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 22px;font-size:23px;font-weight:600;line-height:1.3;letter-spacing:-.03em;color:var(--dsw-alias-label-primary,CanvasText)}
 .xaManagedHeading img{width:26px;height:26px}
@@ -7918,6 +8000,8 @@ If a code was sent, recover the original submission without changing it.`,
           dependencies: {
             prompt: (payload) => control("session/prompt", { ...payload, mode: "queue" }),
             cancel: (sessionId) => control("session/cancel", { sessionId }),
+            removeFromQueue: (sessionId, requestId) => control("session/updateQueue", { sessionId, itemId: requestId, action: { kind: "remove" } }),
+            resumeQueue: (sessionId) => control("managedAgent.resumeQueue", { sessionId }),
             chatState: (sessionId) => control("managedAgent.chatState", { sessionId }),
             newRequestId: () => crypto.randomUUID(),
             imageLimits: managedUi.imageLimits,

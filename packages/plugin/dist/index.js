@@ -125774,19 +125774,62 @@ var ManagedAgentBackend = class {
       return { title, seq: this.rename(session3, title, "user") };
     }
     if (endpoint === "session/projections") return this.summary(session3).projections;
+    if (endpoint === "session/attachment") {
+      const raw = external_exports.object({ attachmentId: id2, mediaType: external_exports.string().max(64), bytes: external_exports.number().int().positive(), width: external_exports.number().int().positive(), height: external_exports.number().int().positive(), name: external_exports.string().max(512).optional() }).strict().parse(request.attachment);
+      if (!isManagedImageMediaType(raw.mediaType)) throw new Error("MANAGED_IMAGE_TYPE_UNSUPPORTED");
+      const ref = { attachmentId: raw.attachmentId, mediaType: raw.mediaType, bytes: raw.bytes, width: raw.width, height: raw.height };
+      if (raw.name !== void 0) ref.name = raw.name;
+      const store = this.attachments;
+      if (store === void 0) throw new Error("MANAGED_ATTACHMENTS_NOT_SUPPORTED");
+      const { ref: read, data: data2 } = await store.readImage(ref, signal);
+      return { attachment: read, data: Buffer.from(data2).toString("base64") };
+    }
     if (endpoint === "session/prompt") {
       if (session3.archived) throw new Error("MANAGED_SESSION_ARCHIVED");
-      if (request.fileReceiptIds !== void 0 && (!Array.isArray(request.fileReceiptIds) || request.fileReceiptIds.length > 0)) throw new Error("MANAGED_ATTACHMENTS_NOT_SUPPORTED");
+      const promptAt = performance.now();
       const input5 = promptSchema.parse(request);
-      const text = input5.content.flatMap((item) => item.type === "text" ? [item.text] : []).join("\n");
-      const hasImage = input5.content.some((item) => item.type === "image");
-      if (hasImage && !this.imagePrompts(session3.agentId)) throw new Error("MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED");
-      if (!text.trim() && !hasImage) throw new Error("MANAGED_EMPTY_PROMPT");
-      if (input5.mode === "steer") throw new Error("MANAGED_STEERING_NOT_SUPPORTED");
-      const blocks = await this.admitImages(session3, input5.content, signal);
-      this.assertPrincipal(session3, signal);
-      const initiator = peer === void 0 ? this.queued(session3).find((item) => item.requestId === input5.requestId)?.initiator ?? "unknown" : this.initiatorFromPeer(peer);
-      return this.submitPrompt(session3, { requestId: input5.requestId, mode: input5.mode, text, blocks, hasImage, initiator, signal });
+      this.logger?.debug("session/prompt received", {
+        at: (/* @__PURE__ */ new Date()).toISOString(),
+        sessionId: session3.id,
+        agentId: session3.agentId,
+        requestId: input5.requestId,
+        blocks: input5.content.length,
+        kinds: input5.content.map((part) => part.type),
+        mode: input5.mode,
+        imagePrompts: this.imagePrompts(session3.agentId),
+        elapsedMs: Math.round(performance.now() - promptAt)
+      });
+      try {
+        if (request.fileReceiptIds !== void 0 && (!Array.isArray(request.fileReceiptIds) || request.fileReceiptIds.length > 0)) throw new Error("MANAGED_ATTACHMENTS_NOT_SUPPORTED");
+        const text = input5.content.flatMap((item) => item.type === "text" ? [item.text] : []).join("\n");
+        const hasImage = input5.content.some((item) => item.type === "image");
+        if (hasImage && !this.imagePrompts(session3.agentId)) throw new Error("MANAGED_IMAGE_PROMPTS_NOT_SUPPORTED");
+        if (!text.trim() && !hasImage) throw new Error("MANAGED_EMPTY_PROMPT");
+        if (input5.mode === "steer") throw new Error("MANAGED_STEERING_NOT_SUPPORTED");
+        const blocks = await this.admitImages(session3, input5.content, signal);
+        this.assertPrincipal(session3, signal);
+        const initiator = peer === void 0 ? this.queued(session3).find((item) => item.requestId === input5.requestId)?.initiator ?? "unknown" : this.initiatorFromPeer(peer);
+        const result = await this.submitPrompt(session3, { requestId: input5.requestId, mode: input5.mode, text, blocks, hasImage, initiator, signal });
+        this.logger?.debug("session/prompt result", {
+          at: (/* @__PURE__ */ new Date()).toISOString(),
+          sessionId: session3.id,
+          requestId: input5.requestId,
+          queued: result.queued === true,
+          elapsedMs: Math.round(performance.now() - promptAt)
+        });
+        return result;
+      } catch (error123) {
+        this.logger?.warn("session/prompt failed", {
+          at: (/* @__PURE__ */ new Date()).toISOString(),
+          sessionId: session3.id,
+          agentId: session3.agentId,
+          requestId: input5.requestId,
+          kinds: input5.content.map((part) => part.type),
+          elapsedMs: Math.round(performance.now() - promptAt),
+          code: error123 instanceof Error ? error123.message : "PROMPT_FAILED"
+        });
+        throw error123;
+      }
     }
     if (endpoint === "session/cancel") {
       this.append(session3, "managed/queue-paused", { paused: true });
@@ -159081,7 +159124,7 @@ var PluginControlRuntime = class {
   async handle(endpoint, payload, signal) {
     try {
       if (endpoint !== "settings.server.set" && endpoint !== "settings.identity.reset" && endpoint !== "settings.startup.retry") await this.serverSwitchFlight;
-      const sessionMethod = endpoint === "session/prompt" ? "prompt" : endpoint === "session/cancel" ? "cancel" : void 0;
+      const sessionMethod = endpoint === "session/prompt" ? "prompt" : endpoint === "session/cancel" ? "cancel" : endpoint === "session/updateQueue" ? "updateQueue" : endpoint === "session/attachment" ? "attachment" : void 0;
       if (sessionMethod || endpoint === "managedAgent.agents" || endpoint === "managedAgent.create" || endpoint === "managedAgent.catalog" || endpoint === "managedAgent.chatState" || endpoint === "managedAgent.answerQuestion" || endpoint === "managedAgent.resumeQueue" || endpoint === "managedAgent.models" || endpoint === "managedAgent.selectModel" || endpoint === "managedAgent.trackLiveActivity" || endpoint === "managedAgent.orchestration.create" || endpoint === "managedAgent.orchestration.list" || endpoint === "managedAgent.orchestration.get" || endpoint === "managedAgent.orchestration.gate" || endpoint === "managedAgent.orchestration.cancel") {
         if (!this.managedAgents) throw new ClientModeError("METHOD_NOT_ALLOWED", "Managed Agents are not enabled.");
         if (this.logoutFlight || this.serverSwitchFlight) throw new ClientModeError("CONNECTION_FAILED", "Account change in progress.", true);
