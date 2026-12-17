@@ -26,9 +26,9 @@
 | [BUG-018](#bug-018--托管空会话) 托管空会话 | 已修改 | 相关 258 项通过 | 待验收 | 本地重建 .19，未发布 | 待验证 |
 | [BUG-019](#bug-019--托管模型切换与列表) 托管模型切换与列表 | 已定位 | 实测复现 | 根因均为环境 | 无 | 插件两项改进待办 |
 | [TASK-017](#task-017--移动端托管会话入口) 手机选中托管 Agent 后持续加载 | 待定位 | 已核调用链 | Android 反馈失败，待复验 | 未发布 | 待验证 |
-| [BUG-020](#bug-020--托管会话输入框功能缺口) 托管会话输入框功能缺口 | 已定位 | 未实施 | 待拆分 | 无 | 待验证 |
-| [BUG-021](#bug-021--手机连接被拒绝) 手机连接被拒绝 | 待定位 | 已核拒绝分支 | Android 反馈失败，待复验 | 未发布 | 待验证 |
-| [BUG-022](#bug-022--原生模型目录兼容) 原生模型目录兼容 | 已核接口差异 | 待 RPC 复现 | Android 反馈失败，待复验 | 未发布 | 待验证 |
+| [BUG-020](#bug-020--托管会话输入框功能缺口) 托管会话输入框功能缺口 | 部分已实现（队列坞、图片读回） | 相关 6 文件 177 项通过 | 排队与图片读回待实机，余下缺口未做 | 已重建 .19，未发布 | 待验证 |
+| [BUG-021](#bug-021--手机连接被拒绝) 手机连接被拒绝 | 诊断日志已实现 | server-connection 28 项通过 | 待现场日志定分支 | 已重建 .19，未发布 | 待验证 |
+| [BUG-022](#bug-022--原生模型目录兼容) 原生模型目录兼容 | 端点映射已实现 | 相关 5 文件 149 项通过 | Android 待实机复验 | 已重建 .19，未发布 | 待验证 |
 
 ## 验收与交接
 
@@ -279,7 +279,7 @@
 
 - 待拆分。草稿持久化、@ 主机提及、非图片文件提示、输入历史/引用/`/` 命令/权限模式仍为已知缺口，按影响排序另议。每项先写失败测试再实现。
 
-- 本轮已改代码并提交（`6c3c8b8`），未重建 dist，未发布。
+- 本轮已改代码并提交（`6c3c8b8`）。保持 `.19` 未升版，生产模式重建 dist 并打包 `xagent-0.7.1-xagent.19.tgz`（SHA256 `b59afbd780dbd4bbbe18b6284b97b51a942d8653d9924e813cfd5375036df255`，397 文件，包内 dist 与工作区逐字节一致），该包同时含 [BUG-021](#bug-021--手机连接被拒绝) 诊断日志与 [BUG-022](#bug-022--原生模型目录兼容) 端点映射。覆盖安装需先卸载旧 `.19` 并重启 DSH。未推送、未打标签、未发布。
 
 ### BUG-021 · 手机连接被拒绝
 
@@ -310,13 +310,13 @@
   - 桌面端正常的原因：`dsh-client-ui-model-selection/src/client/index.ts:5` 已改用 `models/catalog`。
   - 插件侧现状：`harness-remote-bridge.ts:174,179` 白名单只放行 `session/modelCatalog` 与 `session/initializeDefaultModel`。
 - 修改思路。先在同一 Host 对照原生目录和手机请求，区分方法不存在、无可用凭据导致空目录、超时和解析失败。若复现接口不匹配，在插件原生分发处按宿主能力对这两个方法做固定映射，保持手机契约、现有白名单与旧宿主路径。核对参数、默认模型、分组、可路由提供商和失败项。先判定托管归属，不能把 CC、Codex 的会话请求转到全局目录，也不能用全局替换或通用转发。初始化不得因超时或权限错误盲目重试。
-- 已实施（2026-12-16，未升版、未打包）。新旧端点签名一致（均零参数、同 `ModelCatalog` 结构），故为纯改名映射：
+- 已实施（2026-12-16，未升版；重建与包见下方记录）。新旧端点签名一致（均零参数、同 `ModelCatalog` 结构），故为纯改名映射：
   - `harness-remote-bridge.ts`：新增 `hostModelEndpoint`（纯映射）与 `hostModelCallEndpoint`（按请求作用域判定）；新增 `isDshV03OrNewer` 版本门，与既有 `isDshV02OrNewer` 同风格。映射发生在 `call()` 最终 `gateway.dispatch` 之前，**位于托管归属判定之下**——总线先经 `TypertGatewaySwitch.local()` → `dispatchRpc`，托管网关在其上已认定归属，故映射不会抢占托管会话。
   - 作用域规则：仅当请求**不带** `sessionId` 且不带 `address` 时改名；带会话 ID 或子代理地址的请求保持原名，交给托管后端或旧宿主。
   - 白名单：新增 `HOST_GENERATION_MODEL_ENDPOINTS`（`models/catalog`、`models/initializeDefaultModel`），`assertAllowed` 同时放行新名，旧名保留，因此旧宿主与旧客户端都不受影响。
   - `managed-agent-gateway.ts`：`globalModelCatalog()` 同时识别 `models/catalog`，保证 0.3 下托管目录仍并入全局目录。`session/selectModel` 与 0.2.x 的会话级目录兼容逻辑未改动。
 - 验证。`tests/harness-remote-bridge.test.ts` 新增 6 项：0.3 映射新名、0.2 与未知版本保持旧名、初始化端点同样映射、会话级请求不误改名、`session/selectModel` 不动、新名可被接受；以及一条桥 → 真实托管网关 → 托管后端的端到端隔离用例。回退实现后该组用例失败（2 项），恢复后通过，证明用例可捕获缺陷。`tests/managed-agent-gateway.test.ts` 补 2 条断言验证 `models/catalog` 合并。相关 5 个测试文件 149 项通过；`pnpm check` 通过。
-- 重建与验收包（2026-12-16）。保持 `.19` 未升版。生产模式 `NODE_ENV=production pnpm build` 重建 `dist/index.js` 与 `dist/client.github.js`，映射（`hostModelCallEndpoint`、`models/catalog`）与全部诊断日志已核对进入 dist。`npm pack` 产出 `xagent-0.7.1-xagent.19.tgz`，SHA256 `ea0d73a6f4eb35132bb5a04bdc51cd4f7a84ea47935480845ec84d6b70ee21b2`，397 文件，解包后两个 dist 与工作区逐字节一致。覆盖安装需先卸载旧 `.19` 并重启 DSH。未推送、未打标签、未发布。
+- 重建与验收包（2026-12-16）。保持 `.19` 未升版。生产模式 `NODE_ENV=production pnpm build` 重建 `dist/index.js` 与 `dist/client.github.js`，映射（`hostModelCallEndpoint`、`models/catalog`）与全部诊断日志已核对进入 dist。`npm pack` 产出 `xagent-0.7.1-xagent.19.tgz`，首轮 SHA256 `ea0d73a6f4eb35132bb5a04bdc51cd4f7a84ea47935480845ec84d6b70ee21b2`（397 文件，解包后两个 dist 与工作区逐字节一致）；其后并入 [BUG-020](#bug-020--托管会话输入框功能缺口) 的队列坞与图片读回并二次重打，**当前有效包 SHA256 见 BUG-020 段（`b59afbd7…`）**，本段 `ea0d73a6…` 已被覆盖。覆盖安装需先卸载旧 `.19` 并重启 DSH。未推送、未打标签、未发布。
 - 未覆盖。未在真实 Android 与新旧宿主上实测；托管功能开启与关闭两种 Host 组合的实机结果待验。
 - 映射须同步的两处。其一，`managed-agent-gateway.ts:81` 的 `globalModelCatalog()` 只识别 `session/modelCatalog`，改端点后需同时识别 `models/catalog`，否则托管模型不再并入全局目录（当前 `managedModelCatalog` 返回空，暂无实际损失，但改动时不能漏）。其二，映射必须发生在托管归属判定之后，带 `sessionId` 的请求继续交给托管后端，只有无会话 ID 的全局请求才映射，避免串模型。
 - 验收。补新旧宿主的分发测试，覆盖原生目录、默认模型初始化、托管隔离及错误透传。Android 真机连接新旧宿主，验证能列模型、切换并发送首条消息。无凭据或查询失败时应有明确状态，不无限加载。记录宿主版本、协商能力和实测结果。
