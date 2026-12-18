@@ -130873,6 +130873,7 @@ function installManagedAgentGateway(gateway, backend) {
           for (const entry of entries) {
             queue.push({ type: "emit", event: "api-session/added", args: [entry.summary] });
             queue.push({ type: "emit", event: "api-session/status", args: [entry.sessionId, entry.summary.running === true] });
+            queue.push({ type: "emit", event: "api-session/activity", args: [entry.sessionId, entry.summary.updatedAt ?? Date.now()] });
           }
           if (membershipChanged) queue.push({ type: "emit", event: "llm/models-updated", args: ["xcodex-remote"] });
           knownManagedIds = currentIds;

@@ -217,4 +217,29 @@ describe('managed Agent native gateway authority', () => {
     secondLifetime.abort(); await collecting; undo()
   })
 
+  it('emits api-session/activity with the summary updatedAt so the sidebar row timestamp refreshes after a phone message', async () => {
+    const agent = backend()
+    const updated = 1765795200000
+    let current = [{ sessionId: 'managed:1', workspaceId: 'w1', agentId: 'codex', summary: { sessionId: 'managed:1', updatedAt: updated, running: true } }]
+    let changed = () => {}
+    agent.catalog = async () => current
+    agent.subscribeCatalog = callback => { changed = callback; return () => {} }
+    const events: any[] = []
+    const lifetime = new AbortController(), source = new AsyncValueQueue(lifetime.signal)
+    const wire = { invoke: async () => undefined, openWireStream: async (_endpoint: string, _payload: unknown, _uplink: unknown, _peer: unknown, _signal: AbortSignal) => source as AsyncIterable<unknown> }
+    const undo = installManagedAgentGateway(wire, agent)
+    const mapped = await wire.openWireStream('$events', { args: {} }, {}, owner(), lifetime.signal)
+    const collecting = (async () => { for await (const event of mapped) events.push(event) })()
+    changed()
+    await vi.waitFor(() => expect(events.some(event => event.event === 'api-session/added')).toBe(true))
+    // First catalog publication (no prior knowledge) must still stamp the row.
+    await vi.waitFor(() => expect(events.some(event => event.event === 'api-session/activity' && event.args[0] === 'managed:1' && event.args[1] === updated)).toBe(true))
+    // A subsequent message bumps only updatedAt; membership unchanged, yet the timestamp must be republished.
+    const before = events.filter(event => event.event === 'api-session/activity').length
+    current = current.map(entry => ({ ...entry, summary: { ...entry.summary, updatedAt: updated + 1000, running: false } }))
+    changed()
+    await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/activity').length).toBeGreaterThan(before))
+    expect(events.filter(event => event.event === 'api-session/activity').at(-1).args[1]).toBe(updated + 1000)
+    lifetime.abort(); await collecting; undo()
+  })
 })

@@ -191,6 +191,12 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
             // Native DSH does not update an attached Session's running flag
             // from added summaries. Explicit status is required after a turn.
             queue.push({ type: 'emit', event: 'api-session/status', args: [entry.sessionId, entry.summary.running === true] })
+            // The native controller only refreshes a sidebar row's updatedAt from an
+            // api-session/activity mutation, never from the upsert (added) branch. Without
+            // it a phone-sent message leaves the row timestamped to the last local pull.
+            // Carry the managed store's updatedAt (bumped on every event append); fall back
+            // to now when the projection has not yet stamped it.
+            queue.push({ type: 'emit', event: 'api-session/activity', args: [entry.sessionId, entry.summary.updatedAt ?? Date.now()] })
           }
           if (membershipChanged) queue.push({ type: 'emit', event: 'llm/models-updated', args: ['xcodex-remote'] })
           knownManagedIds = currentIds

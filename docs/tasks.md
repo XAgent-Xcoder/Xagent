@@ -278,7 +278,7 @@
   - 恢复走 `managedAgent.resumeQueue`，把「继续发送」从会话头挪到队列坞内部。
   - 验证：`tests/managed-composer-body.test.ts` 新增 4 项队列坞用例（有队列显示坞与预览、空队列隐藏、移除按钮调 `session/updateQueue` 并清空、暂停显示恢复按钮且不在头区）；`tests/managed-agent-backend.test.ts` 新增 2 项（图片字节读回、含图消息入队删除）。全量相关 6 个测试文件 177 项通过。
 
-- 待拆分。草稿持久化、@ 主机提及、非图片文件提示、输入历史/引用/`/` 命令/权限模式仍为已知缺口，按影响排序另议。每项先写失败测试再实现。
+- 待拆分。草稿持久化、@ 主机提及、输入历史/引用/`/` 命令/权限模式仍为已知缺口，按影响排序另议。每项先写失败测试再实现。非图片文件不可选（「+」只放行图片类型，拖入静默丢弃）已按 BUG-012 方案确认为设计边界，不单独立项，放开前需先补附件回执归属校验。
 
 - 本轮已改代码并提交（`6c3c8b8`）。保持 `.19` 未升版，生产模式重建 dist 并打包 `xagent-0.7.1-xagent.19.tgz`（SHA256 `b59afbd780dbd4bbbe18b6284b97b51a942d8653d9924e813cfd5375036df255`，397 文件，包内 dist 与工作区逐字节一致），该包同时含 [BUG-021](#bug-021--手机连接被拒绝) 诊断日志与 [BUG-022](#bug-022--原生模型目录兼容) 端点映射。覆盖安装需先卸载旧 `.19` 并重启 DSH。未推送、未打标签、未发布。
 
@@ -342,3 +342,4 @@
 - 未核实项。桌面 App 实际运行的控制器版本未独立比对（以 Xagent `node_modules` 所装 0.2.2-rc.1 为准）。"生成中不刷新"用户已实测确认（2026-12-17），代码断点未定位：证据链只到"status 已发、消费端在"，断在事件未到达侧边栏还是会话未登记待查，归下一批。未读角标的原生计数入口未定位。已排除 BUG-023 改动本身引入：dist 仅图片块 schema 臂 6 行差异，纯文本不经过该路径，桌面 UI 端 `client.github.js` 未动。
 - 交叉核对（2026-12-17，另一 agent）。独立定位到同一根因——网关漏发 `api-session/activity` 致桌面时间戳不更新——与上述核实一致。其"修法归属桌面仓、不属于本仓"的说法有误：`managed-agent-gateway.ts` 在 `packages/plugin/src/` 下，本仓（Xagent）即维护 DSH 桌面插件，修法落本仓可直接实施，无需对方建单。
 - 方案（2026-12-17 选定）。**时间戳**：本仓 `managed-agent-gateway.ts` 在 `$events` 回调推送 `added` / `status` 的同一处补推 `api-session/activity`（带 `Date.now()`），与 `codex/virtual-live.ts:306` 同法，先写失败测试（断言目录变更后发出 activity）再实现。**生成中**：不按"缺事件"修，断点待桌面现场取证（status 是否到达、会话是否已登记）后再定，归下一批。**未读**：跨端接口，归属待定，由用户在「本仓补发 turn/end 一类事件」与「立项归宿主层（DSH 仓）」之间拍板；拍板前先定位未读计数的原生入口。
+- 实施（2026-12-17，时间戳项）。`managed-agent-gateway.ts` 的 `$events` 回调在 `added` / `status` 之后补推 `api-session/activity`，args 为 `[sessionId, summary.updatedAt ?? Date.now()]`——托管 store 每次事件追加都会顶 `updatedAt`（`managed-session-store/index.ts`），缺省时回退当前时间。新增失败测试：目录变更后必须发 `activity` 且携带正确 `updatedAt`，无实现时超时失败。验证：`managed-agent-gateway.test.ts` 12 项通过；`managed-*` + `control-runtime` 共 259 项、257 通过，2 失败为 Node 26 子进程超时（BUG-018 已登记环境问题）；`tsc` 通过，生产模式重建 dist 并核对 `api-session/activity` 进入 bundle。未覆盖：未在真实桌面 DSH 装机实测时间戳刷新，需覆盖安装新 .19 后回归。生成中与未读两项不动，归下一批。
