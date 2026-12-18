@@ -217,10 +217,10 @@ describe('managed Agent native gateway authority', () => {
     secondLifetime.abort(); await collecting; undo()
   })
 
-  it('emits api-session/activity with the summary updatedAt so the sidebar row timestamp refreshes after a phone message', async () => {
+  it('emits api-session/activity only for the session whose last user prompt advances, carrying the message time', async () => {
     const agent = backend()
-    const updated = 1765795200000
-    let current = [{ sessionId: 'managed:1', workspaceId: 'w1', agentId: 'codex', summary: { sessionId: 'managed:1', updatedAt: updated, running: true } }]
+    const summary = (updatedAt: number, lastPromptAt: number, running: boolean) => ({ sessionId: 'managed:1', updatedAt, running, projections: { kind: 'sequenced', asOfSeq: 1, values: { sessionListMetadata: { blank: false, lastPromptAt } } } })
+    let current: any[] = [{ sessionId: 'managed:1', workspaceId: 'w1', agentId: 'codex', summary: summary(0, 0, false) }]
     let changed = () => {}
     agent.catalog = async () => current
     agent.subscribeCatalog = callback => { changed = callback; return () => {} }
@@ -230,16 +230,34 @@ describe('managed Agent native gateway authority', () => {
     const undo = installManagedAgentGateway(wire, agent)
     const mapped = await wire.openWireStream('$events', { args: {} }, {}, owner(), lifetime.signal)
     const collecting = (async () => { for await (const event of mapped) events.push(event) })()
+    // Baseline: a blank session publishes added/status but no activity.
     changed()
     await vi.waitFor(() => expect(events.some(event => event.event === 'api-session/added')).toBe(true))
-    // First catalog publication (no prior knowledge) must still stamp the row.
-    await vi.waitFor(() => expect(events.some(event => event.event === 'api-session/activity' && event.args[0] === 'managed:1' && event.args[1] === updated)).toBe(true))
-    // A subsequent message bumps only updatedAt; membership unchanged, yet the timestamp must be republished.
-    const before = events.filter(event => event.event === 'api-session/activity').length
-    current = current.map(entry => ({ ...entry, summary: { ...entry.summary, updatedAt: updated + 1000, running: false } }))
+    expect(events.filter(event => event.event === 'api-session/activity')).toHaveLength(0)
+    // A phone message: store bumps updatedAt and lastPromptAt to the message time.
+    const messageAt = 1765795200000
+    current = current.map(entry => ({ ...entry, summary: summary(messageAt + 50, messageAt, true) }))
     changed()
-    await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/activity').length).toBeGreaterThan(before))
-    expect(events.filter(event => event.event === 'api-session/activity').at(-1).args[1]).toBe(updated + 1000)
+    await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/activity').length).toBe(1))
+    expect(events.filter(event => event.event === 'api-session/activity').at(0).args).toEqual(['managed:1', messageAt])
+    // Assistant replies and tool events keep advancing updatedAt but not lastPromptAt: no new activity.
+    for (const replyAt of [messageAt + 2000, messageAt + 4000, messageAt + 6000]) {
+      current = current.map(entry => ({ ...entry, summary: summary(replyAt, messageAt, replyAt < messageAt + 5000) }))
+      changed()
+    }
+    await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/status').length).toBeGreaterThanOrEqual(4))
+    expect(events.filter(event => event.event === 'api-session/activity')).toHaveLength(1)
+    // A second user message stamps again, with its own time.
+    current = current.map(entry => ({ ...entry, summary: summary(messageAt + 8000, messageAt + 7000, true) }))
+    changed()
+    await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/activity').length).toBe(2))
+    expect(events.filter(event => event.event === 'api-session/activity').at(1).args).toEqual(['managed:1', messageAt + 7000])
+    // A sibling session must never be re-stamped by managed:1's traffic.
+    const sibling = { sessionId: 'managed:2', workspaceId: 'w2', agentId: 'claude', summary: { sessionId: 'managed:2', updatedAt: messageAt + 1, running: false, projections: { kind: 'sequenced', asOfSeq: 0, values: { sessionListMetadata: { blank: true, lastPromptAt: null } } } } }
+    current = [...current, sibling]
+    changed()
+    await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/added' && event.args[0]?.sessionId === 'managed:2').length).toBe(1))
+    expect(events.filter(event => event.event === 'api-session/activity')).toHaveLength(2)
     lifetime.abort(); await collecting; undo()
   })
 })

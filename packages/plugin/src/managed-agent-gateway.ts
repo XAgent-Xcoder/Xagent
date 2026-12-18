@@ -176,6 +176,19 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
     const combined = AbortSignal.any([signal, lifetime.signal])
     let nativeWorkspace: Row | undefined
     let knownManagedIds = new Set((await backend.catalog(combined)).map(entry => entry.sessionId))
+    // The native controller publishes api-session/activity only when a session receives a
+    // user message, carrying that message's own time (dsh-api-session-controller:
+    // ctx.on('session/event', user/message -> emit activity, event.time)). Managed turns
+    // append many event kinds, and the store's updatedAt follows the newest event of any
+    // kind, so broadcasting activity from every catalog change would re-stamp sibling rows
+    // and drift the chatting row away from the message time. Track each session's last
+    // observed user-prompt time instead and emit activity only when it advances.
+    const knownLastPromptAt = new Map<string, number>()
+    const lastPromptAtOf = (summary: Record<string, unknown>): number | undefined => {
+      const projections = summary.projections as { values?: { sessionListMetadata?: { lastPromptAt?: unknown } } } | undefined
+      const at = projections?.values?.sessionListMetadata?.lastPromptAt
+      return typeof at === 'number' && at > 0 ? at : undefined
+    }
     let refresh: Promise<void> = Promise.resolve()
     const unsubscribe = backend.subscribeCatalog(() => {
       refresh = refresh.then(async () => {
@@ -185,18 +198,26 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
         if (endpoint === '$events') {
           const currentIds = new Set(entries.map(entry => entry.sessionId))
           const membershipChanged = currentIds.size !== knownManagedIds.size || [...currentIds].some(id => !knownManagedIds.has(id))
-          for (const id of knownManagedIds) if (!currentIds.has(id)) queue.push({ type: 'emit', event: 'api-session/removed', args: [id] })
+          for (const id of knownManagedIds) if (!currentIds.has(id)) { queue.push({ type: 'emit', event: 'api-session/removed', args: [id] }); knownLastPromptAt.delete(id) }
           for (const entry of entries) {
             queue.push({ type: 'emit', event: 'api-session/added', args: [entry.summary] })
             // Native DSH does not update an attached Session's running flag
             // from added summaries. Explicit status is required after a turn.
             queue.push({ type: 'emit', event: 'api-session/status', args: [entry.sessionId, entry.summary.running === true] })
-            // The native controller only refreshes a sidebar row's updatedAt from an
-            // api-session/activity mutation, never from the upsert (added) branch. Without
-            // it a phone-sent message leaves the row timestamped to the last local pull.
-            // Carry the managed store's updatedAt (bumped on every event append); fall back
-            // to now when the projection has not yet stamped it.
-            queue.push({ type: 'emit', event: 'api-session/activity', args: [entry.sessionId, entry.summary.updatedAt ?? Date.now()] })
+            // Native controllers refresh a sidebar row's updatedAt only from an
+            // api-session/activity mutation, and only for a user message, carrying
+            // that message's own time. A managed turn appends assistant and tool
+            // events too, and the store's updatedAt follows whichever came last, so
+            // broadcasting activity on every catalog change would re-stamp sibling
+            // rows and drift the chatting row away from the message time. Emit only
+            // when the session's lastPromptAt advances; the row created by `added`
+            // on reconnect already carries the store's updatedAt.
+            const lastPromptAt = lastPromptAtOf(entry.summary)
+            const previous = knownLastPromptAt.get(entry.sessionId)
+            if (lastPromptAt !== undefined && (previous === undefined || lastPromptAt > previous)) {
+              knownLastPromptAt.set(entry.sessionId, lastPromptAt)
+              queue.push({ type: 'emit', event: 'api-session/activity', args: [entry.sessionId, lastPromptAt] })
+            }
           }
           if (membershipChanged) queue.push({ type: 'emit', event: 'llm/models-updated', args: ['xcodex-remote'] })
           knownManagedIds = currentIds

@@ -130860,6 +130860,12 @@ function installManagedAgentGateway(gateway, backend) {
     const combined = AbortSignal.any([signal, lifetime.signal]);
     let nativeWorkspace3;
     let knownManagedIds = new Set((await backend.catalog(combined)).map((entry) => entry.sessionId));
+    const knownLastPromptAt = /* @__PURE__ */ new Map();
+    const lastPromptAtOf = (summary3) => {
+      const projections = summary3.projections;
+      const at2 = projections?.values?.sessionListMetadata?.lastPromptAt;
+      return typeof at2 === "number" && at2 > 0 ? at2 : void 0;
+    };
     let refresh = Promise.resolve();
     const unsubscribe = backend.subscribeCatalog(() => {
       refresh = refresh.then(async () => {
@@ -130869,11 +130875,19 @@ function installManagedAgentGateway(gateway, backend) {
         if (endpoint === "$events") {
           const currentIds = new Set(entries.map((entry) => entry.sessionId));
           const membershipChanged = currentIds.size !== knownManagedIds.size || [...currentIds].some((id9) => !knownManagedIds.has(id9));
-          for (const id9 of knownManagedIds) if (!currentIds.has(id9)) queue.push({ type: "emit", event: "api-session/removed", args: [id9] });
+          for (const id9 of knownManagedIds) if (!currentIds.has(id9)) {
+            queue.push({ type: "emit", event: "api-session/removed", args: [id9] });
+            knownLastPromptAt.delete(id9);
+          }
           for (const entry of entries) {
             queue.push({ type: "emit", event: "api-session/added", args: [entry.summary] });
             queue.push({ type: "emit", event: "api-session/status", args: [entry.sessionId, entry.summary.running === true] });
-            queue.push({ type: "emit", event: "api-session/activity", args: [entry.sessionId, entry.summary.updatedAt ?? Date.now()] });
+            const lastPromptAt = lastPromptAtOf(entry.summary);
+            const previous = knownLastPromptAt.get(entry.sessionId);
+            if (lastPromptAt !== void 0 && (previous === void 0 || lastPromptAt > previous)) {
+              knownLastPromptAt.set(entry.sessionId, lastPromptAt);
+              queue.push({ type: "emit", event: "api-session/activity", args: [entry.sessionId, lastPromptAt] });
+            }
           }
           if (membershipChanged) queue.push({ type: "emit", event: "llm/models-updated", args: ["xcodex-remote"] });
           knownManagedIds = currentIds;
