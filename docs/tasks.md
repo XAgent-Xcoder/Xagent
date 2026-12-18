@@ -269,7 +269,7 @@
   - 草稿不持久化。`composer-body.ts` 用 `useState('')` 存草稿，切换会话或刷新即清空。DSH 原生输入框按会话存草稿，链式插槽的 `overlay` 设计即为了接管后原生草稿仍存活。属回退。**未解决。**
   - 排队消息看不到、改不了、删不掉。发送后仅显示「已排队」气泡，后端已实现 `session/updateQueue`（支持 remove/edit），前端未调用。属回退。**已解决（2026-12-16）**：见下方队列坞记录。
   - 插件的 @ 主机提及在托管会话里失效。`@` 来源依赖 DSH 原生编辑器的 `inputTriggers`，插件输入框是纯 `textarea`，无 mention 集成。属回退。**未解决。**
-  - 非图片文件被静默丢弃。提取函数只挑图片，拖入 PDF 等无提示。**未解决。**
+  - 非图片文件不可选且拖入被静默丢弃。按 [BUG-012](#bug-012--托管会话图片输入) 方案本轮只开放 `imagePrompts`、`fileAttachments` 保持关闭，「+」按钮的文件选择器只允许图片类型，PDF 等无法选择；提取函数只挑图片，拖入非图片文件无提示直接丢弃。与[设计](design/managed-composer.md)一致（文件引用不在范围内），非缺陷，作为已知能力缺口记录。若放开需先实现宿主附件服务回执的归属校验（见 BUG-012「未解决」）。**未解决。**
   - 输入历史、引用回复、`/` 命令、权限模式全无。原生编辑器自带，托管会话里一个都没有；设计文档将其声明为不在范围内，但用户感知是功能变少。**未解决。**
   - 图片历史回读。桌面托管会话重开历史时图片一直显示「图片加载失败」。根因：托管网关把带 `sessionId` 的 `session/attachment` 拦到托管后端，后端未实现，落到 `MANAGED_METHOD_NOT_SUPPORTED`。**已解决（2026-12-16）**：后端补 `session/attachment`，从 Host 附件服务按引用读回并以 base64 应答，契约对齐原生 `SessionAttachmentValue`，媒体类型严格限定为托管支持的四种；控制层放行 `session/attachment` 与 `session/updateQueue` 走本机托管后端，不会误发远程。
 
@@ -331,3 +331,13 @@
 - 重建。保持 `.19` 未升版，生产模式 `pnpm build` 重建 `dist/index.js`（schema 放宽与 name 透传已核对进入 bundle），`dist/client.github.js` 不受影响。`pnpm pack` 产出 `xagent-0.7.1-xagent.19.tgz`（`packages/plugin/` 下，SHA256 `56ecf09c95ea071a643cae1a8213f09aed5a6241f6ac24a0bb0fba20f7750ded`，解包后两个 dist 与工作区逐字节一致），只用于本机覆盖安装验证：未提交、未打标签、未发布，`.tgz` 不进版本库。覆盖安装需先卸载旧 `.19` 并重启 DSH。
 - 未覆盖。未在真实手机与桌面实机复现失败、亦未实测发图成功，需真机验收。桌面分析标为「未确认原生引擎是否使用 name 字段」一项，已核实：原生 DSH 历史展示读取 `name`（`ds-harness-remote/.../event-reducer.ts:744`），托管链路不消费但保留该字段不产生副作用。
 - 验收。手机连接桌面托管 Host，在 Claude Code 与 Codex 会话分别发图，确认消息送达、模型可见图片、历史重开图片读回正常、文件名不出现在模型输入。桌面自发的图手机仍可看到（回归）。纯文字、忙时排队、含图队列移除不受影响。记录手机型号与系统、插件版本。
+- 真机验证（2026-12-16）。覆盖安装含本改动的 .19 后，手机在托管会话发图已恢复（用户口头确认），BUG-023 核心缺陷消除。桌面看到所发图片、模型确认看图、历史读回与文件名不进模型输入仍待验证；同批观察到的桌面侧边栏不刷新问题登记为 [BUG-025](#bug-025--手机消息后桌面会话列表不刷新)。
+
+### BUG-025 · 手机消息后桌面会话列表不刷新
+
+- P1 · DSH 桌面会话列表（控制器与宿主）· 2026-12-16 · main 基线 `729ae80` · 关联 [BUG-023](#bug-023--手机图片块-name-字段被拒)、[BUG-021](#bug-021--手机连接被拒绝)。
+- 现象（BUG-023 修复装机后用户反馈，覆盖安装的是仅放宽图片块 schema 的 .19）。① 手机在托管会话发消息（纯文字同样如此），桌面会话列表不显示该会话"正在生成"，生成结束也没有"未读"提示；② 桌面会话列表时间不更新，手机发消息后仍停留在上一次电脑端交互的时间（"1 小时 / 1 天"）；③ 手机时不时断连——经用户决定按既有 [BUG-021](#bug-021--手机连接被拒绝) 单独跟进，不并入本项。
+- 排查范围。托管数据面本身是齐的：手机 prompt 进入后 managed store 每次事件都顶 `updatedAt`（`managed-session-store/index.ts:263`），`summary()` 投影含 `running`（busy 判定）与 `sessionListMetadata.lastPromptAt`（`managed-agent-backend.ts:283-289`），推送时序正确（`busy.add` 在 `append user/message` 之前）。问题在托管网关到原生控制器之间的远端事件面，对照 Xagent `node_modules` 中实际安装的 `@deepseek-ai/dsh-api-session-controller` 0.2.2-rc.1 核实。
+- 根因（分三段，均已对照 bundle 源码核实）。**时间戳**：控制器列表突变 `applyMutation`（`client.js:3638`）五分支中只有 `activity` 分支（:3663）更新行 `updatedAt`，且仅当 `mutation.updatedAt > summary.updatedAt`；原生宿主在用户消息后自发自收 `api-session/activity`（`lib/types/index.js:323-327`）。而托管网关 `managed-agent-gateway.ts` 的 `subscribeCatalog` 回调（:186-196）只发 `added` / `removed` / `status`，**从未发 `activity`**，全仓唯一发该事件的是 `codex/virtual-live.ts:306`（虚拟 Live 路径，非托管主链路）。手机消息到达后宿主列表行 `updatedAt` 无更新来源，停在最后一次电脑端交互触发的列表拉取。**"正在生成"**：网关已在发 `status`（`managed-agent-gateway.ts:193`），原生控制器订阅并消费（`client.js:4288` → `handleSessionStatus` → `status` 分支改 `running`/`agentAvailable`/`blank`），Android 客户端同样消费（`dsh_client/models.dart:2029`）。事件不缺、消费端在，若桌面实际仍不显示"生成中"，断点在事件未到达侧边栏或该会话未先行登记（`added` 未覆盖），需桌面现场取证，不能按"缺事件"修。**"未读"**：控制器 summary 结构（`sessionId`/`running`/`blank`/`agentAvailable`/`updatedAt`/`cwd`/`formatStatus`/`parentSessionId`/`origin`）无 unread/badge/seen 字段，`applyMutation` 无产生未读状态的突变分支，桌面 App 亦无未读渲染面。未读不是插件漏发一条事件，而是宿主控制器与桌面宿主层缺失的概念，归属待用户定。
+- 未核实项。桌面 App 实际运行的控制器版本未独立比对（以 Xagent `node_modules` 所装 0.2.2-rc.1 为准）。"生成中不刷新"未在桌面现场复现，当前证据链只到"事件已发、消费端在"。已排除 BUG-023 改动本身引入：dist 仅图片块 schema 臂 6 行差异，纯文本不经过该路径，桌面 UI 端 `client.github.js` 未动。
+- 下一步（待定，未开工）。托管网关补发 `api-session/activity` 的修复方案；"生成中"桌面取证（status 是否到达、会话是否已登记）；未读是否立项及归宿主层或本仓。
