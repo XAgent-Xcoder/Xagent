@@ -572,6 +572,11 @@ export class HarnessRemoteBridge {
     if (TERMINAL_STREAMS.has(params.endpoint)) this.terminal.check(params.endpoint, params.payload)
     if (this.streams.has(params.streamId)) throw new RpcError('REQUEST_CONFLICT', 'The Harness Remote stream is already open.')
     if (this.streams.size >= MAX_ACTIVE_STREAMS) {
+      this.logger?.warn('harness remote stream limit reached', {
+        endpoint: params.endpoint,
+        activeStreams: this.streams.size,
+        limit: MAX_ACTIVE_STREAMS,
+      })
       throw new RpcError('RATE_LIMITED', 'Too many Harness Remote streams are open.', undefined, true)
     }
     const controller = new AbortController()

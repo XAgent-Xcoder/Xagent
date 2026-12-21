@@ -13,6 +13,7 @@ import type {
 } from '@dsh-remote/protocol'
 import {
   AGENT_ACP_TRANSFER_CHUNK_BYTES,
+  MAX_ALPHA_STREAMS_PER_CONNECTION,
   MAX_AGENT_ACP_TRANSFER_BYTES,
   MAX_SECURE_MESSAGE_BYTES,
 } from '@dsh-remote/protocol'
@@ -61,7 +62,7 @@ const transferChunkSchema = z.object({
 const transferIdSchema = z.object({ transferId: z.string().uuid() }).strict()
 const transferReadSchema = z.object({ transferId: z.string().uuid(), index: z.number().int().nonnegative() }).strict()
 
-const MAX_ACTIVE_STREAMS = 16
+const MAX_ACTIVE_STREAMS = MAX_ALPHA_STREAMS_PER_CONNECTION
 const MAX_ACTIVE_TRANSFERS = 2
 const TRANSFER_IDLE_MS = 2 * 60_000
 const INLINE_TRANSFER_RESPONSE_BYTES = 2 * 1024 * 1024

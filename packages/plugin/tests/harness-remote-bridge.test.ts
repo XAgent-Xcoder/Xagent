@@ -1846,4 +1846,35 @@ describe('HarnessRemoteBridge 0.2.2 attachment reference recovery', () => {
     expect(dispatch).toHaveBeenCalledTimes(1)
     expect(dispatch.mock.lastCall?.[1]).toEqual({ args: { request: { sessionId: 's1', attachmentId: 'a1' } } })
   })
+
+  it('allows rapid conversation switching beyond 16 streams while still enforcing the 64-stream ceiling', async () => {
+    const open = vi.fn(async (_endpoint: string, _payload: unknown, signal: AbortSignal) => ({
+      async *[Symbol.asyncIterator]() {
+        await new Promise<void>(resolve => {
+          if (signal.aborted) { resolve(); return }
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+      },
+    }))
+    const bridge = new HarnessRemoteBridge(gateway({ open }), vi.fn(async () => undefined))
+    for (let i = 0; i < 64; i++) {
+      await expect(bridge.openStream({
+        streamId: `stream-${i}`,
+        endpoint: 'session/follow',
+        payload: { args: { request: { sessionId: `s-${i}` } } },
+      })).resolves.toEqual({ opened: true, streamId: `stream-${i}` })
+    }
+    await expect(bridge.openStream({
+      streamId: 'stream-64',
+      endpoint: 'session/follow',
+      payload: { args: { request: { sessionId: 's-64' } } },
+    })).rejects.toMatchObject({ code: 'RATE_LIMITED' })
+    bridge.closeStream({ streamId: 'stream-0' })
+    await expect(bridge.openStream({
+      streamId: 'stream-64',
+      endpoint: 'session/follow',
+      payload: { args: { request: { sessionId: 's-64' } } },
+    })).resolves.toEqual({ opened: true, streamId: 'stream-64' })
+    await bridge.closeAll()
+  })
 })

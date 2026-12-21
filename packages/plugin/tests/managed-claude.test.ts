@@ -156,4 +156,31 @@ describe('Orca Claude management extraction', () => {
     expect(connection.defaultModel).toEqual({ model: 'observed-model' })
     await connection.close()
   })
+
+  it('caches supportedModels per connection, bypasses on refresh, and never caches failures', async () => {
+    let finish!: () => void
+    let fail = true
+    let calls = 0
+    const factory: ClaudeQueryFactory = () => ({
+      initializationResult: async () => ({}),
+      supportedModels: async () => {
+        calls += 1
+        if (fail) throw new Error('upstream unavailable')
+        return [{ value: `claude-model-${calls}` }]
+      },
+      close: () => finish(),
+      async *[Symbol.asyncIterator]() { await new Promise<void>(resolve => { finish = resolve }) },
+    }) as unknown as Query
+    const connection = await new ManagedClaudeAdapter(factory).open({ sessionId: 'managed', agent: 'claude', workspacePath: '/work/a' }, () => undefined)
+    await expect(connection.models!()).rejects.toThrow('upstream unavailable')
+    fail = false
+    const first = await connection.models!()
+    const second = await connection.models!()
+    expect(first).toEqual([{ value: 'claude-model-2' }])
+    expect(second).toBe(first)
+    expect(calls).toBe(2)
+    expect(await connection.models!({ refresh: true })).toEqual([{ value: 'claude-model-3' }])
+    expect(calls).toBe(3)
+    await connection.close()
+  })
 })

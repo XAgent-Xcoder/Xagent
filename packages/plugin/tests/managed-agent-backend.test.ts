@@ -875,4 +875,88 @@ describe('managed image prompts', () => {
     const capped = (await g.call('managedAgent/agents', {})).items as Array<{ capabilities: Record<string, unknown> }>
     for (const agent of capped) expect(agent.capabilities.imageLimits).toBeUndefined()
   })
+
+  it('resolves unknown native ids via ownsPersistedSession without querying workspaces, while recovering persisted managed sessions', async () => {
+    const f = fixture()
+    const sessionId = await f.create()
+    await f.backend.close()
+    const restored = fixture(f.directory)
+    const workspaceCalls = vi.fn(async () => [{ workspaceId: 'a', path: '/project/a' }])
+    restored.setWorkspaceResolver(workspaceCalls)
+    expect(await restored.backend.ownsPersistedSession('native-dsh-session')).toBe(false)
+    expect(workspaceCalls).not.toHaveBeenCalled()
+    expect(await restored.backend.ownsPersistedSession(sessionId)).toBe(true)
+    expect(workspaceCalls).toHaveBeenCalledTimes(1)
+    await restored.backend.close()
+    // Foreign account cannot claim ownership of a persisted managed session.
+    const foreign = fixture(f.directory)
+    foreign.setPrincipal({ ownerId: 'other-owner', hostId: 'host' })
+    expect(await foreign.backend.ownsPersistedSession(sessionId)).toBe(false)
+  })
+
+  it('caches unchanged catalog summaries and invalidates on event mutation or running transition', async () => {
+    const f = fixture()
+    const s1 = await f.create('a', 'create-1')
+    const s2 = await f.create('a', 'create-2')
+    const first = await f.backend.catalog()
+    const second = await f.backend.catalog()
+    expect(second.find(e => e.sessionId === s1)!.summary).toBe(first.find(e => e.sessionId === s1)!.summary)
+    expect(second.find(e => e.sessionId === s2)!.summary).toBe(first.find(e => e.sessionId === s2)!.summary)
+    await f.prompt(s1, 'req-1', 'first message')
+    const third = await f.backend.catalog()
+    // Only s1 changed; s2 keeps its exact cached summary object reference.
+    expect(third.find(e => e.sessionId === s1)!.summary).not.toBe(first.find(e => e.sessionId === s1)!.summary)
+    expect(third.find(e => e.sessionId === s1)!.summary.running).toBe(true)
+    expect(third.find(e => e.sessionId === s2)!.summary).toBe(first.find(e => e.sessionId === s2)!.summary)
+  })
+
+  it('caches model catalogs within the same workspace/profile/owner and isolates across workspaces and accounts', async () => {
+    const f = fixture()
+    const s1 = await f.create('a', 'create-1', 'codex')
+    const s2 = await f.create('a', 'create-2', 'codex')
+    const otherWorkspace = await f.create('b', 'create-b', 'codex')
+    const first = await f.call('session/modelCatalog', { sessionId: s1 })
+    expect(first.groups[0].models[0].id).toBe('gpt-test')
+    expect(f.models).toHaveBeenCalledTimes(1)
+    // Block open() for the second session to prove the cache returns immediately without waiting on cold start.
+    let releaseOpen!: () => void
+    const blockedOpen = new Promise<void>(resolve => { releaseOpen = resolve })
+    f.open.mockImplementationOnce(async (input, callback) => {
+      await blockedOpen
+      return { providerSessionId: input.providerSessionId ?? 'provider-2', send: f.send, cancel: f.cancel, close: f.close, approve: f.approve, models: f.models, setOption: f.setOption, answerQuestion: f.answerQuestion }
+    })
+    const second = await f.call('session/modelCatalog', { sessionId: s2 })
+    expect(second.groups[0].models[0].id).toBe('gpt-test')
+    expect(f.models).toHaveBeenCalledTimes(1)
+    releaseOpen()
+    // Explicit refresh bypasses the cache.
+    const refreshed = await f.call('session/modelCatalog', { sessionId: s1, refresh: true })
+    expect(refreshed.groups[0].models[0].id).toBe('gpt-test')
+    expect(f.models).toHaveBeenCalledTimes(2)
+    // Different workspace never shares the cache.
+    const fromB = await f.call('session/modelCatalog', { sessionId: otherWorkspace })
+    expect(fromB.groups[0].models[0].id).toBe('gpt-test')
+    expect(f.models).toHaveBeenCalledTimes(3)
+  })
+
+  it('pages history slices accurately without scanning the full log and returns exact tail on session/follow', async () => {
+    const f = fixture()
+    const sessionId = await f.create()
+    for (let i = 0; i < 6; i++) {
+      await f.prompt(sessionId, `req-${i}`, `msg-${i}`)
+      f.emit({ type: 'text', text: `reply-${i}`, itemId: `item-${i}` })
+      f.emit({ type: 'turn-completed', status: 'completed' })
+    }
+    const page1 = await f.call('session/page', { sessionId, maxMessages: 3 })
+    expect(page1.records).toHaveLength(3)
+    expect(page1.hasMore).toBe(true)
+    const firstSeq = page1.records[0].event.seq
+    const page2 = await f.call('session/page', { sessionId, beforeSeq: firstSeq, maxMessages: 3 })
+    expect(page2.records).toHaveLength(3)
+    expect(page2.records.at(-1).event.seq).toBe(firstSeq - 1)
+    const empty = await f.call('session/page', { sessionId, throughSeq: -1, maxMessages: 10 })
+    expect(empty.records).toEqual([])
+    expect(empty.cursor).toBe(-1)
+    expect(empty.hasMore).toBe(false)
+  })
 })

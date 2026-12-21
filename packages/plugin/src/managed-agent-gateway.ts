@@ -12,6 +12,8 @@ export interface ManagedAgentCatalogEntry {
 export interface ManagedAgentNativeBackend extends RemoteTypertGatewayTarget {
   dispatch(endpoint: string, payload: unknown, signal: AbortSignal, peer?: unknown): Promise<TypertRpcResult>
   ownsSession(id: string): boolean
+  /** Fast ownership resolution for persisted sessions without building full catalog summaries. */
+  ownsPersistedSession?(id: string, signal: AbortSignal): Promise<boolean>
   catalog(signal: AbortSignal): Promise<readonly ManagedAgentCatalogEntry[]>
   subscribeCatalog(listener: () => void): () => void
   managedModelCatalog?(signal: AbortSignal): Promise<{ groups: readonly Record<string, unknown>[]; routableProviders: readonly string[]; failures: readonly Record<string, unknown>[]; default?: unknown }>
@@ -126,7 +128,9 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
     const id = request.sessionId ?? row(request.address)?.sessionId ?? row(request.address)?.id
     if (typeof id === 'string' && (endpoint.startsWith('session/') || endpoint.startsWith('workspace/'))
       && (peer === undefined || isLiveOwner(peer))) {
-      await backend.catalog(isLiveOwner(peer) ? ownerSignal(signal, peer) : signal)
+      const effectiveSignal = isLiveOwner(peer) ? ownerSignal(signal, peer) : signal
+      if (backend.ownsPersistedSession) return backend.ownsPersistedSession(id, effectiveSignal)
+      await backend.catalog(effectiveSignal)
       return managedAgentOwnsRequest(backend, endpoint, payload)
     }
     return false
@@ -175,7 +179,6 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
     const lifetime = new AbortController()
     const combined = AbortSignal.any([signal, lifetime.signal])
     let nativeWorkspace: Row | undefined
-    let knownManagedIds = new Set((await backend.catalog(combined)).map(entry => entry.sessionId))
     // The native controller publishes api-session/activity only when a session receives a
     // user message, carrying that message's own time (dsh-api-session-controller:
     // ctx.on('session/event', user/message -> emit activity, event.time)). Managed turns
@@ -183,46 +186,110 @@ export function installManagedAgentGateway(gateway: TypertGatewayLike, backend: 
     // kind, so broadcasting activity from every catalog change would re-stamp sibling rows
     // and drift the chatting row away from the message time. Track each session's last
     // observed user-prompt time instead and emit activity only when it advances.
-    const knownLastPromptAt = new Map<string, number>()
     const lastPromptAtOf = (summary: Record<string, unknown>): number | undefined => {
       const projections = summary.projections as { values?: { sessionListMetadata?: { lastPromptAt?: unknown } } } | undefined
       const at = projections?.values?.sessionListMetadata?.lastPromptAt
       return typeof at === 'number' && at > 0 ? at : undefined
     }
-    let refresh: Promise<void> = Promise.resolve()
-    const unsubscribe = backend.subscribeCatalog(() => {
-      refresh = refresh.then(async () => {
-        if (combined.aborted) return
+    let knownManagedIds = new Set<string>()
+    const knownLastPromptAt = new Map<string, number>()
+    const knownSummaries = new Map<string, string>()
+    const knownSummaryRefs = new Map<string, Record<string, unknown>>()
+    const knownRunning = new Map<string, boolean>()
+    if (endpoint === '$events') {
+      // Seed diff baselines from the catalog present at stream open so the very first
+      // catalog change after reconnect emits only the changed session(s), never a burst
+      // of every pre-existing managed session (which would exceed relay frame budgets).
+      const initialEntries = await backend.catalog(combined)
+      knownManagedIds = new Set(initialEntries.map(entry => entry.sessionId))
+      for (const entry of initialEntries) {
+        knownSummaryRefs.set(entry.sessionId, entry.summary)
+        knownSummaries.set(entry.sessionId, JSON.stringify(entry.summary))
+        knownRunning.set(entry.sessionId, entry.summary.running === true)
+        const lastPromptAt = lastPromptAtOf(entry.summary)
+        if (lastPromptAt !== undefined) knownLastPromptAt.set(entry.sessionId, lastPromptAt)
+      }
+    }
+    const runRefresh = async () => {
+      if (combined.aborted) return
+      if (endpoint === 'workspace/follow') {
+        if (!nativeWorkspace) return
         const entries = await backend.catalog(combined)
-        if (endpoint === 'workspace/follow' && nativeWorkspace) queue.push({ type: 'replace', value: mergeManagedWorkspaces(nativeWorkspace, entries) })
-        if (endpoint === '$events') {
-          const currentIds = new Set(entries.map(entry => entry.sessionId))
-          const membershipChanged = currentIds.size !== knownManagedIds.size || [...currentIds].some(id => !knownManagedIds.has(id))
-          for (const id of knownManagedIds) if (!currentIds.has(id)) { queue.push({ type: 'emit', event: 'api-session/removed', args: [id] }); knownLastPromptAt.delete(id) }
-          for (const entry of entries) {
-            queue.push({ type: 'emit', event: 'api-session/added', args: [entry.summary] })
-            // Native DSH does not update an attached Session's running flag
-            // from added summaries. Explicit status is required after a turn.
-            queue.push({ type: 'emit', event: 'api-session/status', args: [entry.sessionId, entry.summary.running === true] })
-            // Native controllers refresh a sidebar row's updatedAt only from an
-            // api-session/activity mutation, and only for a user message, carrying
-            // that message's own time. A managed turn appends assistant and tool
-            // events too, and the store's updatedAt follows whichever came last, so
-            // broadcasting activity on every catalog change would re-stamp sibling
-            // rows and drift the chatting row away from the message time. Emit only
-            // when the session's lastPromptAt advances; the row created by `added`
-            // on reconnect already carries the store's updatedAt.
-            const lastPromptAt = lastPromptAtOf(entry.summary)
-            const previous = knownLastPromptAt.get(entry.sessionId)
-            if (lastPromptAt !== undefined && (previous === undefined || lastPromptAt > previous)) {
-              knownLastPromptAt.set(entry.sessionId, lastPromptAt)
-              queue.push({ type: 'emit', event: 'api-session/activity', args: [entry.sessionId, lastPromptAt] })
-            }
-          }
-          if (membershipChanged) queue.push({ type: 'emit', event: 'llm/models-updated', args: ['xcodex-remote'] })
-          knownManagedIds = currentIds
+        if (!combined.aborted && nativeWorkspace) queue.push({ type: 'replace', value: mergeManagedWorkspaces(nativeWorkspace, entries) })
+        return
+      }
+      if (endpoint === '$events') {
+        const entries = await backend.catalog(combined)
+        if (combined.aborted) return
+        const currentIds = new Set(entries.map(entry => entry.sessionId))
+        const membershipChanged = currentIds.size !== knownManagedIds.size || [...currentIds].some(id => !knownManagedIds.has(id))
+        for (const id of knownManagedIds) if (!currentIds.has(id)) {
+          queue.push({ type: 'emit', event: 'api-session/removed', args: [id] })
+          knownLastPromptAt.delete(id)
+          knownSummaries.delete(id)
+          knownSummaryRefs.delete(id)
+          knownRunning.delete(id)
         }
-      }).catch(() => { lifetime.abort(); queue.close() })
+        for (const entry of entries) {
+          if (knownSummaryRefs.get(entry.sessionId) === entry.summary) continue
+          knownSummaryRefs.set(entry.sessionId, entry.summary)
+          const summary = JSON.stringify(entry.summary)
+          if (knownSummaries.get(entry.sessionId) !== summary) {
+            knownSummaries.set(entry.sessionId, summary)
+            queue.push({ type: 'emit', event: 'api-session/added', args: [entry.summary] })
+          }
+          // Native DSH does not update an attached Session's running flag
+          // from added summaries. Explicit status is required when the flag
+          // changes; unchanged catalog refreshes must not replay every session
+          // because relay frames share the Server's per-connection frame budget.
+          const running = entry.summary.running === true
+          if (knownRunning.get(entry.sessionId) !== running) {
+            knownRunning.set(entry.sessionId, running)
+            queue.push({ type: 'emit', event: 'api-session/status', args: [entry.sessionId, running] })
+          }
+          // Native controllers refresh a sidebar row's updatedAt only from an
+          // api-session/activity mutation, and only for a user message, carrying
+          // that message's own time. A managed turn appends assistant and tool
+          // events too, and the store's updatedAt follows whichever came last, so
+          // broadcasting activity on every catalog change would re-stamp sibling
+          // rows and drift the chatting row away from the message time. Emit only
+          // when the session's lastPromptAt advances; the row created by `added`
+          // on reconnect already carries the store's updatedAt.
+          const lastPromptAt = lastPromptAtOf(entry.summary)
+          const previous = knownLastPromptAt.get(entry.sessionId)
+          if (lastPromptAt !== undefined && (previous === undefined || lastPromptAt > previous)) {
+            knownLastPromptAt.set(entry.sessionId, lastPromptAt)
+            queue.push({ type: 'emit', event: 'api-session/activity', args: [entry.sessionId, lastPromptAt] })
+          }
+        }
+        if (membershipChanged) queue.push({ type: 'emit', event: 'llm/models-updated', args: ['xcodex-remote'] })
+        knownManagedIds = currentIds
+      }
+    }
+    let refreshing = false
+    let refreshPending = false
+    // session/control merges projections directly from backend.open('session/control');
+    // subscribing to catalog refreshes there only wastes full catalog scans.
+    const unsubscribe = endpoint === 'session/control' ? () => {} : backend.subscribeCatalog(() => {
+      if (combined.aborted) return
+      if (refreshing) { refreshPending = true; return }
+      refreshing = true
+      void (async () => {
+        try {
+          do {
+            refreshPending = false
+            if (combined.aborted) return
+            await runRefresh()
+          } while (refreshPending && !combined.aborted)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : ''
+          if (combined.aborted || message === 'MANAGED_AUTH_CHANGED' || message === 'MANAGED_AUTH_REQUIRED') {
+            lifetime.abort(); queue.close()
+          }
+        } finally {
+          refreshing = false
+        }
+      })()
     })
     void (async () => {
       try {
@@ -337,9 +404,14 @@ export function installLiveActivityRoute(
       // Route to the managed backend when it owns the session (full 3.0 protocol flow).
       let managedOwns = backend?.ownsSession(sessionId) === true
       if (!managedOwns && backend !== undefined) {
-        // The session may have been created before this Host's restart; re-read the catalog
+        // The session may have been created before this Host's restart; re-read membership
         // so a phone that resumes directly is still routed to the managed backend.
-        try { managedOwns = (await backend.catalog(ownerSignal(signal, peer))).some(entry => entry.sessionId === sessionId) }
+        try {
+          const effectiveSignal = ownerSignal(signal, peer)
+          managedOwns = backend.ownsPersistedSession
+            ? await backend.ownsPersistedSession(sessionId, effectiveSignal)
+            : (await backend.catalog(effectiveSignal)).some(entry => entry.sessionId === sessionId)
+        }
         catch { managedOwns = false }
       }
       if (managedOwns && backend !== undefined) {

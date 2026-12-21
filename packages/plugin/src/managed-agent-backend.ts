@@ -39,6 +39,26 @@ type Principal = { ownerId: string; hostId: string }
 /** A stored prompt part: an image is already saved and carries only its durable reference. */
 type PromptBlock = { type: 'text'; text: string } | { type: 'image'; attachment: ManagedImageReference }
 type NativeRecord = { type: 'event'; event: { type: string; seq: number; time: number; data: unknown; surfaceOp?: 'append' } }
+type ModelCatalogGroup = { id: string; name: string; models: Array<{ id: string; name: string; reasoning?: { defaultEffort?: string; efforts: Array<{ id: string; name: string }> } }> }
+type CachedModelCatalog = { groups: ModelCatalogGroup[]; defaultModel?: { model: string; reasoningEffort?: string }; freshUntil: number; staleUntil: number }
+type QueuedPromptEntry = { requestId: string; content: PromptBlock[]; state: string; initiator?: LiveActivityInitiator }
+interface SessionMeta {
+  eventCount: number
+  turnCount: number
+  promptCount: number
+  firstPrompt?: { seq: number; data: unknown }
+  lastPromptAt: number | null
+  hasTitleEvent: boolean
+  lastTitle?: { seq: number; sourceKind?: string }
+  hasQueuePaused: boolean
+  lastQueuePaused: boolean
+  hasLaunchEvent: boolean
+  launch: { profileId: string; ownerFingerprint?: string }
+  selection?: { provider: string; model: string; reasoningEffort?: string }
+  queued: QueuedPromptEntry[]
+}
+const MODEL_CATALOG_FRESH_MS = 5 * 60_000
+const MODEL_CATALOG_STALE_MS = 30 * 60_000
 
 /** Map a managed session's agentId to the report's optional source. Claude Code normalizes to
  *  'claude'; anything outside the three enums (a future third-party ACP agent) returns undefined
@@ -90,6 +110,11 @@ export class ManagedAgentBackend {
   }
 
   private readonly titleJobs = new Set<Promise<void>>()
+  private readonly warmupJobs = new Set<Promise<void>>()
+  private readonly metaCache = new Map<string, { revision: number; meta: SessionMeta }>()
+  private readonly summaryCache = new Map<string, { revision: number; running: boolean; imageKey: string; summary: ReturnType<ManagedAgentBackend['buildSummary']> }>()
+  private readonly modelCatalogCache = new Map<string, CachedModelCatalog>()
+  private readonly modelCatalogFlights = new Map<string, Promise<CachedModelCatalog>>()
 
   get attachments(): ManagedImageStore | undefined {
     return typeof this.attachmentSource === 'function' ? this.attachmentSource() : this.attachmentSource
@@ -101,7 +126,7 @@ private readonly logger?: SafeLogger
     readonly store: ManagedSessionStore,
     readonly runtime: ManagedAgentRuntime,
     private readonly principal: () => Principal | undefined,
-    private readonly workspaces: (signal?: AbortSignal) => Promise<readonly Workspace[]>,
+    private readonly workspaces: (signal?: AbortSignal, options?: { fresh?: boolean }) => Promise<readonly Workspace[]>,
     private readonly services: { launches?: ManagedLaunchRegistry; idleTimeoutMs?: number; orchestrationMaxParallel?: number; nativeArchived?: (signal: AbortSignal) => Promise<string[]>; generateTitle?: (input: ManagedTitleInput) => Promise<string> } = {},
     /** Host attachment store. Absent when the Host composes none; image prompts are then not offered. */
     private readonly attachmentSource?: ManagedImageStore | (() => ManagedImageStore | undefined),
@@ -198,6 +223,12 @@ private readonly logger?: SafeLogger
   }
 
   ownsSession(sessionId: string): boolean { return this.sessions.has(sessionId) }
+  async ownsPersistedSession(sessionId: string, signal?: AbortSignal): Promise<boolean> {
+    if (this.sessions.has(sessionId)) return true
+    if (!this.store.hasSessionId(sessionId)) return false
+    await this.visible(signal)
+    return this.sessions.has(sessionId)
+  }
   subscribeCatalog(callback: () => void): () => void {
     if (this.closedSignal.signal.aborted) return () => {}
     this.listeners.add(callback)
@@ -210,6 +241,10 @@ private readonly logger?: SafeLogger
       if (key === this.publishedPrincipal) return
       this.publishedPrincipal = key
       this.sessions.clear()
+      this.metaCache.clear()
+      this.summaryCache.clear()
+      this.modelCatalogCache.clear()
+      this.modelCatalogFlights.clear()
       void this.orchestration.cancelAll()
       for (const listener of this.listeners) listener()
     }, 1000)
@@ -233,32 +268,39 @@ private readonly logger?: SafeLogger
     const current = this.principal()
     if (!current || current.ownerId !== expected.ownerId || current.hostId !== expected.hostId) throw new Error('MANAGED_AUTH_CHANGED')
   }
-  private async visible(signal?: AbortSignal): Promise<ManagedSession[]> {
+  private async visible(signal?: AbortSignal, options?: { fresh?: boolean }): Promise<ManagedSession[]> {
     const current = this.principal()
-    if (!current) { this.sessions.clear(); return [] }
+    if (!current) { this.sessions.clear(); this.metaCache.clear(); this.summaryCache.clear(); return [] }
     const expected = { ...current }
-    const workspaces = await this.workspaces(signal)
+    const workspaces = await this.workspaces(signal, options)
     this.assertPrincipal(expected, signal)
     const rows = workspaces.flatMap(workspace => this.store.listSessions({ ...expected, workspaceId: workspace.workspaceId })
       .filter(session => session.workspacePath === workspace.path))
     this.sessions.clear()
     for (const row of rows) this.sessions.set(row.id, row)
+    for (const id of this.summaryCache.keys()) if (!this.sessions.has(id)) this.summaryCache.delete(id)
+    for (const id of this.metaCache.keys()) if (!this.sessions.has(id)) this.metaCache.delete(id)
     return rows
   }
   async catalog(signal?: AbortSignal) {
     return (await this.visible(signal)).map(session => ({ sessionId: session.id, workspaceId: session.workspaceId, agentId: session.agentId, archived: session.archived === true, summary: this.summary(session) }))
   }
   private async requireSession(sessionId: string, signal?: AbortSignal): Promise<ManagedSession> {
-    const session = (await this.visible(signal)).find(item => item.id === sessionId)
+    let session = (await this.visible(signal)).find(item => item.id === sessionId)
+    if (!session && this.store.hasSessionId(sessionId)) {
+      session = (await this.visible(signal, { fresh: true })).find(item => item.id === sessionId)
+    }
     if (!session) throw new Error('MANAGED_SESSION_NOT_FOUND')
     this.assertPrincipal(session, signal)
     return session
   }
-  private records(session: ManagedSession): NativeRecord[] {
+  private recordsRange(session: ManagedSession, startSeq: number, count: number): NativeRecord[] {
+    if (count <= 0) return []
     const result: NativeRecord[] = []
-    let cursor = 0
-    for (;;) {
-      const page = this.store.readEvents(session, session.id, cursor, 1000)
+    let cursor = Math.max(0, startSeq)
+    let remaining = count
+    while (remaining > 0) {
+      const page = this.store.readEvents(session, session.id, cursor, Math.min(remaining, 1000))
       for (const item of page.events) {
         const payload = item.payload as { type: string; data: unknown }
         result.push({ type: 'event', event: { type: payload.type, seq: item.sequence - 1, time: item.createdAt,
@@ -266,28 +308,111 @@ private readonly logger?: SafeLogger
           ...(['user/message', 'assistant/message', 'tool/result'].includes(payload.type) ? { surfaceOp: 'append' as const } : {}),
         } })
       }
-      if (!page.hasMore) break
+      remaining -= page.events.length
+      if (!page.hasMore || page.events.length === 0) break
       cursor = page.nextSequence
     }
     return result
   }
-  private summary(session: ManagedSession) {
-    const records = this.records(session)
-    const selected = this.selection(session)
-    const prompts = records.filter(record => record.event.type === 'user/message')
-    const blank = prompts.length === 0
+  private sessionMeta(session: ManagedSession): SessionMeta {
+    const revision = this.store.rowRevision(session, session.id)
+    const cached = this.metaCache.get(session.id)
+    if (cached && cached.revision === revision) return cached.meta
+    let eventCount = 0
+    let turnCount = 0
+    let promptCount = 0
+    let firstPrompt: { seq: number; data: unknown } | undefined
+    let lastPromptAt: number | null = null
+    let hasTitleEvent = false
+    let lastTitle: { seq: number; sourceKind?: string } | undefined
+    let hasQueuePaused = false
+    let lastQueuePaused = false
+    let hasLaunchEvent = false
+    let launch: { profileId: string; ownerFingerprint?: string } = { profileId: 'host' }
+    let selection: { provider: string; model: string; reasoningEffort?: string } | undefined
+    const queuedMap = new Map<string, QueuedPromptEntry>()
+    this.store.forEachEvent(session, session.id, item => {
+      eventCount += 1
+      const seq = item.sequence - 1
+      const payload = item.payload as { type?: string; data?: unknown }
+      const type = payload.type
+      const data = payload.data
+      if (type === 'user/message') {
+        promptCount += 1
+        if (firstPrompt === undefined) firstPrompt = { seq, data }
+        lastPromptAt = item.createdAt
+      } else if (type === 'turn/start') {
+        turnCount += 1
+      } else if (type === 'session/title') {
+        hasTitleEvent = true
+        const source = (data as { source?: { kind?: string } } | undefined)?.source
+        lastTitle = { seq, ...(typeof source?.kind === 'string' ? { sourceKind: source.kind } : {}) }
+      } else if (type === 'managed/queue-paused') {
+        hasQueuePaused = true
+        lastQueuePaused = (data as { paused?: boolean } | undefined)?.paused === true
+      } else if (type === 'managed/launch') {
+        hasLaunchEvent = true
+        launch = data as { profileId: string; ownerFingerprint?: string }
+      } else if (type === 'model/selection') {
+        selection = data as { provider: string; model: string; reasoningEffort?: string }
+      } else if (type === 'managed/queued') {
+        const value = data as QueuedPromptEntry
+        queuedMap.set(value.requestId, { ...value, content: structuredClone(value.content), state: 'queued' })
+      } else if (type === 'managed/queue-status') {
+        const value = data as { requestId: string; state: string }
+        const existing = queuedMap.get(value.requestId)
+        if (existing) existing.state = value.state
+      } else if (type === 'managed/queue-edit') {
+        const value = data as { requestId: string; content: PromptBlock[] }
+        const existing = queuedMap.get(value.requestId)
+        if (existing) existing.content = structuredClone(value.content)
+      }
+    })
+    const meta: SessionMeta = {
+      eventCount, turnCount, promptCount,
+      ...(firstPrompt ? { firstPrompt } : {}),
+      lastPromptAt, hasTitleEvent,
+      ...(lastTitle ? { lastTitle } : {}),
+      hasQueuePaused, lastQueuePaused, hasLaunchEvent, launch,
+      ...(selection ? { selection } : {}),
+      queued: [...queuedMap.values()],
+    }
+    this.metaCache.set(session.id, { revision, meta })
+    return meta
+  }
+  private imageIdentityKey(agentId: string): string {
+    const definition = this.runtime.registry.definition(agentId)
+    const limits = definition?.capabilities.imagePrompts ? this.attachments?.imageLimits : undefined
+    return limits === undefined ? '' : `${limits.maxImagesPerMessage}:${limits.maxImageBytes}:${limits.maxMessageImageBytes}:${limits.mediaTypes.join(',')}`
+  }
+  private buildSummary(session: ManagedSession, running: boolean) {
+    const meta = this.sessionMeta(session)
+    const selected = meta.selection
+    const blank = meta.promptCount === 0
     // Configuration and title events are not conversation content. The native
     // sidebar hides a blank session when it is no longer the selected session.
-    const title = session.title === 'New conversation' && !records.some(record => record.event.type === 'session/title')
-      ? this.promptTitle(prompts[0]?.event.data) ?? session.title : session.title
+    const title = session.title === 'New conversation' && !meta.hasTitleEvent
+      ? this.promptTitle(meta.firstPrompt?.data) ?? session.title : session.title
     return { sessionId: session.id, updatedAt: session.updatedAt, cwd: session.workspacePath, agentAvailable: true, formatStatus: 'current',
-      running: this.busy.has(session.id), blank, agentId: session.agentId,
-      projections: { kind: 'sequenced', asOfSeq: records.length - 1, values: {
-        inbox: { 'next-turn': this.queued(session).filter(item => item.state === 'queued').map(item => this.queueMessage(item)), 'next-step': [] },
+      running, blank, agentId: session.agentId,
+      projections: { kind: 'sequenced', asOfSeq: meta.eventCount - 1, values: {
+        inbox: { 'next-turn': meta.queued.filter(item => item.state === 'queued').map(item => this.queueMessage(item)), 'next-step': [] },
         title, managedAgent: this.agentIdentity(session.agentId),
         modelSelection: { lastUsed: selected ?? null, next: selected ?? null },
-        sessionListMetadata: { blank, lastPromptAt: prompts.at(-1)?.event.time ?? null },
+        sessionListMetadata: { blank, lastPromptAt: meta.lastPromptAt },
       } } }
+  }
+  private summary(session: ManagedSession) {
+    const revision = this.store.rowRevision(session, session.id)
+    const running = this.busy.has(session.id)
+    const imageKey = this.imageIdentityKey(session.agentId)
+    const cached = this.summaryCache.get(session.id)
+    if (cached && cached.revision === revision && cached.running === running && cached.imageKey === imageKey) {
+      return cached.summary
+    }
+    const summary = this.buildSummary(session, running)
+    this.summaryCache.set(session.id, { revision, running, imageKey, summary })
+    return summary
   }
   /** Transport capabilities describe implemented endpoints, not Orca adapter aspirations.
    * Registration alone does not prove a CLI is installed or its credentials work. */
@@ -341,22 +466,35 @@ private readonly logger?: SafeLogger
       if (admission.receipt.status === 'failed') throw new Error('MANAGED_SEND_REJECTED')
       throw new Error('MANAGED_SEND_OUTCOME_UNKNOWN')
     }
-    if (!this.queuePumps.has(session.id) && this.records(session).some(record => record.event.type === 'managed/queue-paused')) this.append(session, 'managed/queue-paused', { paused: false })
+    const meta = this.sessionMeta(session)
+    const needsUnpause = !this.queuePumps.has(session.id) && meta.hasQueuePaused
+    const turn = meta.turnCount + 1
     this.busy.add(session.id)
     this.liveStart(session, initiator)
-    const turn = this.records(session).filter(item => item.event.type === 'turn/start').length + 1
     this.turns.set(session.id, turn)
     this.steps.set(session.id, 1)
     this.stream(session)
-    this.append(session, 'user/message', { id: requestId, role: 'user', content: blocks, source: { kind: 'user', rpcId: requestId } }, `user:${requestId}`)
-    const records = this.records(session)
-    if (session.title === 'New conversation' && !records.some(record => record.event.type === 'session/title')) {
-      const first = records.find(record => record.event.type === 'user/message')
-      const title = this.promptTitle(first?.event.data)
-      if (title && first) this.rename(session, title, 'fallback', [first.event.seq])
+    const turnBatch: Array<{ eventId: string; type: string; payload: JsonValue }> = []
+    if (needsUnpause) {
+      turnBatch.push({ eventId: randomUUID(), type: 'native', payload: JSON.parse(JSON.stringify({ type: 'managed/queue-paused', data: { paused: false } })) as JsonValue })
     }
-    this.append(session, 'turn/start', { turn })
-    this.append(session, 'step/start', { turn, step: this.steps.get(session.id) ?? 1 })
+    const userMessageSeq = meta.eventCount + turnBatch.length
+    const userMessageData = { id: requestId, role: 'user', content: blocks, source: { kind: 'user', rpcId: requestId } }
+    turnBatch.push({ eventId: `user:${requestId}`, type: 'native', payload: JSON.parse(JSON.stringify({ type: 'user/message', data: userMessageData })) as JsonValue })
+    let fallbackTitle: string | undefined
+    if (session.title === 'New conversation' && !meta.hasTitleEvent) {
+      const firstPrompt = meta.firstPrompt
+      const title = this.promptTitle(firstPrompt ? firstPrompt.data : userMessageData)
+      if (title) {
+        fallbackTitle = title
+        const firstSeq = firstPrompt ? firstPrompt.seq : userMessageSeq
+        turnBatch.push({ eventId: randomUUID(), type: 'native', payload: JSON.parse(JSON.stringify({ type: 'session/title', data: { title, source: { kind: 'fallback' }, messageSeqs: [firstSeq] } })) as JsonValue })
+      }
+    }
+    turnBatch.push({ eventId: randomUUID(), type: 'native', payload: JSON.parse(JSON.stringify({ type: 'turn/start', data: { turn } })) as JsonValue })
+    turnBatch.push({ eventId: randomUUID(), type: 'native', payload: JSON.parse(JSON.stringify({ type: 'step/start', data: { turn, step: this.steps.get(session.id) ?? 1 } })) as JsonValue })
+    this.store.appendEvents(session, session.id, turnBatch, fallbackTitle ? { title: fallbackTitle } : undefined)
+    if (fallbackTitle) session = { ...session, title: fallbackTitle }
     let dispatched = false
     try {
       const connection = await this.connect(session)
@@ -435,31 +573,46 @@ private readonly logger?: SafeLogger
     return characters.length > 72 ? characters.slice(0, 71).join('') + '…' : text
   }
   private rename(session: ManagedSession, title: string, source: 'user' | 'fallback' | 'provider', messageSeqs: number[] = []): number {
-    this.store.renameSession(session, session.id, title)
-    this.append(session, 'session/title', { title, source: source === 'provider' ? { kind: source, provider: session.agentId } : { kind: source }, messageSeqs })
-    return this.records(session).at(-1)!.event.seq
+    this.store.appendEvents(session, session.id, [{
+      eventId: randomUUID(),
+      type: 'native',
+      payload: JSON.parse(JSON.stringify({ type: 'session/title', data: { title, source: source === 'provider' ? { kind: source, provider: session.agentId } : { kind: source }, messageSeqs } })) as JsonValue,
+    }], { title })
+    return this.store.eventCount(session, session.id) - 1
   }
   private generateTitle(session: ManagedSession, model?: string): void {
     const generate = this.services.generateTitle
     if (!generate || this.closedSignal.signal.aborted) return
-    const records = this.records(session)
-    const prompts = records.filter(record => record.event.type === 'user/message')
-    const previous = records.filter(record => record.event.type === 'session/title').at(-1)
-    if (prompts.length !== 1 || (previous?.event.data as { source?: { kind?: string } })?.source?.kind !== 'fallback') return
+    const meta = this.sessionMeta(session)
+    if (meta.promptCount !== 1 || !meta.firstPrompt || meta.lastTitle?.sourceKind !== 'fallback') return
+    const previousTitleSeq = meta.lastTitle.seq
+    const firstPromptSeq = meta.firstPrompt.seq
     const operationId = 'automatic-title-v1'
     if (this.store.getOperation(session, session.id, operationId)) return
-    this.store.beginOperation(session, session.id, { operationId, kind: 'title', input: { messageSeq: prompts[0]!.event.seq } })
-    const content = (prompts[0]!.event.data as { content: Array<{ text?: string }> }).content.map(block => block.text ?? '').join('\n').slice(0, 8000)
+    const content = (meta.firstPrompt.data as { content: Array<{ text?: string }> }).content.map(block => block.text ?? '').join('\n').slice(0, 8000)
     const job = (async () => {
+      // Yield one microtask so session/prompt returns immediately without blocking on title persistence.
+      await Promise.resolve()
+      if (this.closedSignal.signal.aborted) return
       try {
-        const title = await generate({ environment: this.services.launches?.resolve({ sessionId: session.id, agent: session.agentId, workspacePath: session.workspacePath, selection: this.launchSelection(session), previousFingerprint: this.launchSelection(session).ownerFingerprint }).environment(), agent: session.agentId, cwd: session.workspacePath, text: content, model, signal: this.closedSignal.signal })
         this.assertPrincipal(session, this.closedSignal.signal)
-        const latest = this.records(session).filter(record => record.event.type === 'session/title').at(-1)
+        const admission = this.store.beginOperation(session, session.id, { operationId, kind: 'title', input: { messageSeq: firstPromptSeq } })
+        if (!admission.execute) return
+      } catch {
+        return
+      }
+      try {
+        const launch = this.launchSelection(session)
+        const title = await generate({ environment: this.services.launches?.resolve({ sessionId: session.id, agent: session.agentId, workspacePath: session.workspacePath, selection: launch, previousFingerprint: launch.ownerFingerprint }).environment(), agent: session.agentId, cwd: session.workspacePath, text: content, model, signal: this.closedSignal.signal })
+        this.assertPrincipal(session, this.closedSignal.signal)
+        const latestTitle = this.sessionMeta(session).lastTitle
         // Manual renames (even renaming back to the fallback) always win.
-        if (latest?.event.seq === previous?.event.seq && title.trim()) this.rename(session, Array.from(title.trim()).slice(0, 72).join(''), 'provider', [prompts[0]!.event.seq])
+        if (latestTitle?.seq === previousTitleSeq && title.trim()) this.rename(session, Array.from(title.trim()).slice(0, 72).join(''), 'provider', [firstPromptSeq])
         this.store.completeOperation(session, session.id, operationId, 'completed', { generated: true })
       } catch {
-        this.store.completeOperation(session, session.id, operationId, 'failed', { code: 'MANAGED_TITLE_UNAVAILABLE' })
+        if (!this.closedSignal.signal.aborted) {
+          try { this.store.completeOperation(session, session.id, operationId, 'failed', { code: 'MANAGED_TITLE_UNAVAILABLE' }) } catch { /* store closed or principal changed */ }
+        }
       }
     })()
     this.titleJobs.add(job)
@@ -473,7 +626,7 @@ private readonly logger?: SafeLogger
     if (event.type === 'text' || event.type === 'reasoning' || event.type === 'text-delta' || event.type === 'reasoning-delta') {
       if (!this.busy.has(session.id)) return
       this.stream(session).accept(event.itemId ?? randomUUID(), event.type.startsWith('text') ? 'text' : 'reasoning', event.text,
-        event.type === 'text' || event.type === 'reasoning', this.records(session).length - 1, turn, this.steps.get(session.id) ?? 1)
+        event.type === 'text' || event.type === 'reasoning', this.store.eventCount(session, session.id) - 1, turn, this.steps.get(session.id) ?? 1)
     } else if (event.type === 'question') {
       let pending = this.questions.get(session.id); if (!pending) { pending = new Map(); this.questions.set(session.id, pending) }
       pending.set(event.requestId, { requestId: event.requestId, title: event.title, questions: event.questions })
@@ -538,7 +691,7 @@ private readonly logger?: SafeLogger
     const flushed = this.streams.get(session.id)?.flush(content => {
       this.append(session, 'assistant/message', { turn, step, message: { id: randomUUID(), role: 'assistant', content,
         source: { kind: 'model', provider: session.agentId, model: this.selection(session)?.model ?? session.agentId } } })
-      return this.records(session).length - 1
+      return this.store.eventCount(session, session.id) - 1
     })
     if (flushed && nextStep) {
       this.append(session, 'step/end', { turn, step })
@@ -556,9 +709,14 @@ private readonly logger?: SafeLogger
     }
   }
   private async connect(session: ManagedSession): Promise<ManagedAgentConnection> {
+    if (this.closedSignal.signal.aborted) throw new Error('MANAGED_BACKEND_CLOSED')
     session = this.store.getSession(session, session.id)
     const prior = this.opening.get(session.id)
     if (prior) return prior
+    if (session.providerSessionId && this.runtime.status(session.id).state === 'ready') {
+      this.assertPrincipal(session)
+      try { return await this.runtime.connection(session.id) } catch { /* fall through to reopen if retired */ }
+    }
     const operation = (async () => {
       let launch = this.launchSelection(session)
       const plan = this.services.launches?.resolve({ sessionId: session.id, agent: session.agentId, workspacePath: session.workspacePath, selection: launch, previousFingerprint: launch.ownerFingerprint })
@@ -577,13 +735,27 @@ private readonly logger?: SafeLogger
       try { connection = await this.runtime.open({ launch, launchFingerprint: launch.ownerFingerprint, sessionId: session.id, agent: session.agentId, workspacePath: session.workspacePath,
         ...(selected ? { model: selected.model, ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}) } : {}),
         ...(session.providerSessionId ? { providerSessionId: session.providerSessionId } : {}) }, event => this.emit(session, event)) }
-      catch (error) { if (!session.providerSessionId && (error as { cleanupConfirmed?: boolean }).cleanupConfirmed) this.store.completeOperation(session, session.id, createId, 'failed', { code: 'MANAGED_START_CLEAN_FAILURE' }); throw error }
+      catch (error) { if (!this.closedSignal.signal.aborted && !session.providerSessionId && (error as { cleanupConfirmed?: boolean }).cleanupConfirmed) this.store.completeOperation(session, session.id, createId, 'failed', { code: 'MANAGED_START_CLEAN_FAILURE' }); throw error }
+      if (this.closedSignal.signal.aborted) throw new Error('MANAGED_BACKEND_CLOSED')
       this.store.bindProviderSession(session, session.id, connection.providerSessionId)
       if (!session.providerSessionId) this.store.completeOperation(session, session.id, createId, 'completed', { providerSessionId: connection.providerSessionId })
       return connection
     })()
     this.opening.set(session.id, operation)
     try { return await operation } finally { this.opening.delete(session.id) }
+  }
+  private scheduleWarmConnect(session: ManagedSession): void {
+    if (this.closedSignal.signal.aborted || this.opening.has(session.id) || this.runtime.status(session.id).state !== 'absent') return
+    const job = (async () => {
+      await Promise.resolve()
+      if (this.closedSignal.signal.aborted) return
+      try {
+        this.assertPrincipal(session, this.closedSignal.signal)
+        await this.connect(session)
+      } catch { /* warmup is best-effort; explicit send/select surfaces real errors */ }
+    })()
+    this.warmupJobs.add(job)
+    void job.finally(() => this.warmupJobs.delete(job)).catch(() => undefined)
   }
   async invoke(request: TypertGatewayRequest): Promise<unknown> {
     const response = await this.dispatch(`${request.namespace}/${request.method}`, { args: request.args }, request.signal ?? new AbortController().signal, request.peer)
@@ -634,6 +806,9 @@ private readonly logger?: SafeLogger
       let directory: readonly Workspace[]
       try {
         directory = await this.workspaces(signal)
+        if (!directory.some(item => item.workspaceId === input.workspaceId)) {
+          directory = await this.workspaces(signal, { fresh: true })
+        }
       } catch (error) {
         this.logger?.warn('managedAgent/create workspace lookup failed', {
           at: new Date().toISOString(),
@@ -654,9 +829,9 @@ private readonly logger?: SafeLogger
       const profileId = input.profileId ?? 'host'
       if (!(this.services.launches?.options(input.agentId) ?? [{ id: 'host' }]).some(profile => profile.id === profileId)) throw new Error('MANAGED_PROFILE_UNAVAILABLE')
       const session = this.store.createSession(expected, { ...input, providerId: input.agentId, workspacePath: workspace.path })
-      const priorLaunch = this.launchSelection(session)
-      if (this.records(session).some(record => record.event.type === 'managed/launch') && priorLaunch.profileId !== profileId) throw new Error('MANAGED_OPERATION_CONFLICT')
-      if (!this.records(session).some(record => record.event.type === 'managed/launch')) this.append(session, 'managed/launch', { profileId }, 'initial-launch')
+      const meta = this.sessionMeta(session)
+      if (meta.hasLaunchEvent && meta.launch.profileId !== profileId) throw new Error('MANAGED_OPERATION_CONFLICT')
+      if (!meta.hasLaunchEvent) this.append(session, 'managed/launch', { profileId }, 'initial-launch')
       this.sessions.set(session.id, session)
       for (const callback of this.listeners) callback()
       this.logger?.debug('managedAgent/create result', {
@@ -834,7 +1009,7 @@ private readonly logger?: SafeLogger
       })
       let catalog
       try {
-        catalog = await this.models(session, request.refresh === true)
+        catalog = await this.models(session, request.refresh === true, true)
       } catch (error) {
         this.logger?.warn('managed models query failed', {
           at: new Date().toISOString(), sessionId: session.id, agentId: session.agentId,
@@ -877,12 +1052,14 @@ private readonly logger?: SafeLogger
       } finally { this.optionFlights.delete(session.id) }
     }
     if (endpoint === 'session/history' || endpoint === 'session/page' || endpoint === 'session/events') {
-      const records = this.records(session)
-      const through = request.throughSeq === undefined ? records.length - 1 : z.number().int().min(-1).parse(request.throughSeq)
-      const before = request.beforeSeq === undefined ? records.length : z.number().int().nonnegative().parse(request.beforeSeq)
+      const total = this.store.eventCount(session, session.id)
+      const through = request.throughSeq === undefined ? total - 1 : z.number().int().min(-1).parse(request.throughSeq)
+      const before = request.beforeSeq === undefined ? total : z.number().int().nonnegative().parse(request.beforeSeq)
       const limit = request.maxMessages === undefined ? 50 : z.number().int().positive().max(1000).parse(request.maxMessages)
-      const slice = records.filter(record => record.event.seq <= through && record.event.seq < before).slice(-limit)
-      return { header: this.header(session), records: slice, cursor: Math.min(through, records.length - 1), hasMore: (slice[0]?.event.seq ?? 0) > 0 }
+      const endExclusive = Math.max(0, Math.min(through + 1, before, total))
+      const start = Math.max(0, endExclusive - limit)
+      const slice = this.recordsRange(session, start, endExclusive - start)
+      return { header: this.header(session), records: slice, cursor: Math.min(through, total - 1), hasMore: (slice[0]?.event.seq ?? 0) > 0 }
     }
     throw new Error('MANAGED_METHOD_NOT_SUPPORTED')
   }
@@ -907,35 +1084,30 @@ private readonly logger?: SafeLogger
     if (method === 'cancel') { const input = orchestrationCancelSchema.parse(request); return this.orchestration.cancel(input.runId, ownerKey) }
     throw new Error('MANAGED_METHOD_NOT_SUPPORTED')
   }
-  private queued(session: ManagedSession): Array<{ requestId: string; content: PromptBlock[]; state: string; initiator?: LiveActivityInitiator }> {
-    const items = new Map<string, { requestId: string; content: PromptBlock[]; state: string; initiator?: LiveActivityInitiator }>()
-    for (const { event } of this.records(session)) {
-      const value = event.data as { requestId: string; content: PromptBlock[]; state: string; initiator?: LiveActivityInitiator }
-      if (event.type === 'managed/queued') items.set(value.requestId, { ...value, state: 'queued' })
-      if (event.type === 'managed/queue-status' && items.has(value.requestId)) items.get(value.requestId)!.state = value.state
-      if (event.type === 'managed/queue-edit' && items.has(value.requestId)) items.get(value.requestId)!.content = value.content
-    }
-    return [...items.values()]
+  private queued(session: ManagedSession): QueuedPromptEntry[] {
+    return this.sessionMeta(session).queued
   }
   private queueMessage(item: { requestId: string; content: PromptBlock[] }) {
     return { id: item.requestId, role: 'user', content: item.content, source: { kind: 'user', rpcId: item.requestId } }
   }
   private queuePaused(session: ManagedSession): boolean {
-    const record = this.records(session).filter(item => item.event.type === 'managed/queue-paused').at(-1)
     // A new Host must not silently execute a queue left by a previous process.
-    return !this.streams.has(session.id) || (record?.event.data as { paused?: boolean } | undefined)?.paused === true
+    return !this.streams.has(session.id) || this.sessionMeta(session).lastQueuePaused
   }
   private enqueuePrompt(session: ManagedSession, input: { requestId: string; content: PromptBlock[] }, initiator: LiveActivityInitiator = 'unknown'): { accepted: true; queued: true } {
-    const existing = this.records(session).find(item => item.event.type === 'managed/queued' && (item.event.data as { requestId?: string }).requestId === input.requestId)
+    const queuedItems = this.queued(session)
+    const existing = queuedItems.find(item => item.requestId === input.requestId)
     if (existing) {
-      if (JSON.stringify((existing.event.data as { content: unknown }).content) !== JSON.stringify(input.content)) throw new Error('MANAGED_OPERATION_CONFLICT')
+      if (JSON.stringify(existing.content) !== JSON.stringify(input.content)) throw new Error('MANAGED_OPERATION_CONFLICT')
       return { accepted: true, queued: true }
     }
-    if (this.queued(session).filter(item => ['queued', 'dispatching', 'unknown'].includes(item.state)).length >= 20) throw new Error('MANAGED_QUEUE_FULL')
+    if (queuedItems.filter(item => ['queued', 'dispatching', 'unknown'].includes(item.state)).length >= 20) throw new Error('MANAGED_QUEUE_FULL')
     if (this.store.getOperation(session, session.id, input.requestId)) throw new Error('MANAGED_OPERATION_CONFLICT')
-    const index = this.queued(session).filter(item => item.state === 'queued').length
-    this.append(session, 'managed/queued', { requestId: input.requestId, content: input.content, initiator }, `queued:${createHash('sha256').update(input.requestId).digest('hex')}`)
-    this.append(session, 'agent/inbox/spliced', { target: 'next-turn', start: index, removedCount: 0, inserted: [this.queueMessage(input)] })
+    const index = queuedItems.filter(item => item.state === 'queued').length
+    this.store.appendEvents(session, session.id, [
+      { eventId: `queued:${createHash('sha256').update(input.requestId).digest('hex')}`, type: 'native', payload: JSON.parse(JSON.stringify({ type: 'managed/queued', data: { requestId: input.requestId, content: input.content, initiator } })) as JsonValue },
+      { eventId: randomUUID(), type: 'native', payload: JSON.parse(JSON.stringify({ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: index, removedCount: 0, inserted: [this.queueMessage(input)] } })) as JsonValue },
+    ])
     if (!this.busy.has(session.id)) this.scheduleQueue(session)
     return { accepted: true, queued: true }
   }
@@ -968,18 +1140,24 @@ private readonly logger?: SafeLogger
     } finally { this.queuePumps.delete(session.id); if (!this.busy.has(session.id)) this.scheduleQueue(session) }
   }
   private launchSelection(session: ManagedSession): { profileId: string; ownerFingerprint?: string } {
-    return this.records(session).filter(item => item.event.type === 'managed/launch').at(-1)?.event.data as { profileId: string; ownerFingerprint?: string } ?? { profileId: 'host' }
+    return this.sessionMeta(session).launch
   }
   private selection(session: ManagedSession): { provider: string; model: string; reasoningEffort?: string } | undefined {
-    return this.records(session).reverse().find(record => record.event.type === 'model/selection')?.event.data as { provider: string; model: string; reasoningEffort?: string } | undefined
+    return this.sessionMeta(session).selection
   }
-  private async models(session: ManagedSession, refresh = false) {
-    const connection = await this.connect(session)
-    const raw = await connection.models?.({ refresh })
-    const principal = this.principal()
-    if (!principal || principal.ownerId !== session.ownerId || principal.hostId !== session.hostId) throw new Error('MANAGED_AUTH_CHANGED')
-    const actualDefault = connection.defaultModel
-    if (!this.selection(session) && actualDefault) this.append(session, 'model/selection', { provider: session.agentId, ...actualDefault })
+  private modelCacheKey(session: ManagedSession): string {
+    const launch = this.launchSelection(session)
+    const plan = this.services.launches?.resolve({
+      sessionId: session.id,
+      agent: session.agentId,
+      workspacePath: session.workspacePath,
+      selection: launch,
+      previousFingerprint: launch.ownerFingerprint,
+    })
+    const fingerprint = launch.ownerFingerprint ?? plan?.ownerFingerprint ?? ''
+    return JSON.stringify([session.ownerId, session.hostId, session.agentId, session.workspacePath, launch.profileId, fingerprint])
+  }
+  private parseModelGroups(agentId: string, raw: unknown): ModelCatalogGroup[] {
     const response = raw as { data?: unknown[] } | undefined
     const values = Array.isArray(raw) ? raw : Array.isArray(response?.data) ? response.data : []
     const models: Array<{ id: string; name: string; reasoning?: { defaultEffort?: string; efforts: Array<{ id: string; name: string }> } }> = []
@@ -999,7 +1177,67 @@ private readonly logger?: SafeLogger
       models.push({ id: name, name: typeof row.displayName === 'string' ? row.displayName : name,
         ...(efforts.length ? { reasoning: { efforts, ...(defaultEffort ? { defaultEffort } : {}) } } : {}) })
     }
-    return { groups: models.length ? [{ id: session.agentId, name: session.agentId, models }] : [], failures: [] }
+    return models.length ? [{ id: agentId, name: agentId, models }] : []
+  }
+  private async models(session: ManagedSession, refresh = false, warmOnHit = false) {
+    const cacheKey = this.modelCacheKey(session)
+    const now = performance.now()
+    if (!refresh) {
+      const cached = this.modelCatalogCache.get(cacheKey)
+      if (cached && now < cached.staleUntil) {
+        this.assertPrincipal(session)
+        if (!this.selection(session) && cached.defaultModel) {
+          this.append(session, 'model/selection', { provider: session.agentId, ...cached.defaultModel })
+        }
+        if (warmOnHit) this.scheduleWarmConnect(session)
+        // Stale-while-revalidate: return cached models immediately and refresh in background.
+        if (now >= cached.freshUntil && !this.modelCatalogFlights.has(cacheKey) && !this.closedSignal.signal.aborted) {
+          const revalidate = this.models(session, true, false).then(() => undefined, () => undefined)
+          this.warmupJobs.add(revalidate)
+          void revalidate.finally(() => this.warmupJobs.delete(revalidate))
+        }
+        return { groups: structuredClone(cached.groups), failures: [] }
+      }
+      const inFlight = this.modelCatalogFlights.get(cacheKey)
+      if (inFlight) {
+        const result = await inFlight
+        this.assertPrincipal(session)
+        if (!this.selection(session) && result.defaultModel) {
+          this.append(session, 'model/selection', { provider: session.agentId, ...result.defaultModel })
+        }
+        if (warmOnHit) this.scheduleWarmConnect(session)
+        return { groups: structuredClone(result.groups), failures: [] }
+      }
+    }
+    const flight = (async (): Promise<CachedModelCatalog> => {
+      const connection = await this.connect(session)
+      const raw = await connection.models?.({ refresh })
+      const principal = this.principal()
+      if (!principal || principal.ownerId !== session.ownerId || principal.hostId !== session.hostId) throw new Error('MANAGED_AUTH_CHANGED')
+      const actualDefault = connection.defaultModel
+      const groups = this.parseModelGroups(session.agentId, raw)
+      const settledAt = performance.now()
+      const entry: CachedModelCatalog = {
+        groups,
+        ...(actualDefault ? { defaultModel: { ...actualDefault } } : {}),
+        freshUntil: settledAt + MODEL_CATALOG_FRESH_MS,
+        staleUntil: settledAt + MODEL_CATALOG_STALE_MS,
+      }
+      // Never cache failures or empty catalogs so transient provider errors recover on retry.
+      if (groups.length > 0) this.modelCatalogCache.set(cacheKey, entry)
+      return entry
+    })()
+    if (!refresh) {
+      this.modelCatalogFlights.set(cacheKey, flight)
+      void flight.finally(() => { if (this.modelCatalogFlights.get(cacheKey) === flight) this.modelCatalogFlights.delete(cacheKey) }).catch(() => undefined)
+    }
+    const entry = await flight
+    const principal = this.principal()
+    if (!principal || principal.ownerId !== session.ownerId || principal.hostId !== session.hostId) throw new Error('MANAGED_AUTH_CHANGED')
+    if (!this.selection(session) && entry.defaultModel) {
+      this.append(session, 'model/selection', { provider: session.agentId, ...entry.defaultModel })
+    }
+    return { groups: structuredClone(entry.groups), failures: [] }
   }
   async managedModelCatalog(signal: AbortSignal) {
     signal.throwIfAborted()
@@ -1036,9 +1274,11 @@ private readonly logger?: SafeLogger
     const session = await this.requireSession(id.parse(request.sessionId ?? address?.sessionId ?? address?.id), signal)
     if (endpoint !== 'session/follow') throw new Error('MANAGED_STREAM_NOT_SUPPORTED')
     this.assertPrincipal(session, signal)
-    const records = this.records(session)
-    queue.push({ type: 'snapshot', header: this.header(session), cursor: records.length - 1, records: records.slice(-100),
-      hasMore: records.length > 100, projections: this.summary(session).projections, assistantStream: this.streams.get(session.id)?.snapshot() ?? { revision: 0 } })
+    const total = this.store.eventCount(session, session.id)
+    const start = Math.max(0, total - 100)
+    const tail = this.recordsRange(session, start, total - start)
+    queue.push({ type: 'snapshot', header: this.header(session), cursor: total - 1, records: tail,
+      hasMore: total > 100, projections: this.summary(session).projections, assistantStream: this.streams.get(session.id)?.snapshot() ?? { revision: 0 } })
     let followers = this.streamListeners.get(session.id)
     if (!followers) { followers = new Set(); this.streamListeners.set(session.id, followers) }
     const onFrame = (frame: unknown) => { try { this.assertPrincipal(session, signal); queue.push({ type: 'assistant-stream', frame }) } catch { queue.close() } }
@@ -1055,9 +1295,10 @@ private readonly logger?: SafeLogger
   }
   async close(): Promise<void> {
     this.closedSignal.abort(); this.unsubscribe(); this.listeners.clear(); clearInterval(this.principalTimer); this.streamListeners.clear(); this.streams.clear()
+    this.metaCache.clear(); this.summaryCache.clear(); this.modelCatalogCache.clear(); this.modelCatalogFlights.clear()
     await this.orchestration.cancelAll()
-    await Promise.allSettled(this.titleJobs)
     await this.runtime.closeAll()
+    await Promise.allSettled([...this.titleJobs, ...this.warmupJobs])
     this.store.close()
   }
 }

@@ -1198,7 +1198,7 @@ Harness `0.2.1` 增加固定官方端点 `userQuestions/answer`（call）、`use
 
 Open Params：`{ "streamId", "endpoint", "payload" }`；Close Params：`{ "streamId" }`。
 `endpoint` 可为 allowlisted stream Remote（例如 `workspace/follow`、`session/follow`、
-`session/control`）或 `$events`。每个 authenticated connection 最多 16 条 alpha stream；
+`session/control`）或 `$events`。每个 authenticated connection 最多 64 条 alpha stream（由早期 16 条放宽，纯 Host 侧上限调整，对既有移动端/桌面客户端向后兼容）；
 stream id、取消和断开清理均按 `connectionId` 隔离。
 
 `session/follow` 与 `session/page` 复用官方 `SessionAddress`：仅 catalog 明确标记

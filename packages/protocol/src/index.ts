@@ -91,7 +91,7 @@ export const MIN_REPLAY_WINDOW_EVENTS = 10_000
 /** Minimum event replay window by time. */
 export const MIN_REPLAY_WINDOW_MS = 15 * 60_000
 /** Maximum concurrent alpha streams per connection. */
-export const MAX_ALPHA_STREAMS_PER_CONNECTION = 16
+export const MAX_ALPHA_STREAMS_PER_CONNECTION = 64
 /** Generic Agent Client Protocol capability and bounded gateway limits. */
 export const ACP_CAPABILITY = 'agent.acp.v1' as const
 export const ACP_PI_CAPABILITY = 'agent.acp.pi.v1' as const

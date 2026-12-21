@@ -130,6 +130,19 @@ export class ManagedClaudeAdapter implements ManagedAgentAdapter {
       if (typeof applied.model === 'string' && applied.model) defaultModel = {
         model: applied.model, ...(typeof applied.effort === 'string' && applied.effort ? { reasoningEffort: applied.effort } : {}),
       }
+      let modelCache: { value: unknown[]; expiresAt: number } | undefined
+      let modelFlight: Promise<unknown[]> | undefined
+      const models = (options?: { refresh?: boolean }): Promise<unknown[]> => {
+        if (closed) return Promise.reject(new Error('Claude Code is unavailable.'))
+        if (modelFlight) return modelFlight
+        if (!options?.refresh && modelCache && performance.now() < modelCache.expiresAt) return Promise.resolve(modelCache.value)
+        const flight = controls.supportedModels().then(value => {
+          if (!closed && value.length > 0) modelCache = { value, expiresAt: performance.now() + 30_000 }
+          return value
+        }).finally(() => { if (modelFlight === flight) modelFlight = undefined })
+        modelFlight = flight
+        return flight
+      }
       return {
         providerSessionId: sessionId,
         get defaultModel() { return defaultModel },
@@ -159,7 +172,7 @@ export class ManagedClaudeAdapter implements ManagedAgentAdapter {
           if (!finish) throw new Error('Approval is no longer pending.')
           finish(choice)
         },
-        models: () => controls.supportedModels(),
+        models,
         setOption: async (key, value) => {
           if (busy) throw new Error('Stop the turn before changing options.')
           if (key !== 'model') throw new Error('Unsupported Claude option.')

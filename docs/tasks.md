@@ -6,7 +6,8 @@
 
 | 编号与范围 | 开发 | 测试 | 人工验收 | 发布或部署证据 | 上线验证 |
 | --- | --- | --- | --- | --- | --- |
-| [TASK-017](#task-017--移动端托管会话入口) 手机新建托管会话一直重连 | 待定位 | 已核调用链 | 问题仍在，待真机日志定因 | 未发布 | 待验证 |
+| [TASK-017](#task-017--移动端托管会话入口) 手机新建托管会话重连、慢同步与切会话同步中断 | 已完成流上限放宽(16→64)、零克隆元数据缓存、分页读、流容错与僵尸 shell 修复 | protocol 9 文件 104 项 + plugin 23 文件 314 项通过（另 2 项 Node 26 子进程锁用例未跑通） | 待无线 relay 真机复验 | 本地 .19 测试包已重打（`a747b4ef…`），未发布未部署 | 待验证 |
+| [BUG-026](#bug-026--托管会话模型目录加载缓慢) 托管会话模型目录加载缓慢 | 已实现按账号/主机/工作区/profile 隔离缓存（5min/30min SWR）与后台预热 | 同 TASK-017 回归通过（含隔离与刷新绕过断言） | 待真机复验（首轮冷启与后续命中耗时） | 随本地 .19 测试包（`a747b4ef…`）提供，未发布未部署 | 待验证 |
 | [BUG-020](#bug-020--托管会话输入框功能缺口) 托管会话输入框功能缺口 | 部分已实现（队列坞、图片读回） | 相关 6 文件 177 项通过 | 排队与图片读回待实机，余下缺口未做 | 已重建 .19，未发布 | 待验证 |
 
 ## 验收与交接
@@ -213,6 +214,44 @@
 - 复现。Android 连接电脑后新建对话，可以选择 Claude Code 和 Codex，选择后持续加载或报错。尚未确认失败发生在创建、模型查询还是结果显示。iOS 尚未实机核实。
 - 最新复现（2026-12-17，用户反馈）。手机连接正常后（同步与发送已恢复，见 [BUG-027](#bug-027--手机同步与发送失效)），新建 Claude Code / Codex 对话时持续重连，导致无法创建会话。其他链路正常；此前「持续加载」的描述以本条为准。待取日志需覆盖重连触发点、是否发出 `managedAgent/create` 及错误码。
 - 复查（2026-12-18，用户反馈）。手机新建 Claude Code / Codex 对话仍会一直重连、无法创建，本项未解决，继续留在 TODO。待取 Android 脱敏日志覆盖重连触发点、是否发出 `managedAgent/create` 及错误码。
+- 根因定位（2026-12-18）。用户补充对照：有线开发者模式走 LAN 直连时新建会话、选择 harness、读取模型均正常；无线走 relay 时点击新对话选择 harness 即可能重连，即使通过也会在模型选择处持续重连。
+  - 证据链：Android 日志已抓到隧道关闭为 `RATE_LIMITED RATE_LIMITED`；Server `apps/server/src/gateway.ts` 对每个控制连接限制 512 帧/秒，relay 模式下加密隧道帧经 Server 控制连接转发并计入 Host 配额，LAN/WebRTC 直连不经 Server 故不触发。
+  - 触发机制：已安装旧包 `9ded448f` 的托管 `$events` 每次目录变化按每个会话重发 `added/status/activity` 3 帧；托管会话增长到 191 条后，单次刷新约 573 帧已超上限。创建/选择 harness/读取模型阶段连续刷新必然超限，Server 断开 Host 并通知手机 `RATE_LIMITED`，Android 进入重连。
+  - 待最终核对：服务端 `ws_message_error` 日志尚未取得，是否还存在其他超限源需真机复验时确认。
+- 修复（2026-12-18）。`packages/plugin/src/managed-agent-gateway.ts` 的 `$events` 改为按会话 diff，不再每次刷新全量重播：
+  - 仅在会话 summary 变化时发 `api-session/added`；
+  - 仅在 running 状态变化时发 `api-session/status`；
+  - 仅在 `lastPromptAt` 前进时发对应会话的 `api-session/activity`；
+  - 会话移除时发一次 `api-session/removed` 并清理缓存；未变化的目录刷新不再产生事件帧。
+  - 回归测试 `packages/plugin/tests/managed-agent-gateway.test.ts` 增加无变化刷新不产帧、状态仅变化时更新、新增会话只发一次等断言。
+- 验证（2026-12-18）。相关 9 个测试文件 117 项通过（含 gateway、catalog、backend、live-activity、lifecycle、restart、title、chat-restoration）；`tsc -p tsconfig.test.json --noEmit` 通过；生产模式构建与 `verify-version-sync` 通过；`packages/plugin/dist/index.js` 与包内 dist 逐字节一致。打包 `packages/plugin/xagent-0.7.1-xagent.19.tgz`，397 个文件，2,668,007 字节，SHA-256 `a2b137e21ef65bd321e51a5469498a828f28e548a6b36bfbf7a0f42ee440e39f`；未升版、未提交、未发布、未部署，`.tgz` 不入库。
+- 无线 relay 复测反馈与二轮修复（2026-12-18）。用户安装上轮 `.19` 后持续重连已消除，但仍出现四项性能与同步问题：① 首次切 harness 加载列表极慢；② 选中 harness 后拉取模型慢（尤其 Codex 每次都慢）；③ 手机首条发消息卡 3–4s（Codex 约 10s）；④ 强退重进 App 后历史同步与侧边栏 CC/Codex 标识加载极慢，期间侧边栏底部已连上而聊天页顶部提示「连接已断开」。
+  - 根因核实：
+    1. 上轮 `$events` 打开时未把既有会话写入 `knownSummaries`/`knownRunning`/`knownLastPromptAt`，新连上后的**第一次**目录变更仍对 ~191 条既有会话喷出 ~573 帧，继续撞 Server 512 帧/秒限流或造成 `ServerNoiseChannel.sendTail` 队头阻塞。
+    2. `managed-agent-gateway.ts` 的 `owns()` 对每个原生 DSH 会话请求都触发全量 `backend.catalog()`，`session/control` 也在空转订阅 `catalog()`，`workspace/follow` 打开时重复拉取；单次 `catalog()` 每次都开关 `workspace/follow` 流并对全部会话各做 3 次全事件 `structuredClone`（`summary` → `records`/`selection`/`queued`），流式 `text-delta` 还按 token 调 `records().length` 全量克隆，主线程严重阻塞。
+    3. `ManagedSessionStore` 每次写入都 `structuredClone(this.state)` + 全量 `JSON.stringify` + 双 `fsyncSync`，首条 `session/prompt` 串行落盘约 7–11 次（且 `connect()` 重复调用 `bindProviderSession` 写盘、`generateTitle` 同步 `beginOperation`）。
+    4. 模型目录无跨会话缓存，每次新建会话均冷启独立 CLI 进程（关联 [BUG-026](#bug-026--托管会话模型目录加载缓慢)）。
+  - 代码修改：
+    - `packages/plugin/src/managed-agent-gateway.ts`：`$events` 打开时从初始 `catalog()` 预填充 `knownSummaries`/`knownSummaryRefs`/`knownRunning`/`knownLastPromptAt`，首次变更仅推真正变化的会话；利用摘要引用相等跳过未变会话序列化；`owns()` 与 `installLiveActivityRoute` 优先调用 `ownsPersistedSession()` 走 O(1) 判定；`session/control` 不再订阅 `catalog()`；`workspace/follow` 去掉打开前多余的初始 `catalog()`；高频目录变更合并为单并发+单待执行刷新。
+    - `packages/plugin/src/managed-session-store/index.ts`：保持 v1 磁盘格式与原子双 `fsyncSync` 落盘语义不变，改为按行 copy-on-write 与 `WeakMap<Row, string>` 缓存未改行 JSON；新增 `rowsById` 索引、`hasSessionId()`、`eventCount()`、`rowRevision()` 与原子批量 `appendEvents(scope, id, inputs, { title })`；`bindProviderSession` 同值幂等短路不重复落盘。
+    - `packages/plugin/src/managed-agent-backend.ts`：实现 `ownsPersistedSession()`；`summary()` 合并为单次事件遍历并按 `(revision, running, imageKey)` 缓存；`emit()`/`rename()`/`flushStream()` 改用 O(1) `eventCount()`；`submitPrompt()` 将 `queue-paused` / `user/message` / fallback `session/title` / `turn/start` / `step/start` 合并为单次原子 `appendEvents` 提交；`connect()` 在连接已就绪且已绑定时短路跳过重复写盘；`generateTitle()` 延后微任务再写操作回执；新增按 `(ownerId, hostId, agentId, workspacePath, profileId, ownerFingerprint)` 严格隔离的 5 分钟模型目录缓存与同键 single-flight，命中缓存后微任务后台预热连接（由 `warmupJobs` 跟踪并在 `close()` 清理）。
+    - `packages/plugin/src/managed-agents/claude-adapter.ts`：`models()` 增加单连接 30s 缓存与 single-flight 去重（`refresh: true` 绕过、失败不缓存）。
+    - `packages/plugin/src/index.ts`：`workspaceSnapshot` 增加 single-flight 与 2s 短缓存，找不到目标工作区或会话时以 `fresh: true` 回源一次避免漏新工作区。
+  - 二轮验证（2026-12-18，Node v26.8.1）：`pnpm --dir packages/plugin check` 通过；新增 8 项回归用例（200 会话首触发仅推新增会话、`ownsPersistedSession` 不触 `catalog`、`session/control` 零 `catalog`、摘要缓存失效、模型目录缓存隔离与阻塞 `open` 下即时命中、`appendEvents` 原子性/去重/冲突拒绝、Claude 单连接模型缓存）。19 个测试文件 285 项全部通过；另跑存储/附件/进程归属 3 文件，22 项通过、2 项失败为既知 Node 26 移除 `--experimental-transform-types` 导致的 `managed-session-store` 子进程锁超时（未验证，不计入通过）。生产构建 `NODE_ENV=production pnpm --dir packages/plugin build` 与 `verify-version-sync` 通过；重打本地包 `packages/plugin/xagent-0.7.1-xagent.19.tgz`，397 个文件，2,674,213 字节，SHA-256 `39fb3d328ffbc4f658cac37faa2c9730e534b0c4f5dcaa55b4d09476e61aa7f5`；包内 `dist/index.js`（6,940,203 字节，SHA-256 `afd44ac5fd5d6f46bcb6aee9bec4629c7f0ed298e9fe22b5afa988bea8ba83db`）与 `dist/client.github.js`（549,993 字节，SHA-256 `7d9b0da49f4d98536f53c5149a6afebf66c540d8de9ebca14f5a775b76f6dde6`）与工作区逐字节一致。未升版、未提交、未发布、未部署，`.tgz` 不入库。
+  - 未覆盖项：无线 relay 真机复测、真实 Codex/Claude CLI 冷启与首轮耗时实测、以及问题 ④ 中移动端“侧边栏底部已连上但聊天页顶部提示连接已断开”的客户端状态源核对（属移动端仓，待 Host 复测后视残留情况再查）。
+- 切对话报「对话同步中断」/「连接已断开」/侧边栏「更新中」约 1 分钟自愈定位与三轮修复（2026-12-19）。用户实装 `39fb3d32…`（本机确认安装位 `dist/index.js` SHA-256 为 `afd44ac5…`）后，在切换不同对话时复现报错「对话同步中断」、标题栏显示「连接已断开」、侧边栏底部仍显示「Relay 中继」且侧边栏显示「更新中」，过约 1 分钟后自动恢复。
+  - 根因实锤（跨 Host 与移动端只读核对）：
+    1. **单连接流数上限 16 撞上移动端 60 秒 `keepAlive`**：Host `packages/protocol/src/index.ts` 将 `MAX_ALPHA_STREAMS_PER_CONNECTION` 设为 `16`（`harness-remote-bridge.ts:574` 超限即抛 `RATE_LIMITED: Too many Harness Remote streams are open.`）。移动端除常驻流（`$events`、`workspace/follow`、`session/control` 等约 5–6 条）外，每次切换对话打开的 `session/follow`（`Xagent-Android/app/lib/state/chat_state.dart:609-623`）和 `workspaceFiles/changes`（`workspace_state.dart:267-269`）在离开会话后仍保活 **60 秒**；快速切换 5–10 个对话或重连瞬间所有保活会话同时重订，立刻撞破 16 条上限。移动端 `tunnel_carrier.dart:997-1015` 将 `RATE_LIMITED` 转为单流错误而不关闭中继隧道，导致聊天页 `streamLost = true`（标题栏「连接已断开」+ 正文「对话同步中断」）、侧边栏底部保持「Relay 中继」、侧边栏因流受限停留「更新中」；**正好 60 秒后**旧会话 `Timer(const Duration(seconds: 60))` 到期释放流，错误自动消失。
+    2. **本机额外发现的隐藏问题**：`login-shell-environment.ts` 的 `zsh -ilc` 在无 TTY 环境下超时后仅发 `SIGTERM` 且未杀进程组，导致每 10 秒泄漏僵尸 `/bin/zsh -ilc` 进程；`managed-agent-backend.ts` 的 `session/follow`、`session/page`、`submitPrompt`、`generateTitle`、`enqueuePrompt` 仍存在全历史 `records()` 读取与拷贝；`managed-agent-gateway.ts` 的 `subscribeCatalog` 刷新遇到瞬时异常会直接关闭整条 `$events` / `workspace/follow` 流。
+  - 代码修改：
+    - `packages/protocol/src/index.ts`、`docs/protocol.md`、`packages/protocol/tests/error-codes.test.ts`、`packages/plugin/src/acp/peer-bridge.ts`、`packages/plugin/src/harness-remote-bridge.ts`：将 `MAX_ALPHA_STREAMS_PER_CONNECTION` 从 `16` 放宽至 `64`（纯 Host 侧上限调整，对既有移动端/桌面客户端 100% 向后兼容）；`acp/peer-bridge.ts` 统一引用共享常量；`harness-remote-bridge.ts` 超限时记录 `warn` 诊断字段（不含敏感内容）。
+    - `packages/plugin/src/managed-session-store/index.ts` & `packages/plugin/src/managed-agent-backend.ts`：新增零克隆只读扫描 `forEachEvent()` 与按 `rowRevision` 缓存的 `sessionMetaCache`，`summary()`、`submitPrompt()`、`generateTitle()`、`enqueuePrompt()`、`queued()`、`selection()`、`launchSelection()` 全部 O(1) 命中、零全历史拷贝；`session/follow` 仅读最后 100 条、`session/page`/`session/history`/`session/events` 仅读目标分页窗口（`recordsRange`）；模型目录缓存升级为 5 分钟新鲜 + 30 分钟 stale-while-revalidate。
+    - `packages/plugin/src/managed-agent-gateway.ts`：`subscribeCatalog` 刷新遇到非鉴权类瞬时异常不再误杀 `$events`/`workspace/follow` 流（鉴权变化仍 fail-closed 关闭）。
+    - `packages/plugin/src/managed-agents/login-shell-environment.ts`：脱离进程组启动、超时 `SIGKILL` 整组防止僵尸进程、交互式 `-ilc` 超时后自动回落 `-lc` 并按指数退避重试。
+    - `packages/plugin/src/index.ts`：`workspaceSnapshot` 短缓存 TTL 调至 5s（未命中目标工作区/会话时仍立即 `fresh: true` 回源）。
+  - 三轮验证（2026-12-19，Node v26.8.1）：`packages/protocol` 构建与 9 文件 104 项全部通过；`pnpm --dir packages/plugin check` 通过；新增 3 项回归用例（64 并发流放行 + 第 65 条拒绝 + 关闭释放复用、`$events` 瞬时刷新异常不断流而鉴权变更关闭、`session/page` 精准分页）；plugin 23 个测试文件 314 项全部通过（`managed-session-store` 2 项 Node 26 子进程锁用例仍属环境限制未验证）。串行生产构建与打包通过，新 `.19` 包 `packages/plugin/xagent-0.7.1-xagent.19.tgz`（2,676,414 字节，SHA-256 `a747b4ef5f86ab3d82edf599a8e1c43869a218409ece6c4b8b50b208dbc31f3d`）；包内 `dist/index.js`（6,944,159 字节，SHA-256 `df409984edc640121e22e4776afb48e1711a319b2dcd5e7fccf00b32dfadd4c2`，已核对含 `MAX_ALPHA_STREAMS_PER_CONNECTION = 64`）与 `dist/client.github.js`（549,993 字节，SHA-256 `7d9b0da49f4d98536f53c5149a6afebf66c540d8de9ebca14f5a775b76f6dde6`）与工作区逐字节一致。
+  - 移动端后续建议（本轮未改移动端）：长期可在 `Xagent-Android` / `Xagent-IOS` 给 `ChatNotifier` 60 秒保活池加 LRU 数量上限（如最多保留 5–8 个后台会话流），与 Host 64 上限双保险。
+- 状态与下一步（2026-12-19）。Host 端三轮修复与自动化完成，待人工验收。卸载旧 `.19`、重启 DSH 后安装新包（核对 SHA-256 `a747b4ef…`），在无线 relay 下重点复测：① 1 分钟内连续快速切换 10–20 个不同对话（含原生 + CC + Codex），确认不再出现「对话同步中断」/「连接已断开」/「更新中」；② 强退 App 重连同步速度与 CC/Codex 标识；③ 切 harness、读模型（首次与第二次）及首条发送速度；④ 回归桌面侧边栏刷新（[BUG-025](#bug-025--手机消息后桌面会话列表不刷新)）。真机通过后再提交、部署与发布。
 - 同源假设（2026-12-16，未证实）。若持续加载发生在模型查询阶段，可能与本轮 [BUG-022](#bug-022--原生模型目录兼容) 的端点迁移同源：手机在拿到 `sessionId` 前请求无会话 ID 的全局目录，命中已移除的 `session/modelCatalog`。该假设须以真机日志区分，不得据此跳过下面第 2、3 步的核对。若确认同源，修复 BUG-022 的端点映射后须回归本任务全部验收项。
 - 创建链路核对（2026-12-16，只读）。沿 `harness-remote-bridge.ts` → `managed-agent-gateway.ts` → `managed-agent-backend.ts` 逐段核对 `managedAgent/create`：
   - 远程桥：`managedAgent/create` 在白名单内（`harness-remote-bridge.ts:167`），不做任何参数变换，原样交给网关。
@@ -336,6 +375,7 @@
 - 现象。桌面 DSH 创建 CC/Codex 托管会话时模型目录加载明显变慢；此前无此现象。与侧边栏回归同批观察，可能同源也可能独立，待区分。
 - **版本澄清（2026-12-17）**。用户自认回退首版后模型加载慢仍复现，但当时安装位指纹核实为修正版 `e5de70d7`（见 BUG-025 版本核实段），那轮"回退后仍慢"**不是有效对照**。同轮完成真首版对照（指纹 `9ded448f` 已装、重启）：**模型加载慢在首版上仍复现，且范围收窄为仅 codex 慢、cc 正常**，据此排除修正版 activity 改动是模型慢的根因——模型慢是独立缺陷，首版即有。用户后续自认复装"修正版"后 codex 仍慢、cc 正常，安装位指纹核实仍为 `9ded448f`（首版，见 BUG-025「版本归属再质疑」段），两轮结论一致：**模型慢与插件版本无关，codex 固有**。此前"cc 也慢"的反馈是修正版观察，可能与侧边栏空白同批的 `$events` 流阻塞有关；首版下 cc 正常。
 - 取证方向。① codex 目录链路：`managedModelCatalog` → `codex-adapter` 的 `models(session)`（`managed-agent-backend.ts:835`），codex 须拉起 `codex app-server` 进程查询目录，进程冷启动是头号嫌疑；用户 `~/.codex/config.toml` 的 `model_catalog_json` 指向 magpie 本地路由（83 条多厂商模型，BUG-019 现象二已调查），目录体量大可能进一步拖慢。cc 走 SDK 内建模型列表，无需外部进程，首版下加载正常，佐证瓶颈在 codex 侧进程/目录而非公共 catalog。② 先记录一次 codex 模型目录加载的 `elapsedMs` 分布，区分 CLI 进程冷启动、目录查询耗时和托管合并（`mergeModels`），再定修法（缓存目录、预热进程或缩短超时）。③ 需现场日志定因，不得凭代码推断。
+- 实施（2026-12-18，随 [TASK-017](#task-017--移动端托管会话入口) 二轮修复一并落地）。`managed-agent-backend.ts` 增加按 `(ownerId, hostId, agentId, workspacePath, profileId, ownerFingerprint)` 严格隔离的 5 分钟模型目录缓存与 single-flight 去重（`refresh: true` 绕过，失败与空目录不缓存），同一工作区/配置下后续新建会话读取模型即时命中缓存并在后台预热连接；`claude-adapter.ts` 同步补单连接 30s 模型缓存。已验证缓存命中不等待冷启、跨工作区/跨账号不共享、刷新绕过缓存；真实 Codex 首次冷启 `elapsedMs` 实测与真机验收待装机复测（包 SHA-256 `39fb3d32…`）。
 - 验收。新建 CC/Codex 托管会话，模型目录在可感知时间内（与原生会话同量级）返回并可切换；加载慢有明确原因与消除记录，不无限转圈。
 
 ### BUG-027 · 手机同步与发送失效

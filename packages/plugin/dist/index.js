@@ -81397,9 +81397,11 @@ import { delimiter } from "node:path";
 var START = "__XAGENT_LOGIN_SHELL_ENV_START__";
 var END = "__XAGENT_LOGIN_SHELL_ENV_END__";
 var SPAWN_TIMEOUT_MS = 5e3;
-var REFRESH_AFTER_MS = 1e4;
+var INITIAL_RETRY_MS = 1e4;
+var MAX_RETRY_MS = 5 * 6e4;
 var last;
 var attemptedAt = -Infinity;
+var failureCount = 0;
 var running;
 function definedEnv(env) {
   return Object.fromEntries(Object.entries(env).filter((entry) => entry[1] !== void 0));
@@ -81408,10 +81410,10 @@ function loginShell() {
   if (process.platform === "win32") return process.env.COMSPEC || "powershell.exe";
   return process.env.SHELL || "/bin/zsh";
 }
-function probeArgs(shell) {
-  if (process.platform !== "win32") return ["-ilc", `printf '\\0${START}\\0'; /usr/bin/env -0; printf '\\0${END}\\0'`];
+function probeArgs(shell, interactive = true) {
+  if (process.platform !== "win32") return [interactive ? "-ilc" : "-lc", `printf '\\0${START}\\0'; /usr/bin/env -0; printf '\\0${END}\\0'`];
   const dump = `$v=@{};[Environment]::GetEnvironmentVariables().GetEnumerator()|ForEach-Object{$v[[string]$_.Key]=[string]$_.Value};[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);[Console]::Write('${START}');[Console]::Write(($v|ConvertTo-Json -Compress));[Console]::Write('${END}')`;
-  return /powershell|pwsh/i.test(shell) ? ["-NoLogo", "-Command", dump] : ["-ilc", `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(dump, "utf16le").toString("base64")}`];
+  return /powershell|pwsh/i.test(shell) ? ["-NoLogo", "-Command", dump] : ["-lc", `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(dump, "utf16le").toString("base64")}`];
 }
 function parse(output3) {
   if (process.platform === "win32") {
@@ -81437,7 +81439,18 @@ function parse(output3) {
   }
   return Object.keys(env).length ? env : null;
 }
-function capture(shell) {
+function terminateTree(child) {
+  try {
+    if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGKILL");
+    else child.kill("SIGKILL");
+  } catch {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+    }
+  }
+}
+function captureOnce(shell, interactive) {
   return new Promise((resolve11) => {
     let settled = false;
     const chunks = [];
@@ -81448,16 +81461,32 @@ function capture(shell) {
         resolve11(value);
       }
     };
-    const child = spawn(shell, probeArgs(shell), { env: definedEnv(process.env), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    const child = spawn(shell, probeArgs(shell, interactive), {
+      env: definedEnv(process.env),
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+      detached: process.platform !== "win32"
+    });
     const timer2 = setTimeout(() => {
-      child.kill();
+      terminateTree(child);
       finish(null);
     }, SPAWN_TIMEOUT_MS);
-    child.stdout.on("data", (chunk) => chunks.push(chunk));
-    child.stdout.on("error", () => finish(null));
+    timer2.unref?.();
+    child.stdout?.on("data", (chunk) => chunks.push(chunk));
+    child.stdout?.on("error", () => finish(null));
     child.on("error", () => finish(null));
     child.on("close", () => finish(parse(Buffer.concat(chunks))));
   });
+}
+var interactiveFailed = false;
+async function capture(shell) {
+  if (process.platform === "win32") return captureOnce(shell, true);
+  if (!interactiveFailed) {
+    const interactive = await captureOnce(shell, true);
+    if (interactive) return interactive;
+    interactiveFailed = true;
+  }
+  return captureOnce(shell, false);
 }
 function unionPath(captured, host) {
   const segments = [captured.PATH, host.PATH].flatMap((value) => value?.split(delimiter) ?? []);
@@ -81471,19 +81500,28 @@ function run() {
     if (running === task) running = void 0;
     if (startedAt >= attemptedAt) {
       attemptedAt = startedAt;
-      if (result.status === "captured" || last?.status !== "captured") last = result;
+      if (result.status === "captured") {
+        failureCount = 0;
+        last = result;
+      } else {
+        failureCount = Math.min(failureCount + 1, 6);
+        if (last?.status !== "captured") last = result;
+      }
     }
     return result;
   });
   running = task;
   return task;
 }
+function retryDelayMs() {
+  return Math.min(MAX_RETRY_MS, INITIAL_RETRY_MS * Math.pow(2, Math.max(0, failureCount - 1)));
+}
 function loginShellEnvironmentSync() {
   if (!last) {
     void run();
     return definedEnv(process.env);
   }
-  if (Date.now() - attemptedAt >= REFRESH_AFTER_MS && !running && last.status !== "captured") void run();
+  if (Date.now() - attemptedAt >= retryDelayMs() && !running && last.status !== "captured") void run();
   return last.env;
 }
 function refreshLoginShellEnvironment() {
@@ -122478,7 +122516,7 @@ var TRANSFER_IDLE_MS = 2 * 6e4;
 var MAX_RPC_TEXT_INPUT_BYTES = 64 * 1024;
 var MAX_FILEVIEWER_RANGE_BYTES = 512 * 1024;
 var MIN_REPLAY_WINDOW_MS = 15 * 6e4;
-var MAX_ALPHA_STREAMS_PER_CONNECTION = 16;
+var MAX_ALPHA_STREAMS_PER_CONNECTION = 64;
 var ACP_TOOL_CALL_ENDPOINTS = [
   "workspaceFiles/list",
   "workspaceFiles/stat",
@@ -125028,6 +125066,8 @@ var orchestrationCreateSchema = external_exports.object({ id: slug.optional(), w
 var orchestrationGetSchema = external_exports.object({ runId: id2, sinceSeq: external_exports.number().int().nonnegative().optional() }).strict();
 var orchestrationGateSchema = external_exports.object({ runId: id2, taskId: id2, approve: external_exports.boolean() }).strict();
 var orchestrationCancelSchema = external_exports.object({ runId: id2 }).strict();
+var MODEL_CATALOG_FRESH_MS = 5 * 6e4;
+var MODEL_CATALOG_STALE_MS = 30 * 6e4;
 function liveActivitySource(agentId) {
   if (agentId === "claude" || agentId === "claude-code") return "claude";
   if (agentId === "codex") return "codex";
@@ -125095,6 +125135,11 @@ var ManagedAgentBackend = class {
     return typeof deviceId === "string" && deviceId !== "" ? deviceId : void 0;
   };
   titleJobs = /* @__PURE__ */ new Set();
+  warmupJobs = /* @__PURE__ */ new Set();
+  metaCache = /* @__PURE__ */ new Map();
+  summaryCache = /* @__PURE__ */ new Map();
+  modelCatalogCache = /* @__PURE__ */ new Map();
+  modelCatalogFlights = /* @__PURE__ */ new Map();
   get attachments() {
     return typeof this.attachmentSource === "function" ? this.attachmentSource() : this.attachmentSource;
   }
@@ -125192,6 +125237,12 @@ var ManagedAgentBackend = class {
   ownsSession(sessionId) {
     return this.sessions.has(sessionId);
   }
+  async ownsPersistedSession(sessionId, signal) {
+    if (this.sessions.has(sessionId)) return true;
+    if (!this.store.hasSessionId(sessionId)) return false;
+    await this.visible(signal);
+    return this.sessions.has(sessionId);
+  }
   subscribeCatalog(callback) {
     if (this.closedSignal.signal.aborted) return () => {
     };
@@ -125202,6 +125253,10 @@ var ManagedAgentBackend = class {
       if (key === this.publishedPrincipal) return;
       this.publishedPrincipal = key;
       this.sessions.clear();
+      this.metaCache.clear();
+      this.summaryCache.clear();
+      this.modelCatalogCache.clear();
+      this.modelCatalogFlights.clear();
       void this.orchestration.cancelAll();
       for (const listener of this.listeners) listener();
     }, 1e3);
@@ -125225,34 +125280,43 @@ var ManagedAgentBackend = class {
     const current = this.principal();
     if (!current || current.ownerId !== expected.ownerId || current.hostId !== expected.hostId) throw new Error("MANAGED_AUTH_CHANGED");
   }
-  async visible(signal) {
+  async visible(signal, options) {
     const current = this.principal();
     if (!current) {
       this.sessions.clear();
+      this.metaCache.clear();
+      this.summaryCache.clear();
       return [];
     }
     const expected = { ...current };
-    const workspaces = await this.workspaces(signal);
+    const workspaces = await this.workspaces(signal, options);
     this.assertPrincipal(expected, signal);
     const rows = workspaces.flatMap((workspace2) => this.store.listSessions({ ...expected, workspaceId: workspace2.workspaceId }).filter((session3) => session3.workspacePath === workspace2.path));
     this.sessions.clear();
     for (const row4 of rows) this.sessions.set(row4.id, row4);
+    for (const id9 of this.summaryCache.keys()) if (!this.sessions.has(id9)) this.summaryCache.delete(id9);
+    for (const id9 of this.metaCache.keys()) if (!this.sessions.has(id9)) this.metaCache.delete(id9);
     return rows;
   }
   async catalog(signal) {
     return (await this.visible(signal)).map((session3) => ({ sessionId: session3.id, workspaceId: session3.workspaceId, agentId: session3.agentId, archived: session3.archived === true, summary: this.summary(session3) }));
   }
   async requireSession(sessionId, signal) {
-    const session3 = (await this.visible(signal)).find((item) => item.id === sessionId);
+    let session3 = (await this.visible(signal)).find((item) => item.id === sessionId);
+    if (!session3 && this.store.hasSessionId(sessionId)) {
+      session3 = (await this.visible(signal, { fresh: true })).find((item) => item.id === sessionId);
+    }
     if (!session3) throw new Error("MANAGED_SESSION_NOT_FOUND");
     this.assertPrincipal(session3, signal);
     return session3;
   }
-  records(session3) {
+  recordsRange(session3, startSeq, count) {
+    if (count <= 0) return [];
     const result = [];
-    let cursor3 = 0;
-    for (; ; ) {
-      const page = this.store.readEvents(session3, session3.id, cursor3, 1e3);
+    let cursor3 = Math.max(0, startSeq);
+    let remaining = count;
+    while (remaining > 0) {
+      const page = this.store.readEvents(session3, session3.id, cursor3, Math.min(remaining, 1e3));
       for (const item of page.events) {
         const payload = item.payload;
         result.push({ type: "event", event: {
@@ -125263,34 +125327,123 @@ var ManagedAgentBackend = class {
           ...["user/message", "assistant/message", "tool/result"].includes(payload.type) ? { surfaceOp: "append" } : {}
         } });
       }
-      if (!page.hasMore) break;
+      remaining -= page.events.length;
+      if (!page.hasMore || page.events.length === 0) break;
       cursor3 = page.nextSequence;
     }
     return result;
   }
-  summary(session3) {
-    const records = this.records(session3);
-    const selected = this.selection(session3);
-    const prompts = records.filter((record16) => record16.event.type === "user/message");
-    const blank = prompts.length === 0;
-    const title = session3.title === "New conversation" && !records.some((record16) => record16.event.type === "session/title") ? this.promptTitle(prompts[0]?.event.data) ?? session3.title : session3.title;
+  sessionMeta(session3) {
+    const revision = this.store.rowRevision(session3, session3.id);
+    const cached3 = this.metaCache.get(session3.id);
+    if (cached3 && cached3.revision === revision) return cached3.meta;
+    let eventCount = 0;
+    let turnCount = 0;
+    let promptCount = 0;
+    let firstPrompt;
+    let lastPromptAt = null;
+    let hasTitleEvent = false;
+    let lastTitle;
+    let hasQueuePaused = false;
+    let lastQueuePaused = false;
+    let hasLaunchEvent = false;
+    let launch = { profileId: "host" };
+    let selection;
+    const queuedMap = /* @__PURE__ */ new Map();
+    this.store.forEachEvent(session3, session3.id, (item) => {
+      eventCount += 1;
+      const seq = item.sequence - 1;
+      const payload = item.payload;
+      const type = payload.type;
+      const data2 = payload.data;
+      if (type === "user/message") {
+        promptCount += 1;
+        if (firstPrompt === void 0) firstPrompt = { seq, data: data2 };
+        lastPromptAt = item.createdAt;
+      } else if (type === "turn/start") {
+        turnCount += 1;
+      } else if (type === "session/title") {
+        hasTitleEvent = true;
+        const source = data2?.source;
+        lastTitle = { seq, ...typeof source?.kind === "string" ? { sourceKind: source.kind } : {} };
+      } else if (type === "managed/queue-paused") {
+        hasQueuePaused = true;
+        lastQueuePaused = data2?.paused === true;
+      } else if (type === "managed/launch") {
+        hasLaunchEvent = true;
+        launch = data2;
+      } else if (type === "model/selection") {
+        selection = data2;
+      } else if (type === "managed/queued") {
+        const value = data2;
+        queuedMap.set(value.requestId, { ...value, content: structuredClone(value.content), state: "queued" });
+      } else if (type === "managed/queue-status") {
+        const value = data2;
+        const existing = queuedMap.get(value.requestId);
+        if (existing) existing.state = value.state;
+      } else if (type === "managed/queue-edit") {
+        const value = data2;
+        const existing = queuedMap.get(value.requestId);
+        if (existing) existing.content = structuredClone(value.content);
+      }
+    });
+    const meta5 = {
+      eventCount,
+      turnCount,
+      promptCount,
+      ...firstPrompt ? { firstPrompt } : {},
+      lastPromptAt,
+      hasTitleEvent,
+      ...lastTitle ? { lastTitle } : {},
+      hasQueuePaused,
+      lastQueuePaused,
+      hasLaunchEvent,
+      launch,
+      ...selection ? { selection } : {},
+      queued: [...queuedMap.values()]
+    };
+    this.metaCache.set(session3.id, { revision, meta: meta5 });
+    return meta5;
+  }
+  imageIdentityKey(agentId) {
+    const definition = this.runtime.registry.definition(agentId);
+    const limits = definition?.capabilities.imagePrompts ? this.attachments?.imageLimits : void 0;
+    return limits === void 0 ? "" : `${limits.maxImagesPerMessage}:${limits.maxImageBytes}:${limits.maxMessageImageBytes}:${limits.mediaTypes.join(",")}`;
+  }
+  buildSummary(session3, running2) {
+    const meta5 = this.sessionMeta(session3);
+    const selected = meta5.selection;
+    const blank = meta5.promptCount === 0;
+    const title = session3.title === "New conversation" && !meta5.hasTitleEvent ? this.promptTitle(meta5.firstPrompt?.data) ?? session3.title : session3.title;
     return {
       sessionId: session3.id,
       updatedAt: session3.updatedAt,
       cwd: session3.workspacePath,
       agentAvailable: true,
       formatStatus: "current",
-      running: this.busy.has(session3.id),
+      running: running2,
       blank,
       agentId: session3.agentId,
-      projections: { kind: "sequenced", asOfSeq: records.length - 1, values: {
-        inbox: { "next-turn": this.queued(session3).filter((item) => item.state === "queued").map((item) => this.queueMessage(item)), "next-step": [] },
+      projections: { kind: "sequenced", asOfSeq: meta5.eventCount - 1, values: {
+        inbox: { "next-turn": meta5.queued.filter((item) => item.state === "queued").map((item) => this.queueMessage(item)), "next-step": [] },
         title,
         managedAgent: this.agentIdentity(session3.agentId),
         modelSelection: { lastUsed: selected ?? null, next: selected ?? null },
-        sessionListMetadata: { blank, lastPromptAt: prompts.at(-1)?.event.time ?? null }
+        sessionListMetadata: { blank, lastPromptAt: meta5.lastPromptAt }
       } }
     };
+  }
+  summary(session3) {
+    const revision = this.store.rowRevision(session3, session3.id);
+    const running2 = this.busy.has(session3.id);
+    const imageKey = this.imageIdentityKey(session3.agentId);
+    const cached3 = this.summaryCache.get(session3.id);
+    if (cached3 && cached3.revision === revision && cached3.running === running2 && cached3.imageKey === imageKey) {
+      return cached3.summary;
+    }
+    const summary3 = this.buildSummary(session3, running2);
+    this.summaryCache.set(session3.id, { revision, running: running2, imageKey, summary: summary3 });
+    return summary3;
   }
   /** Transport capabilities describe implemented endpoints, not Orca adapter aspirations.
    * Registration alone does not prove a CLI is installed or its credentials work. */
@@ -125354,22 +125507,35 @@ var ManagedAgentBackend = class {
       if (admission.receipt.status === "failed") throw new Error("MANAGED_SEND_REJECTED");
       throw new Error("MANAGED_SEND_OUTCOME_UNKNOWN");
     }
-    if (!this.queuePumps.has(session3.id) && this.records(session3).some((record16) => record16.event.type === "managed/queue-paused")) this.append(session3, "managed/queue-paused", { paused: false });
+    const meta5 = this.sessionMeta(session3);
+    const needsUnpause = !this.queuePumps.has(session3.id) && meta5.hasQueuePaused;
+    const turn = meta5.turnCount + 1;
     this.busy.add(session3.id);
     this.liveStart(session3, initiator);
-    const turn = this.records(session3).filter((item) => item.event.type === "turn/start").length + 1;
     this.turns.set(session3.id, turn);
     this.steps.set(session3.id, 1);
     this.stream(session3);
-    this.append(session3, "user/message", { id: requestId, role: "user", content: blocks, source: { kind: "user", rpcId: requestId } }, `user:${requestId}`);
-    const records = this.records(session3);
-    if (session3.title === "New conversation" && !records.some((record16) => record16.event.type === "session/title")) {
-      const first2 = records.find((record16) => record16.event.type === "user/message");
-      const title = this.promptTitle(first2?.event.data);
-      if (title && first2) this.rename(session3, title, "fallback", [first2.event.seq]);
+    const turnBatch = [];
+    if (needsUnpause) {
+      turnBatch.push({ eventId: randomUUID4(), type: "native", payload: JSON.parse(JSON.stringify({ type: "managed/queue-paused", data: { paused: false } })) });
     }
-    this.append(session3, "turn/start", { turn });
-    this.append(session3, "step/start", { turn, step: this.steps.get(session3.id) ?? 1 });
+    const userMessageSeq = meta5.eventCount + turnBatch.length;
+    const userMessageData = { id: requestId, role: "user", content: blocks, source: { kind: "user", rpcId: requestId } };
+    turnBatch.push({ eventId: `user:${requestId}`, type: "native", payload: JSON.parse(JSON.stringify({ type: "user/message", data: userMessageData })) });
+    let fallbackTitle;
+    if (session3.title === "New conversation" && !meta5.hasTitleEvent) {
+      const firstPrompt = meta5.firstPrompt;
+      const title = this.promptTitle(firstPrompt ? firstPrompt.data : userMessageData);
+      if (title) {
+        fallbackTitle = title;
+        const firstSeq = firstPrompt ? firstPrompt.seq : userMessageSeq;
+        turnBatch.push({ eventId: randomUUID4(), type: "native", payload: JSON.parse(JSON.stringify({ type: "session/title", data: { title, source: { kind: "fallback" }, messageSeqs: [firstSeq] } })) });
+      }
+    }
+    turnBatch.push({ eventId: randomUUID4(), type: "native", payload: JSON.parse(JSON.stringify({ type: "turn/start", data: { turn } })) });
+    turnBatch.push({ eventId: randomUUID4(), type: "native", payload: JSON.parse(JSON.stringify({ type: "step/start", data: { turn, step: this.steps.get(session3.id) ?? 1 } })) });
+    this.store.appendEvents(session3, session3.id, turnBatch, fallbackTitle ? { title: fallbackTitle } : void 0);
+    if (fallbackTitle) session3 = { ...session3, title: fallbackTitle };
     let dispatched = false;
     try {
       const connection = await this.connect(session3);
@@ -125444,30 +125610,47 @@ var ManagedAgentBackend = class {
     return characters.length > 72 ? characters.slice(0, 71).join("") + "\u2026" : text;
   }
   rename(session3, title, source, messageSeqs = []) {
-    this.store.renameSession(session3, session3.id, title);
-    this.append(session3, "session/title", { title, source: source === "provider" ? { kind: source, provider: session3.agentId } : { kind: source }, messageSeqs });
-    return this.records(session3).at(-1).event.seq;
+    this.store.appendEvents(session3, session3.id, [{
+      eventId: randomUUID4(),
+      type: "native",
+      payload: JSON.parse(JSON.stringify({ type: "session/title", data: { title, source: source === "provider" ? { kind: source, provider: session3.agentId } : { kind: source }, messageSeqs } }))
+    }], { title });
+    return this.store.eventCount(session3, session3.id) - 1;
   }
   generateTitle(session3, model) {
     const generate = this.services.generateTitle;
     if (!generate || this.closedSignal.signal.aborted) return;
-    const records = this.records(session3);
-    const prompts = records.filter((record16) => record16.event.type === "user/message");
-    const previous = records.filter((record16) => record16.event.type === "session/title").at(-1);
-    if (prompts.length !== 1 || previous?.event.data?.source?.kind !== "fallback") return;
+    const meta5 = this.sessionMeta(session3);
+    if (meta5.promptCount !== 1 || !meta5.firstPrompt || meta5.lastTitle?.sourceKind !== "fallback") return;
+    const previousTitleSeq = meta5.lastTitle.seq;
+    const firstPromptSeq = meta5.firstPrompt.seq;
     const operationId2 = "automatic-title-v1";
     if (this.store.getOperation(session3, session3.id, operationId2)) return;
-    this.store.beginOperation(session3, session3.id, { operationId: operationId2, kind: "title", input: { messageSeq: prompts[0].event.seq } });
-    const content = prompts[0].event.data.content.map((block) => block.text ?? "").join("\n").slice(0, 8e3);
+    const content = meta5.firstPrompt.data.content.map((block) => block.text ?? "").join("\n").slice(0, 8e3);
     const job = (async () => {
+      await Promise.resolve();
+      if (this.closedSignal.signal.aborted) return;
       try {
-        const title = await generate({ environment: this.services.launches?.resolve({ sessionId: session3.id, agent: session3.agentId, workspacePath: session3.workspacePath, selection: this.launchSelection(session3), previousFingerprint: this.launchSelection(session3).ownerFingerprint }).environment(), agent: session3.agentId, cwd: session3.workspacePath, text: content, model, signal: this.closedSignal.signal });
         this.assertPrincipal(session3, this.closedSignal.signal);
-        const latest = this.records(session3).filter((record16) => record16.event.type === "session/title").at(-1);
-        if (latest?.event.seq === previous?.event.seq && title.trim()) this.rename(session3, Array.from(title.trim()).slice(0, 72).join(""), "provider", [prompts[0].event.seq]);
+        const admission = this.store.beginOperation(session3, session3.id, { operationId: operationId2, kind: "title", input: { messageSeq: firstPromptSeq } });
+        if (!admission.execute) return;
+      } catch {
+        return;
+      }
+      try {
+        const launch = this.launchSelection(session3);
+        const title = await generate({ environment: this.services.launches?.resolve({ sessionId: session3.id, agent: session3.agentId, workspacePath: session3.workspacePath, selection: launch, previousFingerprint: launch.ownerFingerprint }).environment(), agent: session3.agentId, cwd: session3.workspacePath, text: content, model, signal: this.closedSignal.signal });
+        this.assertPrincipal(session3, this.closedSignal.signal);
+        const latestTitle = this.sessionMeta(session3).lastTitle;
+        if (latestTitle?.seq === previousTitleSeq && title.trim()) this.rename(session3, Array.from(title.trim()).slice(0, 72).join(""), "provider", [firstPromptSeq]);
         this.store.completeOperation(session3, session3.id, operationId2, "completed", { generated: true });
       } catch {
-        this.store.completeOperation(session3, session3.id, operationId2, "failed", { code: "MANAGED_TITLE_UNAVAILABLE" });
+        if (!this.closedSignal.signal.aborted) {
+          try {
+            this.store.completeOperation(session3, session3.id, operationId2, "failed", { code: "MANAGED_TITLE_UNAVAILABLE" });
+          } catch {
+          }
+        }
       }
     })();
     this.titleJobs.add(job);
@@ -125485,7 +125668,7 @@ var ManagedAgentBackend = class {
         event.type.startsWith("text") ? "text" : "reasoning",
         event.text,
         event.type === "text" || event.type === "reasoning",
-        this.records(session3).length - 1,
+        this.store.eventCount(session3, session3.id) - 1,
         turn,
         this.steps.get(session3.id) ?? 1
       );
@@ -125579,7 +125762,7 @@ var ManagedAgentBackend = class {
         content,
         source: { kind: "model", provider: session3.agentId, model: this.selection(session3)?.model ?? session3.agentId }
       } });
-      return this.records(session3).length - 1;
+      return this.store.eventCount(session3, session3.id) - 1;
     });
     if (flushed && nextStep) {
       this.append(session3, "step/end", { turn, step });
@@ -125605,9 +125788,17 @@ var ManagedAgentBackend = class {
     }
   }
   async connect(session3) {
+    if (this.closedSignal.signal.aborted) throw new Error("MANAGED_BACKEND_CLOSED");
     session3 = this.store.getSession(session3, session3.id);
     const prior = this.opening.get(session3.id);
     if (prior) return prior;
+    if (session3.providerSessionId && this.runtime.status(session3.id).state === "ready") {
+      this.assertPrincipal(session3);
+      try {
+        return await this.runtime.connection(session3.id);
+      } catch {
+      }
+    }
     const operation = (async () => {
       let launch = this.launchSelection(session3);
       const plan = this.services.launches?.resolve({ sessionId: session3.id, agent: session3.agentId, workspacePath: session3.workspacePath, selection: launch, previousFingerprint: launch.ownerFingerprint });
@@ -125637,9 +125828,10 @@ var ManagedAgentBackend = class {
           ...session3.providerSessionId ? { providerSessionId: session3.providerSessionId } : {}
         }, (event) => this.emit(session3, event));
       } catch (error123) {
-        if (!session3.providerSessionId && error123.cleanupConfirmed) this.store.completeOperation(session3, session3.id, createId, "failed", { code: "MANAGED_START_CLEAN_FAILURE" });
+        if (!this.closedSignal.signal.aborted && !session3.providerSessionId && error123.cleanupConfirmed) this.store.completeOperation(session3, session3.id, createId, "failed", { code: "MANAGED_START_CLEAN_FAILURE" });
         throw error123;
       }
+      if (this.closedSignal.signal.aborted) throw new Error("MANAGED_BACKEND_CLOSED");
       this.store.bindProviderSession(session3, session3.id, connection.providerSessionId);
       if (!session3.providerSessionId) this.store.completeOperation(session3, session3.id, createId, "completed", { providerSessionId: connection.providerSessionId });
       return connection;
@@ -125650,6 +125842,20 @@ var ManagedAgentBackend = class {
     } finally {
       this.opening.delete(session3.id);
     }
+  }
+  scheduleWarmConnect(session3) {
+    if (this.closedSignal.signal.aborted || this.opening.has(session3.id) || this.runtime.status(session3.id).state !== "absent") return;
+    const job = (async () => {
+      await Promise.resolve();
+      if (this.closedSignal.signal.aborted) return;
+      try {
+        this.assertPrincipal(session3, this.closedSignal.signal);
+        await this.connect(session3);
+      } catch {
+      }
+    })();
+    this.warmupJobs.add(job);
+    void job.finally(() => this.warmupJobs.delete(job)).catch(() => void 0);
   }
   async invoke(request) {
     const response = await this.dispatch(`${request.namespace}/${request.method}`, { args: request.args }, request.signal ?? new AbortController().signal, request.peer);
@@ -125698,6 +125904,9 @@ var ManagedAgentBackend = class {
       let directory;
       try {
         directory = await this.workspaces(signal);
+        if (!directory.some((item) => item.workspaceId === input5.workspaceId)) {
+          directory = await this.workspaces(signal, { fresh: true });
+        }
       } catch (error123) {
         this.logger?.warn("managedAgent/create workspace lookup failed", {
           at: (/* @__PURE__ */ new Date()).toISOString(),
@@ -125718,9 +125927,9 @@ var ManagedAgentBackend = class {
       const profileId = input5.profileId ?? "host";
       if (!(this.services.launches?.options(input5.agentId) ?? [{ id: "host" }]).some((profile2) => profile2.id === profileId)) throw new Error("MANAGED_PROFILE_UNAVAILABLE");
       const session4 = this.store.createSession(expected, { ...input5, providerId: input5.agentId, workspacePath: workspace2.path });
-      const priorLaunch = this.launchSelection(session4);
-      if (this.records(session4).some((record16) => record16.event.type === "managed/launch") && priorLaunch.profileId !== profileId) throw new Error("MANAGED_OPERATION_CONFLICT");
-      if (!this.records(session4).some((record16) => record16.event.type === "managed/launch")) this.append(session4, "managed/launch", { profileId }, "initial-launch");
+      const meta5 = this.sessionMeta(session4);
+      if (meta5.hasLaunchEvent && meta5.launch.profileId !== profileId) throw new Error("MANAGED_OPERATION_CONFLICT");
+      if (!meta5.hasLaunchEvent) this.append(session4, "managed/launch", { profileId }, "initial-launch");
       this.sessions.set(session4.id, session4);
       for (const callback of this.listeners) callback();
       this.logger?.debug("managedAgent/create result", {
@@ -125906,7 +126115,7 @@ var ManagedAgentBackend = class {
       });
       let catalog2;
       try {
-        catalog2 = await this.models(session3, request.refresh === true);
+        catalog2 = await this.models(session3, request.refresh === true, true);
       } catch (error123) {
         this.logger?.warn("managed models query failed", {
           at: (/* @__PURE__ */ new Date()).toISOString(),
@@ -125959,12 +126168,14 @@ var ManagedAgentBackend = class {
       }
     }
     if (endpoint === "session/history" || endpoint === "session/page" || endpoint === "session/events") {
-      const records = this.records(session3);
-      const through = request.throughSeq === void 0 ? records.length - 1 : external_exports.number().int().min(-1).parse(request.throughSeq);
-      const before = request.beforeSeq === void 0 ? records.length : external_exports.number().int().nonnegative().parse(request.beforeSeq);
+      const total = this.store.eventCount(session3, session3.id);
+      const through = request.throughSeq === void 0 ? total - 1 : external_exports.number().int().min(-1).parse(request.throughSeq);
+      const before = request.beforeSeq === void 0 ? total : external_exports.number().int().nonnegative().parse(request.beforeSeq);
       const limit = request.maxMessages === void 0 ? 50 : external_exports.number().int().positive().max(1e3).parse(request.maxMessages);
-      const slice = records.filter((record16) => record16.event.seq <= through && record16.event.seq < before).slice(-limit);
-      return { header: this.header(session3), records: slice, cursor: Math.min(through, records.length - 1), hasMore: (slice[0]?.event.seq ?? 0) > 0 };
+      const endExclusive = Math.max(0, Math.min(through + 1, before, total));
+      const start = Math.max(0, endExclusive - limit);
+      const slice = this.recordsRange(session3, start, endExclusive - start);
+      return { header: this.header(session3), records: slice, cursor: Math.min(through, total - 1), hasMore: (slice[0]?.event.seq ?? 0) > 0 };
     }
     throw new Error("MANAGED_METHOD_NOT_SUPPORTED");
   }
@@ -125999,33 +126210,28 @@ var ManagedAgentBackend = class {
     throw new Error("MANAGED_METHOD_NOT_SUPPORTED");
   }
   queued(session3) {
-    const items = /* @__PURE__ */ new Map();
-    for (const { event } of this.records(session3)) {
-      const value = event.data;
-      if (event.type === "managed/queued") items.set(value.requestId, { ...value, state: "queued" });
-      if (event.type === "managed/queue-status" && items.has(value.requestId)) items.get(value.requestId).state = value.state;
-      if (event.type === "managed/queue-edit" && items.has(value.requestId)) items.get(value.requestId).content = value.content;
-    }
-    return [...items.values()];
+    return this.sessionMeta(session3).queued;
   }
   queueMessage(item) {
     return { id: item.requestId, role: "user", content: item.content, source: { kind: "user", rpcId: item.requestId } };
   }
   queuePaused(session3) {
-    const record16 = this.records(session3).filter((item) => item.event.type === "managed/queue-paused").at(-1);
-    return !this.streams.has(session3.id) || record16?.event.data?.paused === true;
+    return !this.streams.has(session3.id) || this.sessionMeta(session3).lastQueuePaused;
   }
   enqueuePrompt(session3, input5, initiator = "unknown") {
-    const existing = this.records(session3).find((item) => item.event.type === "managed/queued" && item.event.data.requestId === input5.requestId);
+    const queuedItems = this.queued(session3);
+    const existing = queuedItems.find((item) => item.requestId === input5.requestId);
     if (existing) {
-      if (JSON.stringify(existing.event.data.content) !== JSON.stringify(input5.content)) throw new Error("MANAGED_OPERATION_CONFLICT");
+      if (JSON.stringify(existing.content) !== JSON.stringify(input5.content)) throw new Error("MANAGED_OPERATION_CONFLICT");
       return { accepted: true, queued: true };
     }
-    if (this.queued(session3).filter((item) => ["queued", "dispatching", "unknown"].includes(item.state)).length >= 20) throw new Error("MANAGED_QUEUE_FULL");
+    if (queuedItems.filter((item) => ["queued", "dispatching", "unknown"].includes(item.state)).length >= 20) throw new Error("MANAGED_QUEUE_FULL");
     if (this.store.getOperation(session3, session3.id, input5.requestId)) throw new Error("MANAGED_OPERATION_CONFLICT");
-    const index = this.queued(session3).filter((item) => item.state === "queued").length;
-    this.append(session3, "managed/queued", { requestId: input5.requestId, content: input5.content, initiator }, `queued:${createHash3("sha256").update(input5.requestId).digest("hex")}`);
-    this.append(session3, "agent/inbox/spliced", { target: "next-turn", start: index, removedCount: 0, inserted: [this.queueMessage(input5)] });
+    const index = queuedItems.filter((item) => item.state === "queued").length;
+    this.store.appendEvents(session3, session3.id, [
+      { eventId: `queued:${createHash3("sha256").update(input5.requestId).digest("hex")}`, type: "native", payload: JSON.parse(JSON.stringify({ type: "managed/queued", data: { requestId: input5.requestId, content: input5.content, initiator } })) },
+      { eventId: randomUUID4(), type: "native", payload: JSON.parse(JSON.stringify({ type: "agent/inbox/spliced", data: { target: "next-turn", start: index, removedCount: 0, inserted: [this.queueMessage(input5)] } })) }
+    ]);
     if (!this.busy.has(session3.id)) this.scheduleQueue(session3);
     return { accepted: true, queued: true };
   }
@@ -126069,18 +126275,24 @@ var ManagedAgentBackend = class {
     }
   }
   launchSelection(session3) {
-    return this.records(session3).filter((item) => item.event.type === "managed/launch").at(-1)?.event.data ?? { profileId: "host" };
+    return this.sessionMeta(session3).launch;
   }
   selection(session3) {
-    return this.records(session3).reverse().find((record16) => record16.event.type === "model/selection")?.event.data;
+    return this.sessionMeta(session3).selection;
   }
-  async models(session3, refresh = false) {
-    const connection = await this.connect(session3);
-    const raw = await connection.models?.({ refresh });
-    const principal = this.principal();
-    if (!principal || principal.ownerId !== session3.ownerId || principal.hostId !== session3.hostId) throw new Error("MANAGED_AUTH_CHANGED");
-    const actualDefault = connection.defaultModel;
-    if (!this.selection(session3) && actualDefault) this.append(session3, "model/selection", { provider: session3.agentId, ...actualDefault });
+  modelCacheKey(session3) {
+    const launch = this.launchSelection(session3);
+    const plan = this.services.launches?.resolve({
+      sessionId: session3.id,
+      agent: session3.agentId,
+      workspacePath: session3.workspacePath,
+      selection: launch,
+      previousFingerprint: launch.ownerFingerprint
+    });
+    const fingerprint4 = launch.ownerFingerprint ?? plan?.ownerFingerprint ?? "";
+    return JSON.stringify([session3.ownerId, session3.hostId, session3.agentId, session3.workspacePath, launch.profileId, fingerprint4]);
+  }
+  parseModelGroups(agentId, raw) {
     const response = raw;
     const values = Array.isArray(raw) ? raw : Array.isArray(response?.data) ? response.data : [];
     const models = [];
@@ -126103,7 +126315,67 @@ var ManagedAgentBackend = class {
         ...efforts.length ? { reasoning: { efforts, ...defaultEffort ? { defaultEffort } : {} } } : {}
       });
     }
-    return { groups: models.length ? [{ id: session3.agentId, name: session3.agentId, models }] : [], failures: [] };
+    return models.length ? [{ id: agentId, name: agentId, models }] : [];
+  }
+  async models(session3, refresh = false, warmOnHit = false) {
+    const cacheKey = this.modelCacheKey(session3);
+    const now = performance.now();
+    if (!refresh) {
+      const cached3 = this.modelCatalogCache.get(cacheKey);
+      if (cached3 && now < cached3.staleUntil) {
+        this.assertPrincipal(session3);
+        if (!this.selection(session3) && cached3.defaultModel) {
+          this.append(session3, "model/selection", { provider: session3.agentId, ...cached3.defaultModel });
+        }
+        if (warmOnHit) this.scheduleWarmConnect(session3);
+        if (now >= cached3.freshUntil && !this.modelCatalogFlights.has(cacheKey) && !this.closedSignal.signal.aborted) {
+          const revalidate = this.models(session3, true, false).then(() => void 0, () => void 0);
+          this.warmupJobs.add(revalidate);
+          void revalidate.finally(() => this.warmupJobs.delete(revalidate));
+        }
+        return { groups: structuredClone(cached3.groups), failures: [] };
+      }
+      const inFlight = this.modelCatalogFlights.get(cacheKey);
+      if (inFlight) {
+        const result = await inFlight;
+        this.assertPrincipal(session3);
+        if (!this.selection(session3) && result.defaultModel) {
+          this.append(session3, "model/selection", { provider: session3.agentId, ...result.defaultModel });
+        }
+        if (warmOnHit) this.scheduleWarmConnect(session3);
+        return { groups: structuredClone(result.groups), failures: [] };
+      }
+    }
+    const flight = (async () => {
+      const connection = await this.connect(session3);
+      const raw = await connection.models?.({ refresh });
+      const principal2 = this.principal();
+      if (!principal2 || principal2.ownerId !== session3.ownerId || principal2.hostId !== session3.hostId) throw new Error("MANAGED_AUTH_CHANGED");
+      const actualDefault = connection.defaultModel;
+      const groups = this.parseModelGroups(session3.agentId, raw);
+      const settledAt = performance.now();
+      const entry2 = {
+        groups,
+        ...actualDefault ? { defaultModel: { ...actualDefault } } : {},
+        freshUntil: settledAt + MODEL_CATALOG_FRESH_MS,
+        staleUntil: settledAt + MODEL_CATALOG_STALE_MS
+      };
+      if (groups.length > 0) this.modelCatalogCache.set(cacheKey, entry2);
+      return entry2;
+    })();
+    if (!refresh) {
+      this.modelCatalogFlights.set(cacheKey, flight);
+      void flight.finally(() => {
+        if (this.modelCatalogFlights.get(cacheKey) === flight) this.modelCatalogFlights.delete(cacheKey);
+      }).catch(() => void 0);
+    }
+    const entry = await flight;
+    const principal = this.principal();
+    if (!principal || principal.ownerId !== session3.ownerId || principal.hostId !== session3.hostId) throw new Error("MANAGED_AUTH_CHANGED");
+    if (!this.selection(session3) && entry.defaultModel) {
+      this.append(session3, "model/selection", { provider: session3.agentId, ...entry.defaultModel });
+    }
+    return { groups: structuredClone(entry.groups), failures: [] };
   }
   async managedModelCatalog(signal) {
     signal.throwIfAborted();
@@ -126145,13 +126417,15 @@ var ManagedAgentBackend = class {
     const session3 = await this.requireSession(id2.parse(request.sessionId ?? address2?.sessionId ?? address2?.id), signal);
     if (endpoint !== "session/follow") throw new Error("MANAGED_STREAM_NOT_SUPPORTED");
     this.assertPrincipal(session3, signal);
-    const records = this.records(session3);
+    const total = this.store.eventCount(session3, session3.id);
+    const start = Math.max(0, total - 100);
+    const tail = this.recordsRange(session3, start, total - start);
     queue.push({
       type: "snapshot",
       header: this.header(session3),
-      cursor: records.length - 1,
-      records: records.slice(-100),
-      hasMore: records.length > 100,
+      cursor: total - 1,
+      records: tail,
+      hasMore: total > 100,
       projections: this.summary(session3).projections,
       assistantStream: this.streams.get(session3.id)?.snapshot() ?? { revision: 0 }
     });
@@ -126198,9 +126472,13 @@ var ManagedAgentBackend = class {
     clearInterval(this.principalTimer);
     this.streamListeners.clear();
     this.streams.clear();
+    this.metaCache.clear();
+    this.summaryCache.clear();
+    this.modelCatalogCache.clear();
+    this.modelCatalogFlights.clear();
     await this.orchestration.cancelAll();
-    await Promise.allSettled(this.titleJobs);
     await this.runtime.closeAll();
+    await Promise.allSettled([...this.titleJobs, ...this.warmupJobs]);
     this.store.close();
   }
 };
@@ -126315,6 +126593,10 @@ var ManagedSessionStore = class _ManagedSessionStore {
     }
   }
   state = { version: 1, rows: [] };
+  rowsById = /* @__PURE__ */ new Map();
+  rowRevisions = /* @__PURE__ */ new Map();
+  rowJson = /* @__PURE__ */ new WeakMap();
+  nextRevision = 1;
   closed = false;
   poisoned = false;
   listeners = /* @__PURE__ */ new Set();
@@ -126337,8 +126619,32 @@ var ManagedSessionStore = class _ManagedSessionStore {
   assertOpen() {
     if (this.closed || this.poisoned) throw new Error("MANAGED_STORE_UNAVAILABLE");
   }
-  persist(next) {
-    const bytes = JSON.stringify(next);
+  serialize(next) {
+    const parts = next.rows.map((row4) => {
+      let cached3 = this.rowJson.get(row4);
+      if (cached3 === void 0) {
+        cached3 = JSON.stringify(row4);
+        this.rowJson.set(row4, cached3);
+      }
+      return cached3;
+    });
+    return `{"version":1,"rows":[${parts.join(",")}]}`;
+  }
+  indexState(next, touchedIds) {
+    this.rowsById.clear();
+    for (const row4 of next.rows) this.rowsById.set(row4.session.id, row4);
+    if (touchedIds) {
+      for (const id9 of touchedIds) this.rowRevisions.set(id9, this.nextRevision++);
+    } else {
+      this.rowRevisions.clear();
+      for (const row4 of next.rows) this.rowRevisions.set(row4.session.id, this.nextRevision++);
+    }
+  }
+  replaceRow(target4, replacement) {
+    return { version: 1, rows: this.state.rows.map((row4) => row4 === target4 ? replacement : row4) };
+  }
+  persist(next, touchedIds) {
+    const bytes = this.serialize(next);
     if (Buffer.byteLength(bytes) > MAX_STATE) throw new Error("MANAGED_STORE_FULL");
     const temporary = join3(this.directory, `sessions.${randomUUID5()}.tmp`);
     try {
@@ -126357,6 +126663,7 @@ var ManagedSessionStore = class _ManagedSessionStore {
         closeSync2(dir);
       }
       this.state = next;
+      this.indexState(next, touchedIds);
     } catch (error123) {
       this.poisoned = true;
       throw error123;
@@ -126367,9 +126674,25 @@ var ManagedSessionStore = class _ManagedSessionStore {
   row(scope2, id9, state2 = this.state) {
     this.assertOpen();
     validateScope(scope2);
-    const row4 = state2.rows.find((r) => r.session.id === id9 && scopeMatches(r.session, scope2));
-    if (!row4) throw new Error("MANAGED_SESSION_NOT_FOUND");
+    const row4 = state2 === this.state ? this.rowsById.get(id9) : state2.rows.find((r) => r.session.id === id9);
+    if (!row4 || !scopeMatches(row4.session, scope2)) throw new Error("MANAGED_SESSION_NOT_FOUND");
     return row4;
+  }
+  hasSessionId(id9) {
+    this.assertOpen();
+    return this.rowsById.has(id9);
+  }
+  eventCount(scope2, id9) {
+    return this.row(scope2, id9).events.length;
+  }
+  rowRevision(scope2, id9) {
+    this.row(scope2, id9);
+    return this.rowRevisions.get(id9) ?? 0;
+  }
+  /** Trusted Host-only read-only scan over committed events without deep cloning. */
+  forEachEvent(scope2, id9, visitor) {
+    const row4 = this.row(scope2, id9);
+    for (const event of row4.events) visitor(event);
   }
   createSession(scope2, input5) {
     this.assertOpen();
@@ -126400,9 +126723,9 @@ var ManagedSessionStore = class _ManagedSessionStore {
       createdAt: now,
       updatedAt: now
     };
-    const next = structuredClone(this.state);
-    next.rows.push({ session: session3, events: [], operations: [], createOperationId: input5.operationId, createFingerprint: hash4 });
-    this.persist(next);
+    const nextRow = { session: session3, events: [], operations: [], createOperationId: input5.operationId, createFingerprint: hash4 };
+    const next = { version: 1, rows: [...this.state.rows, nextRow] };
+    this.persist(next, [session3.id]);
     return structuredClone(session3);
   }
   listSessions(scope2) {
@@ -126463,59 +126786,58 @@ var ManagedSessionStore = class _ManagedSessionStore {
     return this.sessionView(this.row(scope2, id9));
   }
   setArchived(scope2, id9, archived) {
-    const next = structuredClone(this.state);
-    const row4 = this.row(scope2, id9, next);
+    const row4 = this.row(scope2, id9);
     if (this.sessionView(row4).archived === archived) return;
-    row4.operations.push({ operationId: randomUUID5(), kind: "archive-state", fingerprint: fingerprint({ archived }), status: "completed", result: { archived } });
-    this.persist(next);
+    const nextRow = {
+      ...row4,
+      operations: [...row4.operations, { operationId: randomUUID5(), kind: "archive-state", fingerprint: fingerprint({ archived }), status: "completed", result: { archived } }]
+    };
+    this.persist(this.replaceRow(row4, nextRow), [id9]);
   }
   renameSession(scope2, id9, title) {
     external_exports.string().max(1024).parse(title);
-    const next = structuredClone(this.state);
-    const row4 = this.row(scope2, id9, next);
-    row4.session.title = title;
-    row4.session.updatedAt = Date.now();
-    this.persist(next);
+    const row4 = this.row(scope2, id9);
+    const nextRow = { ...row4, session: { ...row4.session, title, updatedAt: Date.now() } };
+    this.persist(this.replaceRow(row4, nextRow), [id9]);
   }
   bindProviderSession(scope2, id9, providerSessionId) {
     identifier.parse(providerSessionId);
-    const next = structuredClone(this.state);
-    const row4 = this.row(scope2, id9, next);
+    const row4 = this.row(scope2, id9);
+    if (row4.session.providerSessionId === providerSessionId) return;
     if (row4.session.providerSessionId && row4.session.providerSessionId !== providerSessionId) throw new Error("MANAGED_PROVIDER_SESSION_CONFLICT");
-    row4.session.providerSessionId = providerSessionId;
-    row4.session.updatedAt = Date.now();
-    this.persist(next);
+    const nextRow = { ...row4, session: { ...row4.session, providerSessionId, updatedAt: Date.now() } };
+    this.persist(this.replaceRow(row4, nextRow), [id9]);
   }
   beginOperation(scope2, id9, input5) {
     identifier.parse(input5.operationId);
     identifier.parse(input5.kind);
     const hash4 = fingerprint({ kind: input5.kind, input: input5.input });
-    const next = structuredClone(this.state);
-    const row4 = this.row(scope2, id9, next);
+    const row4 = this.row(scope2, id9);
     const previous = row4.operations.find((o) => o.operationId === input5.operationId);
     if (previous) {
       if (previous.fingerprint !== hash4) throw new Error("MANAGED_OPERATION_CONFLICT");
       return { execute: false, receipt: structuredClone(previous) };
     }
     const receipt = { operationId: input5.operationId, kind: input5.kind, fingerprint: hash4, status: "pending" };
-    row4.operations.push(receipt);
-    this.persist(next);
+    const nextRow = { ...row4, operations: [...row4.operations, receipt] };
+    this.persist(this.replaceRow(row4, nextRow), [id9]);
     return { execute: true, receipt: structuredClone(receipt) };
   }
   completeOperation(scope2, id9, operationId2, status2, result) {
     fingerprint(result);
-    const next = structuredClone(this.state);
-    const row4 = this.row(scope2, id9, next);
-    const receipt = row4.operations.find((o) => o.operationId === operationId2);
-    if (!receipt) throw new Error("MANAGED_OPERATION_NOT_FOUND");
-    if (receipt.status === "completed" || receipt.status === "failed") {
-      if (receipt.status !== status2 || fingerprint(receipt.result) !== fingerprint(result)) throw new Error("MANAGED_OPERATION_CONFLICT");
-      return structuredClone(receipt);
+    const row4 = this.row(scope2, id9);
+    const index = row4.operations.findIndex((o) => o.operationId === operationId2);
+    if (index === -1) throw new Error("MANAGED_OPERATION_NOT_FOUND");
+    const existing = row4.operations[index];
+    if (existing.status === "completed" || existing.status === "failed") {
+      if (existing.status !== status2 || fingerprint(existing.result) !== fingerprint(result)) throw new Error("MANAGED_OPERATION_CONFLICT");
+      return structuredClone(existing);
     }
-    receipt.status = status2;
-    receipt.result = structuredClone(result);
-    this.persist(next);
-    return structuredClone(receipt);
+    const updated = { ...existing, status: status2, result: structuredClone(result) };
+    const operations = row4.operations.slice();
+    operations[index] = updated;
+    this.persist(this.replaceRow(row4, { ...row4, operations }), [id9]);
+    return structuredClone(updated);
   }
   listOperations(scope2, id9) {
     return structuredClone(this.row(scope2, id9).operations);
@@ -126524,27 +126846,55 @@ var ManagedSessionStore = class _ManagedSessionStore {
     return structuredClone(this.row(scope2, id9).operations.find((o) => o.operationId === operationId2) ?? null);
   }
   appendEvent(scope2, id9, input5) {
-    identifier.parse(input5.eventId);
-    identifier.parse(input5.type);
-    fingerprint(input5.payload);
-    const next = structuredClone(this.state);
-    const row4 = this.row(scope2, id9, next);
-    const previous = row4.events.find((e10) => e10.eventId === input5.eventId);
-    if (previous) {
-      if (previous.type !== input5.type || fingerprint(previous.payload) !== fingerprint(input5.payload)) throw new Error("MANAGED_EVENT_CONFLICT");
-      return structuredClone(previous);
+    return this.appendEvents(scope2, id9, [input5])[0];
+  }
+  appendEvents(scope2, id9, inputs, options) {
+    if (options?.title !== void 0) external_exports.string().max(1024).parse(options.title);
+    for (const input5 of inputs) {
+      identifier.parse(input5.eventId);
+      identifier.parse(input5.type);
+      fingerprint(input5.payload);
     }
-    const event = { eventId: input5.eventId, type: input5.type, payload: structuredClone(input5.payload), sequence: row4.events.length + 1, createdAt: Date.now() };
-    row4.events.push(event);
-    row4.session.updatedAt = event.createdAt;
-    this.persist(next);
-    for (const listener of this.listeners) {
-      try {
-        listener(structuredClone(row4.session), structuredClone(event));
-      } catch {
+    const row4 = this.row(scope2, id9);
+    const events = row4.events.slice();
+    const byId = new Map(events.map((event) => [event.eventId, event]));
+    const resolved = [];
+    const added = [];
+    const now = Date.now();
+    for (const input5 of inputs) {
+      const previous = byId.get(input5.eventId);
+      if (previous) {
+        if (previous.type !== input5.type || fingerprint(previous.payload) !== fingerprint(input5.payload)) throw new Error("MANAGED_EVENT_CONFLICT");
+        resolved.push(previous);
+        continue;
+      }
+      const event = { eventId: input5.eventId, type: input5.type, payload: structuredClone(input5.payload), sequence: events.length + 1, createdAt: now };
+      events.push(event);
+      byId.set(event.eventId, event);
+      resolved.push(event);
+      added.push(event);
+    }
+    const titleChanged = options?.title !== void 0 && options.title !== row4.session.title;
+    if (added.length === 0 && !titleChanged) return structuredClone(resolved);
+    const nextRow = {
+      ...row4,
+      session: {
+        ...row4.session,
+        ...options?.title !== void 0 ? { title: options.title } : {},
+        updatedAt: added.at(-1)?.createdAt ?? now
+      },
+      events
+    };
+    this.persist(this.replaceRow(row4, nextRow), [id9]);
+    for (const event of added) {
+      for (const listener of this.listeners) {
+        try {
+          listener(structuredClone(nextRow.session), structuredClone(event));
+        } catch {
+        }
       }
     }
-    return structuredClone(event);
+    return structuredClone(resolved);
   }
   readEvents(scope2, id9, afterSequence = 0, limit = 100) {
     const row4 = this.row(scope2, id9);
@@ -127786,6 +128136,21 @@ var ManagedClaudeAdapter = class {
         model: applied.model,
         ...typeof applied.effort === "string" && applied.effort ? { reasoningEffort: applied.effort } : {}
       };
+      let modelCache;
+      let modelFlight;
+      const models = (options) => {
+        if (closed) return Promise.reject(new Error("Claude Code is unavailable."));
+        if (modelFlight) return modelFlight;
+        if (!options?.refresh && modelCache && performance.now() < modelCache.expiresAt) return Promise.resolve(modelCache.value);
+        const flight = controls.supportedModels().then((value) => {
+          if (!closed && value.length > 0) modelCache = { value, expiresAt: performance.now() + 3e4 };
+          return value;
+        }).finally(() => {
+          if (modelFlight === flight) modelFlight = void 0;
+        });
+        modelFlight = flight;
+        return flight;
+      };
       return {
         providerSessionId: sessionId,
         get defaultModel() {
@@ -127824,7 +128189,7 @@ var ManagedClaudeAdapter = class {
           if (!finish) throw new Error("Approval is no longer pending.");
           finish(choice);
         },
-        models: () => controls.supportedModels(),
+        models,
         setOption: async (key, value) => {
           if (busy) throw new Error("Stop the turn before changing options.");
           if (key !== "model") throw new Error("Unsupported Claude option.");
@@ -130813,7 +131178,9 @@ function installManagedAgentGateway(gateway, backend) {
     const request = requestOf(payload);
     const id9 = request.sessionId ?? row(request.address)?.sessionId ?? row(request.address)?.id;
     if (typeof id9 === "string" && (endpoint.startsWith("session/") || endpoint.startsWith("workspace/")) && (peer === void 0 || isLiveOwner(peer))) {
-      await backend.catalog(isLiveOwner(peer) ? ownerSignal(signal, peer) : signal);
+      const effectiveSignal = isLiveOwner(peer) ? ownerSignal(signal, peer) : signal;
+      if (backend.ownsPersistedSession) return backend.ownsPersistedSession(id9, effectiveSignal);
+      await backend.catalog(effectiveSignal);
       return managedAgentOwnsRequest(backend, endpoint, payload);
     }
     return false;
@@ -130859,43 +131226,98 @@ function installManagedAgentGateway(gateway, backend) {
     const lifetime = new AbortController();
     const combined = AbortSignal.any([signal, lifetime.signal]);
     let nativeWorkspace3;
-    let knownManagedIds = new Set((await backend.catalog(combined)).map((entry) => entry.sessionId));
-    const knownLastPromptAt = /* @__PURE__ */ new Map();
     const lastPromptAtOf = (summary3) => {
       const projections = summary3.projections;
       const at2 = projections?.values?.sessionListMetadata?.lastPromptAt;
       return typeof at2 === "number" && at2 > 0 ? at2 : void 0;
     };
-    let refresh = Promise.resolve();
-    const unsubscribe = backend.subscribeCatalog(() => {
-      refresh = refresh.then(async () => {
-        if (combined.aborted) return;
+    let knownManagedIds = /* @__PURE__ */ new Set();
+    const knownLastPromptAt = /* @__PURE__ */ new Map();
+    const knownSummaries = /* @__PURE__ */ new Map();
+    const knownSummaryRefs = /* @__PURE__ */ new Map();
+    const knownRunning = /* @__PURE__ */ new Map();
+    if (endpoint === "$events") {
+      const initialEntries = await backend.catalog(combined);
+      knownManagedIds = new Set(initialEntries.map((entry) => entry.sessionId));
+      for (const entry of initialEntries) {
+        knownSummaryRefs.set(entry.sessionId, entry.summary);
+        knownSummaries.set(entry.sessionId, JSON.stringify(entry.summary));
+        knownRunning.set(entry.sessionId, entry.summary.running === true);
+        const lastPromptAt = lastPromptAtOf(entry.summary);
+        if (lastPromptAt !== void 0) knownLastPromptAt.set(entry.sessionId, lastPromptAt);
+      }
+    }
+    const runRefresh = async () => {
+      if (combined.aborted) return;
+      if (endpoint === "workspace/follow") {
+        if (!nativeWorkspace3) return;
         const entries = await backend.catalog(combined);
-        if (endpoint === "workspace/follow" && nativeWorkspace3) queue.push({ type: "replace", value: mergeManagedWorkspaces(nativeWorkspace3, entries) });
-        if (endpoint === "$events") {
-          const currentIds = new Set(entries.map((entry) => entry.sessionId));
-          const membershipChanged = currentIds.size !== knownManagedIds.size || [...currentIds].some((id9) => !knownManagedIds.has(id9));
-          for (const id9 of knownManagedIds) if (!currentIds.has(id9)) {
-            queue.push({ type: "emit", event: "api-session/removed", args: [id9] });
-            knownLastPromptAt.delete(id9);
-          }
-          for (const entry of entries) {
-            queue.push({ type: "emit", event: "api-session/added", args: [entry.summary] });
-            queue.push({ type: "emit", event: "api-session/status", args: [entry.sessionId, entry.summary.running === true] });
-            const lastPromptAt = lastPromptAtOf(entry.summary);
-            const previous = knownLastPromptAt.get(entry.sessionId);
-            if (lastPromptAt !== void 0 && (previous === void 0 || lastPromptAt > previous)) {
-              knownLastPromptAt.set(entry.sessionId, lastPromptAt);
-              queue.push({ type: "emit", event: "api-session/activity", args: [entry.sessionId, lastPromptAt] });
-            }
-          }
-          if (membershipChanged) queue.push({ type: "emit", event: "llm/models-updated", args: ["xcodex-remote"] });
-          knownManagedIds = currentIds;
+        if (!combined.aborted && nativeWorkspace3) queue.push({ type: "replace", value: mergeManagedWorkspaces(nativeWorkspace3, entries) });
+        return;
+      }
+      if (endpoint === "$events") {
+        const entries = await backend.catalog(combined);
+        if (combined.aborted) return;
+        const currentIds = new Set(entries.map((entry) => entry.sessionId));
+        const membershipChanged = currentIds.size !== knownManagedIds.size || [...currentIds].some((id9) => !knownManagedIds.has(id9));
+        for (const id9 of knownManagedIds) if (!currentIds.has(id9)) {
+          queue.push({ type: "emit", event: "api-session/removed", args: [id9] });
+          knownLastPromptAt.delete(id9);
+          knownSummaries.delete(id9);
+          knownSummaryRefs.delete(id9);
+          knownRunning.delete(id9);
         }
-      }).catch(() => {
-        lifetime.abort();
-        queue.close();
-      });
+        for (const entry of entries) {
+          if (knownSummaryRefs.get(entry.sessionId) === entry.summary) continue;
+          knownSummaryRefs.set(entry.sessionId, entry.summary);
+          const summary3 = JSON.stringify(entry.summary);
+          if (knownSummaries.get(entry.sessionId) !== summary3) {
+            knownSummaries.set(entry.sessionId, summary3);
+            queue.push({ type: "emit", event: "api-session/added", args: [entry.summary] });
+          }
+          const running2 = entry.summary.running === true;
+          if (knownRunning.get(entry.sessionId) !== running2) {
+            knownRunning.set(entry.sessionId, running2);
+            queue.push({ type: "emit", event: "api-session/status", args: [entry.sessionId, running2] });
+          }
+          const lastPromptAt = lastPromptAtOf(entry.summary);
+          const previous = knownLastPromptAt.get(entry.sessionId);
+          if (lastPromptAt !== void 0 && (previous === void 0 || lastPromptAt > previous)) {
+            knownLastPromptAt.set(entry.sessionId, lastPromptAt);
+            queue.push({ type: "emit", event: "api-session/activity", args: [entry.sessionId, lastPromptAt] });
+          }
+        }
+        if (membershipChanged) queue.push({ type: "emit", event: "llm/models-updated", args: ["xcodex-remote"] });
+        knownManagedIds = currentIds;
+      }
+    };
+    let refreshing = false;
+    let refreshPending = false;
+    const unsubscribe = endpoint === "session/control" ? () => {
+    } : backend.subscribeCatalog(() => {
+      if (combined.aborted) return;
+      if (refreshing) {
+        refreshPending = true;
+        return;
+      }
+      refreshing = true;
+      void (async () => {
+        try {
+          do {
+            refreshPending = false;
+            if (combined.aborted) return;
+            await runRefresh();
+          } while (refreshPending && !combined.aborted);
+        } catch (error123) {
+          const message = error123 instanceof Error ? error123.message : "";
+          if (combined.aborted || message === "MANAGED_AUTH_CHANGED" || message === "MANAGED_AUTH_REQUIRED") {
+            lifetime.abort();
+            queue.close();
+          }
+        } finally {
+          refreshing = false;
+        }
+      })();
     });
     void (async () => {
       try {
@@ -131007,7 +131429,8 @@ function installLiveActivityRoute(gateway, backendOf, tracker, registrar) {
       let managedOwns = backend?.ownsSession(sessionId) === true;
       if (!managedOwns && backend !== void 0) {
         try {
-          managedOwns = (await backend.catalog(ownerSignal(signal, peer))).some((entry) => entry.sessionId === sessionId);
+          const effectiveSignal = ownerSignal(signal, peer);
+          managedOwns = backend.ownsPersistedSession ? await backend.ownsPersistedSession(sessionId, effectiveSignal) : (await backend.catalog(effectiveSignal)).some((entry) => entry.sessionId === sessionId);
         } catch {
           managedOwns = false;
         }
@@ -157016,7 +157439,7 @@ var transferChunkSchema2 = external_exports.object({
 }).strict();
 var transferIdSchema2 = external_exports.object({ transferId: external_exports.string().uuid() }).strict();
 var transferReadSchema2 = external_exports.object({ transferId: external_exports.string().uuid(), index: external_exports.number().int().nonnegative() }).strict();
-var MAX_ACTIVE_STREAMS2 = 16;
+var MAX_ACTIVE_STREAMS2 = MAX_ALPHA_STREAMS_PER_CONNECTION;
 var MAX_ACTIVE_TRANSFERS2 = 2;
 var TRANSFER_IDLE_MS2 = 2 * 6e4;
 var INLINE_TRANSFER_RESPONSE_BYTES2 = 2 * 1024 * 1024;
@@ -162802,6 +163225,11 @@ var HarnessRemoteBridge = class {
     if (TERMINAL_STREAMS.has(params.endpoint)) this.terminal.check(params.endpoint, params.payload);
     if (this.streams.has(params.streamId)) throw new RpcError("REQUEST_CONFLICT", "The Harness Remote stream is already open.");
     if (this.streams.size >= MAX_ACTIVE_STREAMS3) {
+      this.logger?.warn("harness remote stream limit reached", {
+        endpoint: params.endpoint,
+        activeStreams: this.streams.size,
+        limit: MAX_ACTIVE_STREAMS3
+      });
       throw new RpcError("RATE_LIMITED", "Too many Harness Remote streams are open.", void 0, true);
     }
     const controller = new AbortController();
@@ -165514,20 +165942,58 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
     const scopeKey = createHash12("sha256").update(`${config3.serverUrl ?? "local"}:${entryId}`).digest("hex").slice(0, 24);
     const store = ManagedSessionStore.open(join23(`${defaultIdentityDirectory}-agent-sessions`, scopeKey));
     managedStore = store;
-    const workspaceSnapshot = async (signal) => {
+    const WORKSPACE_SNAPSHOT_TTL_MS = 5e3;
+    let workspaceCache;
+    let workspaceFlight;
+    const fetchWorkspaceSnapshot = async () => {
       const lifetime = new AbortController();
-      const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+      const timeout = AbortSignal.timeout(15e3);
+      const combined = AbortSignal.any([lifetime.signal, timeout]);
       const stream = await rawGateway.open("workspace/follow", { args: {} }, combined);
       const iterator = stream[Symbol.asyncIterator]();
       try {
         const first2 = await iterator.next();
         const frame = first2.value;
         if (first2.done || frame?.type !== "baseline" || !Array.isArray(frame.value?.items)) throw new Error("Managed Agent workspace directory is invalid.");
+        workspaceCache = { value: frame.value, expiresAt: performance.now() + WORKSPACE_SNAPSHOT_TTL_MS };
         return frame.value;
       } finally {
         lifetime.abort();
         await iterator.return?.();
       }
+    };
+    const workspaceSnapshot = async (signal, options) => {
+      signal?.throwIfAborted();
+      if (!options?.fresh && workspaceCache && performance.now() < workspaceCache.expiresAt) {
+        return workspaceCache.value;
+      }
+      let flight = workspaceFlight;
+      if (!flight || options?.fresh) {
+        const next = fetchWorkspaceSnapshot().finally(() => {
+          if (workspaceFlight === next) workspaceFlight = void 0;
+        });
+        workspaceFlight = next;
+        flight = next;
+      }
+      if (!signal) return flight;
+      return new Promise((resolve11, reject) => {
+        const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+        flight.then(
+          (value) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve11(value);
+          },
+          (error123) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(error123);
+          }
+        );
+      });
     };
     const ownership = process.platform === "linux" ? new ManagedProcessOwnership(join23(`${defaultIdentityDirectory}-agent-sessions`, scopeKey, "process-ownership"), { exclusiveHostLockHeld: true }) : void 0;
     const launches = new ManagedLaunchRegistry({ profiles: config3.managedAgents.profiles }, void 0, ownership ? (input5) => ownership.forSession(input5) : void 0);
@@ -165535,8 +166001,8 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
       store,
       createManagedAgentRuntime(launches, config3.managedAgents.agents ?? []),
       () => currentManagedScope(),
-      async (signal) => (await workspaceSnapshot(signal)).items,
-      { launches, idleTimeoutMs: config3.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async (signal) => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] },
+      async (signal, options) => (await workspaceSnapshot(signal, options)).items,
+      { launches, idleTimeoutMs: config3.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async (signal) => (await workspaceSnapshot(signal, { fresh: true })).archivedSessionIds ?? [] },
       // Managed prompt images are stored by the Host attachment service, never in the session journal.
       // A Host without that service keeps managed sessions text-only.
       // The service may become available after the gateway starts.

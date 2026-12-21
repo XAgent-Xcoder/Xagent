@@ -295,25 +295,53 @@ async function activate(
     const scopeKey = createHash('sha256').update(`${config.serverUrl ?? 'local'}:${entryId}`).digest('hex').slice(0, 24)
     const store = ManagedSessionStore.open(join(`${defaultIdentityDirectory}-agent-sessions`, scopeKey))
     managedStore = store
-    const workspaceSnapshot = async (signal?: AbortSignal) => {
+    type WorkspaceSnapshotValue = { items?: Array<{ workspaceId: string; path: string }>; archivedSessionIds?: string[] }
+    const WORKSPACE_SNAPSHOT_TTL_MS = 5_000
+    let workspaceCache: { value: WorkspaceSnapshotValue; expiresAt: number } | undefined
+    let workspaceFlight: Promise<WorkspaceSnapshotValue> | undefined
+    const fetchWorkspaceSnapshot = async (): Promise<WorkspaceSnapshotValue> => {
       // Harness 0.2.2 exposes the directory through its snapshot stream, not workspace/list.
       const lifetime = new AbortController()
-      const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
+      const timeout = AbortSignal.timeout(15_000)
+      const combined = AbortSignal.any([lifetime.signal, timeout])
       const stream = await rawGateway.open('workspace/follow', { args: {} }, combined)
       const iterator = stream[Symbol.asyncIterator]()
       try {
         const first = await iterator.next()
-        const frame = first.value as { type?: string; value?: { items?: Array<{ workspaceId: string; path: string }>; archivedSessionIds?: string[] } } | undefined
+        const frame = first.value as { type?: string; value?: WorkspaceSnapshotValue } | undefined
         if (first.done || frame?.type !== 'baseline' || !Array.isArray(frame.value?.items)) throw new Error('Managed Agent workspace directory is invalid.')
+        workspaceCache = { value: frame.value, expiresAt: performance.now() + WORKSPACE_SNAPSHOT_TTL_MS }
         return frame.value
       } finally {
         lifetime.abort()
         await iterator.return?.()
       }
     }
+    const workspaceSnapshot = async (signal?: AbortSignal, options?: { fresh?: boolean }): Promise<WorkspaceSnapshotValue> => {
+      signal?.throwIfAborted()
+      if (!options?.fresh && workspaceCache && performance.now() < workspaceCache.expiresAt) {
+        return workspaceCache.value
+      }
+      let flight = workspaceFlight
+      if (!flight || options?.fresh) {
+        const next = fetchWorkspaceSnapshot().finally(() => { if (workspaceFlight === next) workspaceFlight = undefined })
+        workspaceFlight = next
+        flight = next
+      }
+      if (!signal) return flight
+      return new Promise<WorkspaceSnapshotValue>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+        if (signal.aborted) { onAbort(); return }
+        signal.addEventListener('abort', onAbort, { once: true })
+        flight.then(
+          value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+          error => { signal.removeEventListener('abort', onAbort); reject(error) },
+        )
+      })
+    }
     const ownership = process.platform === 'linux' ? new ManagedProcessOwnership(join(`${defaultIdentityDirectory}-agent-sessions`, scopeKey, 'process-ownership'), { exclusiveHostLockHeld: true }) : undefined
     const launches = new ManagedLaunchRegistry({ profiles: config.managedAgents.profiles }, undefined, ownership ? input => ownership.forSession(input) : undefined)
-    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches, config.managedAgents.agents ?? []), () => currentManagedScope(), async signal => (await workspaceSnapshot(signal)).items!, { launches, idleTimeoutMs: config.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async signal => (await workspaceSnapshot(signal)).archivedSessionIds ?? [] },
+    managedBackend = new ManagedAgentBackend(store, createManagedAgentRuntime(launches, config.managedAgents.agents ?? []), () => currentManagedScope(), async (signal, options) => (await workspaceSnapshot(signal, options)).items!, { launches, idleTimeoutMs: config.managedAgents.idleTimeoutMs, generateTitle: generateManagedTitle, nativeArchived: async signal => (await workspaceSnapshot(signal, { fresh: true })).archivedSessionIds ?? [] },
       // Managed prompt images are stored by the Host attachment service, never in the session journal.
       // A Host without that service keeps managed sessions text-only.
       // The service may become available after the gateway starts.

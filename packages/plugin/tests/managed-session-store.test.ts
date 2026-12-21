@@ -72,6 +72,46 @@ describe('managed session durability and isolation', () => {
     expect(store.listSessions(scope)[0]?.workspaceId).toBe(scope.workspaceId);
     expect(() => store.appendEvent(scope, session.id, { eventId: 'huge', type: 'message', payload: 'x'.repeat(1024 * 1024) })).toThrow('TOO_LARGE');
   });
+  it('commits batched appendEvents atomically with title update, deduplication, and fail-closed conflict rejection', () => {
+    const { dir, store } = open();
+    const session = store.createSession(scope, input);
+    const seen: number[] = [];
+    store.subscribe((_s, event) => seen.push(event.sequence));
+    expect(store.hasSessionId(session.id)).toBe(true);
+    expect(store.hasSessionId('native-session')).toBe(false);
+    const revBefore = store.rowRevision(scope, session.id);
+    const batch = store.appendEvents(scope, session.id, [
+      { eventId: 'u1', type: 'native', payload: { type: 'user/message', data: { text: 'hi' } } },
+      { eventId: 't1', type: 'native', payload: { type: 'session/title', data: { title: 'hi' } } },
+      { eventId: 'turn1', type: 'native', payload: { type: 'turn/start', data: { turn: 1 } } },
+    ], { title: 'hi' });
+    expect(batch.map(e => e.sequence)).toEqual([1, 2, 3]);
+    expect(seen).toEqual([1, 2, 3]);
+    expect(store.eventCount(scope, session.id)).toBe(3);
+    expect(store.rowRevision(scope, session.id)).toBeGreaterThan(revBefore);
+    expect(store.getSession(scope, session.id).title).toBe('hi');
+    // Replaying identical eventIds is idempotent and does not re-notify listeners.
+    const replay = store.appendEvents(scope, session.id, [
+      { eventId: 'u1', type: 'native', payload: { type: 'user/message', data: { text: 'hi' } } },
+    ]);
+    expect(replay.map(e => e.sequence)).toEqual([1]);
+    expect(seen).toEqual([1, 2, 3]);
+    // A conflict in a later batch item fails closed without appending earlier items.
+    expect(() => store.appendEvents(scope, session.id, [
+      { eventId: 'new-4', type: 'native', payload: { type: 'step/start', data: {} } },
+      { eventId: 'u1', type: 'native', payload: { type: 'user/message', data: { text: 'mutated' } } },
+    ])).toThrow('CONFLICT');
+    expect(store.eventCount(scope, session.id)).toBe(3);
+    // Idempotent provider binding avoids unnecessary revision bumps.
+    store.bindProviderSession(scope, session.id, 'prov-1');
+    const revAfterBind = store.rowRevision(scope, session.id);
+    store.bindProviderSession(scope, session.id, 'prov-1');
+    expect(store.rowRevision(scope, session.id)).toBe(revAfterBind);
+    store.close();
+    const recovered = open(dir).store;
+    expect(recovered.getSession(scope, session.id)).toMatchObject({ title: 'hi', providerSessionId: 'prov-1' });
+    expect(recovered.eventCount(scope, session.id)).toBe(3);
+  });
   it('recovers actual crashed process pending operations without creating a second session', async () => {
     const { dir, store } = open(); store.close();
     const source = new URL('../src/managed-session-store/index.ts', import.meta.url).href;

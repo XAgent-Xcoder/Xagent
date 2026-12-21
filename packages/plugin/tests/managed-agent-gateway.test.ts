@@ -185,10 +185,10 @@ describe('managed Agent native gateway authority', () => {
     await expect(gateway.invoke({ namespace: 'session', method: 'modelCatalog', args: {}, peer: owner() })).rejects.toBe(failure)
     dispose()
   })
-  it('notifies model refresh only when managed session membership changes, not on each message', async () => {
+  it('notifies model refresh only when managed session membership changes and never replays pre-existing sessions on first refresh', async () => {
     const agent = backend()
-    let current = [...entries], changed = () => {}
-    agent.catalog = async () => current
+    let current = [...entries], changed = () => {}, catalogCalls = 0
+    agent.catalog = async () => { catalogCalls += 1; return current }
     agent.subscribeCatalog = callback => { changed = callback; return () => {} }
     const events: any[] = []
     const secondLifetime = new AbortController(), secondSource = new AsyncValueQueue(secondLifetime.signal)
@@ -196,33 +196,50 @@ describe('managed Agent native gateway authority', () => {
     const undo = installManagedAgentGateway(wire, agent)
     const mapped = await wire.openWireStream('$events', { args: {} }, {}, owner(), secondLifetime.signal)
     const collecting = (async () => { for await (const event of mapped) events.push(event) })()
-    changed()
-    await vi.waitFor(() => expect(events.some(event => event.event === 'api-session/added')).toBe(true))
-    expect(events.filter(event => event.event === 'llm/models-updated')).toHaveLength(0)
-    await vi.waitFor(() => expect(events.some(event => event.event === 'api-session/status' && event.args[1] === false)).toBe(true))
+    const settle = async () => {
+      const target = catalogCalls + 1
+      changed()
+      await vi.waitFor(() => expect(catalogCalls).toBe(target))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    // Pre-existing sessions present at stream open are seeded as baseline: an unchanged
+    // first catalog refresh must emit 0 frames (prevents relay RATE_LIMITED bursts).
+    await settle()
+    expect(events).toHaveLength(0)
     current = current.map(entry => ({ ...entry, summary: { ...entry.summary, running: true } }))
-    changed()
+    await settle()
     await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/status').at(-1).args[1]).toBe(true))
+    expect(events.filter(event => event.event === 'llm/models-updated')).toHaveLength(0)
     current = current.map(entry => ({ ...entry, summary: { ...entry.summary, running: false } }))
-    changed()
+    await settle()
     await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/status').at(-1).args[1]).toBe(false))
-
-    current = [...current, { ...entries[0]!, sessionId: 'managed:2' }]
-    changed()
+    current = [...current, { ...entries[0]!, sessionId: 'managed:2', summary: { ...entries[0]!.summary, sessionId: 'managed:2' } }]
+    await settle()
     await vi.waitFor(() => expect(events.filter(event => event.event === 'llm/models-updated')).toHaveLength(1))
-    const previousAdded = events.filter(event => event.event === 'api-session/added').length
-    changed()
-    await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/added').length).toBeGreaterThan(previousAdded))
+    expect(events.filter(event => event.event === 'api-session/added' && event.args[0]?.sessionId === 'managed:2')).toHaveLength(1)
+    expect(events.filter(event => event.event === 'api-session/added' && event.args[0]?.sessionId === 'managed:1')).toHaveLength(2)
+    const beforeRepeated = events.length
+    await settle()
+    expect(events).toHaveLength(beforeRepeated)
     expect(events.filter(event => event.event === 'llm/models-updated')).toHaveLength(1)
     secondLifetime.abort(); await collecting; undo()
   })
 
-  it('emits api-session/activity only for the session whose last user prompt advances, carrying the message time', async () => {
+  it('emits only the newly added session on first refresh when many sessions already exist at stream open', async () => {
     const agent = backend()
-    const summary = (updatedAt: number, lastPromptAt: number, running: boolean) => ({ sessionId: 'managed:1', updatedAt, running, projections: { kind: 'sequenced', asOfSeq: 1, values: { sessionListMetadata: { blank: false, lastPromptAt } } } })
-    let current: any[] = [{ sessionId: 'managed:1', workspaceId: 'w1', agentId: 'codex', summary: summary(0, 0, false) }]
-    let changed = () => {}
-    agent.catalog = async () => current
+    const existing = Array.from({ length: 200 }, (_, i) => ({
+      sessionId: `managed:${i}`,
+      workspaceId: 'w1',
+      agentId: i % 2 === 0 ? 'codex' : 'claude',
+      summary: {
+        sessionId: `managed:${i}`,
+        updatedAt: 1000 + i,
+        running: false,
+        projections: { kind: 'sequenced', asOfSeq: 1, values: { sessionListMetadata: { blank: false, lastPromptAt: 1000 + i } } },
+      },
+    }))
+    let current: any[] = [...existing], changed = () => {}, catalogCalls = 0
+    agent.catalog = async () => { catalogCalls += 1; return current }
     agent.subscribeCatalog = callback => { changed = callback; return () => {} }
     const events: any[] = []
     const lifetime = new AbortController(), source = new AsyncValueQueue(lifetime.signal)
@@ -230,34 +247,130 @@ describe('managed Agent native gateway authority', () => {
     const undo = installManagedAgentGateway(wire, agent)
     const mapped = await wire.openWireStream('$events', { args: {} }, {}, owner(), lifetime.signal)
     const collecting = (async () => { for await (const event of mapped) events.push(event) })()
-    // Baseline: a blank session publishes added/status but no activity.
+    const created = {
+      sessionId: 'managed:new',
+      workspaceId: 'w1',
+      agentId: 'codex',
+      summary: { sessionId: 'managed:new', updatedAt: 5000, running: false, projections: { kind: 'sequenced', asOfSeq: 0, values: { sessionListMetadata: { blank: true, lastPromptAt: null } } } },
+    }
+    current = [...current, created]
+    const target = catalogCalls + 1
     changed()
+    await vi.waitFor(() => expect(catalogCalls).toBe(target))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(events.filter(e => e.event === 'api-session/added').map(e => e.args[0].sessionId)).toEqual(['managed:new'])
+    expect(events.filter(e => e.event === 'api-session/status')).toEqual([{ type: 'emit', event: 'api-session/status', args: ['managed:new', false] }])
+    expect(events.filter(e => e.event === 'api-session/activity')).toHaveLength(0)
+    expect(events.filter(e => e.event === 'llm/models-updated')).toHaveLength(1)
+    lifetime.abort(); await collecting; undo()
+  })
+
+  it('uses fast ownsPersistedSession for native requests and skips catalog work on session/control streams', async () => {
+    const agent = backend()
+    const catalog = vi.fn(async () => entries)
+    const ownsPersistedSession = vi.fn(async (id: string) => id === 'managed:1')
+    agent.catalog = catalog
+    agent.ownsPersistedSession = ownsPersistedSession
+    let changed = () => {}
+    agent.subscribeCatalog = callback => { changed = callback; return () => {} }
+    const lifetime = new AbortController(), source = new AsyncValueQueue(lifetime.signal)
+    const wire = {
+      invoke: vi.fn(async (_request?: unknown) => 'native'),
+      openWireStream: async (_endpoint: string, _payload: unknown, _uplink: unknown, _peer: unknown, _signal: AbortSignal) => source as AsyncIterable<unknown>,
+    }
+    const undo = installManagedAgentGateway(wire, agent)
+    expect(await wire.invoke({ namespace: 'session', method: 'projections', args: { sessionId: 'native-1' }, peer: owner() } as never)).toBe('native')
+    expect(ownsPersistedSession).toHaveBeenCalledWith('native-1', expect.any(AbortSignal))
+    expect(catalog).not.toHaveBeenCalled()
+    const control = await wire.openWireStream('session/control', { args: {} }, {}, owner(), lifetime.signal)
+    changed()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(catalog).not.toHaveBeenCalled()
+    const iterator = control[Symbol.asyncIterator]()
+    lifetime.abort()
+    await iterator.return?.()
+    undo()
+  })
+
+  it('emits api-session/activity only for the session whose last user prompt advances, carrying the message time', async () => {
+    const agent = backend()
+    const summary = (updatedAt: number, lastPromptAt: number, running: boolean) => ({ sessionId: 'managed:1', updatedAt, running, projections: { kind: 'sequenced', asOfSeq: 1, values: { sessionListMetadata: { blank: false, lastPromptAt } } } })
+    let current: any[] = []
+    let changed = () => {}, catalogCalls = 0
+    agent.catalog = async () => { catalogCalls += 1; return current }
+    agent.subscribeCatalog = callback => { changed = callback; return () => {} }
+    const events: any[] = []
+    const lifetime = new AbortController(), source = new AsyncValueQueue(lifetime.signal)
+    const wire = { invoke: async () => undefined, openWireStream: async (_endpoint: string, _payload: unknown, _uplink: unknown, _peer: unknown, _signal: AbortSignal) => source as AsyncIterable<unknown> }
+    const undo = installManagedAgentGateway(wire, agent)
+    const mapped = await wire.openWireStream('$events', { args: {} }, {}, owner(), lifetime.signal)
+    const collecting = (async () => { for await (const event of mapped) events.push(event) })()
+    const settle = async () => {
+      const target = catalogCalls + 1
+      changed()
+      await vi.waitFor(() => expect(catalogCalls).toBe(target))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    // Auth hydration / blank session created after stream open: publishes added/status but no activity.
+    current = [{ sessionId: 'managed:1', workspaceId: 'w1', agentId: 'codex', summary: summary(0, 0, false) }]
+    await settle()
     await vi.waitFor(() => expect(events.some(event => event.event === 'api-session/added')).toBe(true))
     expect(events.filter(event => event.event === 'api-session/activity')).toHaveLength(0)
     // A phone message: store bumps updatedAt and lastPromptAt to the message time.
     const messageAt = 1765795200000
     current = current.map(entry => ({ ...entry, summary: summary(messageAt + 50, messageAt, true) }))
-    changed()
+    await settle()
     await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/activity').length).toBe(1))
     expect(events.filter(event => event.event === 'api-session/activity').at(0).args).toEqual(['managed:1', messageAt])
     // Assistant replies and tool events keep advancing updatedAt but not lastPromptAt: no new activity.
     for (const replyAt of [messageAt + 2000, messageAt + 4000, messageAt + 6000]) {
       current = current.map(entry => ({ ...entry, summary: summary(replyAt, messageAt, replyAt < messageAt + 5000) }))
-      changed()
+      await settle()
     }
-    await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/status').length).toBeGreaterThanOrEqual(4))
+    await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/status').map(event => event.args[1])).toEqual([false, true, false]))
     expect(events.filter(event => event.event === 'api-session/activity')).toHaveLength(1)
     // A second user message stamps again, with its own time.
     current = current.map(entry => ({ ...entry, summary: summary(messageAt + 8000, messageAt + 7000, true) }))
-    changed()
+    await settle()
     await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/activity').length).toBe(2))
     expect(events.filter(event => event.event === 'api-session/activity').at(1).args).toEqual(['managed:1', messageAt + 7000])
     // A sibling session must never be re-stamped by managed:1's traffic.
     const sibling = { sessionId: 'managed:2', workspaceId: 'w2', agentId: 'claude', summary: { sessionId: 'managed:2', updatedAt: messageAt + 1, running: false, projections: { kind: 'sequenced', asOfSeq: 0, values: { sessionListMetadata: { blank: true, lastPromptAt: null } } } } }
+    const managedAddedBeforeSibling = events.filter(event => event.event === 'api-session/added' && event.args[0]?.sessionId === 'managed:1').length
     current = [...current, sibling]
-    changed()
+    await settle()
     await vi.waitFor(() => expect(events.filter(event => event.event === 'api-session/added' && event.args[0]?.sessionId === 'managed:2').length).toBe(1))
+    expect(events.filter(event => event.event === 'api-session/added' && event.args[0]?.sessionId === 'managed:1')).toHaveLength(managedAddedBeforeSibling)
     expect(events.filter(event => event.event === 'api-session/activity')).toHaveLength(2)
     lifetime.abort(); await collecting; undo()
+  })
+
+  it('survives a transient catalog refresh error on $events without closing the live stream, while closing on auth change', async () => {
+    const agent = backend()
+    let current = [...entries], changed = () => {}, failTransient = false, failAuth = false
+    agent.catalog = async () => {
+      if (failAuth) throw new Error('MANAGED_AUTH_CHANGED')
+      if (failTransient) throw new Error('workspace snapshot timed out')
+      return current
+    }
+    agent.subscribeCatalog = callback => { changed = callback; return () => {} }
+    const events: any[] = []
+    const lifetime = new AbortController(), source = new AsyncValueQueue(lifetime.signal)
+    const wire = { invoke: async () => undefined, openWireStream: async (_endpoint: string, _payload: unknown, _uplink: unknown, _peer: unknown, _signal: AbortSignal) => source as AsyncIterable<unknown> }
+    const undo = installManagedAgentGateway(wire, agent)
+    const mapped = await wire.openWireStream('$events', { args: {} }, {}, owner(), lifetime.signal)
+    const collecting = (async () => { for await (const event of mapped) events.push(event) })()
+    failTransient = true
+    changed()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    failTransient = false
+    current = [...current, { ...entries[0]!, sessionId: 'managed:after-blip', summary: { ...entries[0]!.summary, sessionId: 'managed:after-blip' } }]
+    changed()
+    await vi.waitFor(() => expect(events.some(e => e.event === 'api-session/added' && e.args[0]?.sessionId === 'managed:after-blip')).toBe(true))
+    // Auth change must still close the stream fail-closed.
+    failAuth = true
+    changed()
+    await collecting
+    undo()
   })
 })

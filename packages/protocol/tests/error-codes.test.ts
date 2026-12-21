@@ -232,7 +232,7 @@ describe('§24 default limit constants', () => {
           expect(MAX_RPC_TEXT_INPUT_BYTES).toBe(64 * 1024)
           expect(MAX_FILEVIEWER_RANGE_BYTES).toBe(512 * 1024)
           expect(MAX_FILEVIEWER_DIRECTORY_ENTRIES).toBe(1_000)
-          expect(MAX_ALPHA_STREAMS_PER_CONNECTION).toBe(16)
+          expect(MAX_ALPHA_STREAMS_PER_CONNECTION).toBe(64)
           expect(MIN_REPLAY_WINDOW_EVENTS).toBe(10_000)
           expect(MIN_REPLAY_WINDOW_MS).toBe(15 * 60_000)
         },

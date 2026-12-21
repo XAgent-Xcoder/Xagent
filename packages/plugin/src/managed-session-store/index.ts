@@ -61,6 +61,10 @@ function plainFile(path: string): void {
  */
 export class ManagedSessionStore {
   private state: State = { version: 1, rows: [] };
+  private readonly rowsById = new Map<string, Row>();
+  private readonly rowRevisions = new Map<string, number>();
+  private readonly rowJson = new WeakMap<Row, string>();
+  private nextRevision = 1;
   private closed = false;
   private poisoned = false;
   private readonly listeners = new Set<(session: ManagedSession, event: ManagedEvent) => void>();
@@ -115,8 +119,32 @@ export class ManagedSessionStore {
     if (existsSync(this.lock) && JSON.parse(readFileSync(this.lock, 'utf8')).token === this.lockToken) unlinkSync(this.lock);
   }
   private assertOpen(): void { if (this.closed || this.poisoned) throw new Error('MANAGED_STORE_UNAVAILABLE'); }
-  private persist(next: State): void {
-    const bytes = JSON.stringify(next);
+  private serialize(next: State): string {
+    const parts = next.rows.map(row => {
+      let cached = this.rowJson.get(row);
+      if (cached === undefined) {
+        cached = JSON.stringify(row);
+        this.rowJson.set(row, cached);
+      }
+      return cached;
+    });
+    return `{"version":1,"rows":[${parts.join(',')}]}`;
+  }
+  private indexState(next: State, touchedIds?: readonly string[]): void {
+    this.rowsById.clear();
+    for (const row of next.rows) this.rowsById.set(row.session.id, row);
+    if (touchedIds) {
+      for (const id of touchedIds) this.rowRevisions.set(id, this.nextRevision++);
+    } else {
+      this.rowRevisions.clear();
+      for (const row of next.rows) this.rowRevisions.set(row.session.id, this.nextRevision++);
+    }
+  }
+  private replaceRow(target: Row, replacement: Row): State {
+    return { version: 1, rows: this.state.rows.map(row => row === target ? replacement : row) };
+  }
+  private persist(next: State, touchedIds?: readonly string[]): void {
+    const bytes = this.serialize(next);
     if (Buffer.byteLength(bytes) > MAX_STATE) throw new Error('MANAGED_STORE_FULL');
     const temporary = join(this.directory, `sessions.${randomUUID()}.tmp`);
     try {
@@ -126,14 +154,33 @@ export class ManagedSessionStore {
       const dir = openSync(this.directory, 'r');
       try { fsyncSync(dir); } finally { closeSync(dir); }
       this.state = next;
+      this.indexState(next, touchedIds);
     } catch (error) { this.poisoned = true; throw error; }
     finally { if (existsSync(temporary)) unlinkSync(temporary); }
   }
   private row(scope: ManagedSessionScope, id: string, state = this.state): Row {
     this.assertOpen(); validateScope(scope);
-    const row = state.rows.find(r => r.session.id === id && scopeMatches(r.session, scope));
-    if (!row) throw new Error('MANAGED_SESSION_NOT_FOUND');
+    const row = state === this.state
+      ? this.rowsById.get(id)
+      : state.rows.find(r => r.session.id === id);
+    if (!row || !scopeMatches(row.session, scope)) throw new Error('MANAGED_SESSION_NOT_FOUND');
     return row;
+  }
+  hasSessionId(id: string): boolean {
+    this.assertOpen();
+    return this.rowsById.has(id);
+  }
+  eventCount(scope: ManagedSessionScope, id: string): number {
+    return this.row(scope, id).events.length;
+  }
+  rowRevision(scope: ManagedSessionScope, id: string): number {
+    this.row(scope, id);
+    return this.rowRevisions.get(id) ?? 0;
+  }
+  /** Trusted Host-only read-only scan over committed events without deep cloning. */
+  forEachEvent(scope: ManagedSessionScope, id: string, visitor: (event: Readonly<ManagedEvent>) => void): void {
+    const row = this.row(scope, id);
+    for (const event of row.events) visitor(event);
   }
   createSession(scope: ManagedSessionScope, input: { operationId: string; agentId: string; providerId: string; workspacePath: string; title?: string }): ManagedSession {
     this.assertOpen(); validateScope(scope); identifier.parse(input.operationId); identifier.parse(input.agentId); identifier.parse(input.providerId);
@@ -146,9 +193,9 @@ export class ManagedSessionStore {
     const now = Date.now();
     const session: ManagedSession = { ownerId: scope.ownerId, hostId: scope.hostId, workspaceId: scope.workspaceId, id: randomUUID(), agentId: input.agentId, providerId: input.providerId,
       providerSessionId: null, workspacePath: input.workspacePath, title, createdAt: now, updatedAt: now };
-    const next = structuredClone(this.state);
-    next.rows.push({ session, events: [], operations: [], createOperationId: input.operationId, createFingerprint: hash });
-    this.persist(next); return structuredClone(session);
+    const nextRow: Row = { session, events: [], operations: [], createOperationId: input.operationId, createFingerprint: hash };
+    const next: State = { version: 1, rows: [...this.state.rows, nextRow] };
+    this.persist(next, [session.id]); return structuredClone(session);
   }
   listSessions(scope: ManagedSessionScope): ManagedSession[] {
     this.assertOpen(); validateScope(scope);
@@ -203,47 +250,59 @@ export class ManagedSessionStore {
   }
   getSession(scope: ManagedSessionScope, id: string): ManagedSession { return this.sessionView(this.row(scope, id)); }
   setArchived(scope: ManagedSessionScope, id: string, archived: boolean): void {
-    const next = structuredClone(this.state); const row = this.row(scope, id, next);
+    const row = this.row(scope, id);
     if (this.sessionView(row).archived === archived) return;
     // Reuse the v1 operation envelope: older plugin versions can still read the
     // snapshot, and archive state never appears as a chat message.
-    row.operations.push({ operationId: randomUUID(), kind: 'archive-state', fingerprint: fingerprint({ archived }), status: 'completed', result: { archived } });
-    this.persist(next);
+    const nextRow: Row = {
+      ...row,
+      operations: [...row.operations, { operationId: randomUUID(), kind: 'archive-state', fingerprint: fingerprint({ archived }), status: 'completed', result: { archived } }],
+    };
+    this.persist(this.replaceRow(row, nextRow), [id]);
   }
   renameSession(scope: ManagedSessionScope, id: string, title: string): void {
     z.string().max(1024).parse(title);
-    const next = structuredClone(this.state); const row = this.row(scope, id, next);
-    row.session.title = title; row.session.updatedAt = Date.now(); this.persist(next);
+    const row = this.row(scope, id);
+    const nextRow: Row = { ...row, session: { ...row.session, title, updatedAt: Date.now() } };
+    this.persist(this.replaceRow(row, nextRow), [id]);
   }
   bindProviderSession(scope: ManagedSessionScope, id: string, providerSessionId: string): void {
     identifier.parse(providerSessionId);
-    const next = structuredClone(this.state); const row = this.row(scope, id, next);
+    const row = this.row(scope, id);
+    if (row.session.providerSessionId === providerSessionId) return;
     if (row.session.providerSessionId && row.session.providerSessionId !== providerSessionId) throw new Error('MANAGED_PROVIDER_SESSION_CONFLICT');
-    row.session.providerSessionId = providerSessionId; row.session.updatedAt = Date.now(); this.persist(next);
+    const nextRow: Row = { ...row, session: { ...row.session, providerSessionId, updatedAt: Date.now() } };
+    this.persist(this.replaceRow(row, nextRow), [id]);
   }
   beginOperation(scope: ManagedSessionScope, id: string, input: { operationId: string; kind: string; input: JsonValue }): { execute: boolean; receipt: OperationReceipt } {
     identifier.parse(input.operationId); identifier.parse(input.kind);
     const hash = fingerprint({ kind: input.kind, input: input.input });
-    const next = structuredClone(this.state); const row = this.row(scope, id, next);
+    const row = this.row(scope, id);
     const previous = row.operations.find(o => o.operationId === input.operationId);
     if (previous) {
       if (previous.fingerprint !== hash) throw new Error('MANAGED_OPERATION_CONFLICT');
       return { execute: false, receipt: structuredClone(previous) };
     }
     const receipt: OperationReceipt = { operationId: input.operationId, kind: input.kind, fingerprint: hash, status: 'pending' };
-    row.operations.push(receipt); this.persist(next);
+    const nextRow: Row = { ...row, operations: [...row.operations, receipt] };
+    this.persist(this.replaceRow(row, nextRow), [id]);
     return { execute: true, receipt: structuredClone(receipt) };
   }
   completeOperation(scope: ManagedSessionScope, id: string, operationId: string, status: 'completed' | 'failed', result: JsonValue): OperationReceipt {
     fingerprint(result);
-    const next = structuredClone(this.state); const row = this.row(scope, id, next);
-    const receipt = row.operations.find(o => o.operationId === operationId);
-    if (!receipt) throw new Error('MANAGED_OPERATION_NOT_FOUND');
-    if (receipt.status === 'completed' || receipt.status === 'failed') {
-      if (receipt.status !== status || fingerprint(receipt.result!) !== fingerprint(result)) throw new Error('MANAGED_OPERATION_CONFLICT');
-      return structuredClone(receipt);
+    const row = this.row(scope, id);
+    const index = row.operations.findIndex(o => o.operationId === operationId);
+    if (index === -1) throw new Error('MANAGED_OPERATION_NOT_FOUND');
+    const existing = row.operations[index]!;
+    if (existing.status === 'completed' || existing.status === 'failed') {
+      if (existing.status !== status || fingerprint(existing.result!) !== fingerprint(result)) throw new Error('MANAGED_OPERATION_CONFLICT');
+      return structuredClone(existing);
     }
-    receipt.status = status; receipt.result = structuredClone(result); this.persist(next); return structuredClone(receipt);
+    const updated: OperationReceipt = { ...existing, status, result: structuredClone(result) };
+    const operations = row.operations.slice();
+    operations[index] = updated;
+    this.persist(this.replaceRow(row, { ...row, operations }), [id]);
+    return structuredClone(updated);
   }
   listOperations(scope: ManagedSessionScope, id: string): OperationReceipt[] {
     return structuredClone(this.row(scope, id).operations);
@@ -252,17 +311,57 @@ export class ManagedSessionStore {
     return structuredClone(this.row(scope, id).operations.find(o => o.operationId === operationId) ?? null);
   }
   appendEvent(scope: ManagedSessionScope, id: string, input: { eventId: string; type: string; payload: JsonValue }): ManagedEvent {
-    identifier.parse(input.eventId); identifier.parse(input.type); fingerprint(input.payload);
-    const next = structuredClone(this.state); const row = this.row(scope, id, next);
-    const previous = row.events.find(e => e.eventId === input.eventId);
-    if (previous) {
-      if (previous.type !== input.type || fingerprint(previous.payload) !== fingerprint(input.payload)) throw new Error('MANAGED_EVENT_CONFLICT');
-      return structuredClone(previous);
+    return this.appendEvents(scope, id, [input])[0]!;
+  }
+  appendEvents(
+    scope: ManagedSessionScope,
+    id: string,
+    inputs: readonly { eventId: string; type: string; payload: JsonValue }[],
+    options?: { title?: string },
+  ): ManagedEvent[] {
+    if (options?.title !== undefined) z.string().max(1024).parse(options.title);
+    for (const input of inputs) {
+      identifier.parse(input.eventId);
+      identifier.parse(input.type);
+      fingerprint(input.payload);
     }
-    const event: ManagedEvent = { eventId: input.eventId, type: input.type, payload: structuredClone(input.payload), sequence: row.events.length + 1, createdAt: Date.now() };
-    row.events.push(event); row.session.updatedAt = event.createdAt; this.persist(next);
-    for (const listener of this.listeners) { try { listener(structuredClone(row.session), structuredClone(event)); } catch { /* durable event remains available through cursor replay */ } }
-    return structuredClone(event);
+    const row = this.row(scope, id);
+    const events = row.events.slice();
+    const byId = new Map(events.map(event => [event.eventId, event]));
+    const resolved: ManagedEvent[] = [];
+    const added: ManagedEvent[] = [];
+    const now = Date.now();
+    for (const input of inputs) {
+      const previous = byId.get(input.eventId);
+      if (previous) {
+        if (previous.type !== input.type || fingerprint(previous.payload) !== fingerprint(input.payload)) throw new Error('MANAGED_EVENT_CONFLICT');
+        resolved.push(previous);
+        continue;
+      }
+      const event: ManagedEvent = { eventId: input.eventId, type: input.type, payload: structuredClone(input.payload), sequence: events.length + 1, createdAt: now };
+      events.push(event);
+      byId.set(event.eventId, event);
+      resolved.push(event);
+      added.push(event);
+    }
+    const titleChanged = options?.title !== undefined && options.title !== row.session.title;
+    if (added.length === 0 && !titleChanged) return structuredClone(resolved);
+    const nextRow: Row = {
+      ...row,
+      session: {
+        ...row.session,
+        ...(options?.title !== undefined ? { title: options.title } : {}),
+        updatedAt: added.at(-1)?.createdAt ?? now,
+      },
+      events,
+    };
+    this.persist(this.replaceRow(row, nextRow), [id]);
+    for (const event of added) {
+      for (const listener of this.listeners) {
+        try { listener(structuredClone(nextRow.session), structuredClone(event)); } catch { /* durable event remains available through cursor replay */ }
+      }
+    }
+    return structuredClone(resolved);
   }
   readEvents(scope: ManagedSessionScope, id: string, afterSequence = 0, limit = 100): { events: ManagedEvent[]; nextSequence: number; hasMore: boolean } {
     const row = this.row(scope, id);
