@@ -74,7 +74,7 @@ function App() {
         正在检查登录状态…
       </div>
     ) : deviceLogin && account ? (
-      <DeviceLoginComplete browserToken={deviceLogin} />
+      <DeviceLoginComplete browserToken={deviceLogin} accountName={account.account} onSwitchedAccount={() => { setAccount(null); go('/app/login') }} />
     ) : path === '/app/remote' && account ? (
       <DevicesPage account={account.account} onSignedOut={signedOut} />
     ) : path === '/app/login' ? (
