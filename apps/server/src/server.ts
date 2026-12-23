@@ -9,7 +9,7 @@ import { deviceRegistrationRequestSchema, deviceRefreshRequestSchema, liveActivi
 import { ApiError, Store, equal, hash, secret } from './store.js'
 import { createApnsAlertSender, createApnsSender, type ApnsConfig } from './apns.js'
 import { createFcmSender, FcmTokenCache } from './fcm.js'
-import { IdentitySessions, XcodexProvider, type IdentityProvider } from './xcodex-auth.js'
+import { IdentitySessions, XcodexProvider, type IdentityProvider, type SupabaseOAuthProvider } from './xcodex-auth.js'
 import { WechatOpenProvider, type WechatAuthConfig, type WechatProvider } from './wechat-auth.js'
 import { DeviceLogins, ExchangeValidationError } from './device-login.js'
 import { Gateway } from './gateway.js'
@@ -55,6 +55,7 @@ export interface Config {
   maxFramesPerSec?: number
   logLevel?: LogLevel
   authMode?: 'local' | 'xcodex'
+  appleLoginEnabled?: boolean
   xcodexCredentialKey?: string
   xcodexOrigin?: string
   xcodexSupabaseOrigin?: string
@@ -268,6 +269,7 @@ export function createRemoteServer(config: Config) {
   const provider = config.identityProvider ?? new XcodexProvider(config.xcodexOrigin ?? 'https://xcodex.vip', config.xcodexSupabaseOrigin ?? 'https://ahsurstleqvxlfxmawor.supabase.co', fetch, logger.child('identity'))
   const wechat: WechatProvider | undefined = config.wechatProvider ?? (config.wechat ? new WechatOpenProvider(config.wechat, fetch, logger.child('wechat')) : undefined)
   const identities = config.authMode === 'xcodex' ? new IdentitySessions(store, provider, config.xcodexCredentialKey ?? '') : undefined
+  const appleLogin = Boolean(identities && config.appleLoginEnabled && provider.oauthUrl && provider.oauthExchange)
   if (!identities && store.users().some(([, u]) => u.provider === 'xcodex')) throw new Error('External identities require xcodex mode; restore the pre-migration backup to roll back')
   const deviceLogins = new DeviceLogins(store, url.origin, config.deviceLoginRedirectUris)
   const sessions = new Map<string, { userId: string; expires: number }>()
@@ -321,9 +323,14 @@ export function createRemoteServer(config: Config) {
   }
   function cookie(value: string, age: number): string { return `dsh_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}` }
   const profile = (userId: string) => ({ userId, account: store.user(userId).account, profile: { displayName: store.user(userId).account }, isAdmin: false })
-  const oauthFlows = new Map<string, { verifier: string; expires: number; deviceLogin?: string }>()
+  const oauthFlows = new Map<string, { provider: SupabaseOAuthProvider; verifier: string; proofHash: string; expires: number; deviceLogin?: string }>()
   const callbackPath = '/api/v1/auth/supabase/callback'
-  function flowCookie(value: string, age: number) { return `dsh_oauth=${value}; Path=${callbackPath}; HttpOnly; SameSite=Lax; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}` }
+  // Concurrent tabs must not overwrite each other's proof. The public state is
+  // only a lookup key. Possession of the return URL alone cannot redeem a flow.
+  function proofName(key: string) { return 'dsh_oauth_' + key.slice(0, 24) }
+  function flowCookie(key: string, value: string, age: number) {
+    return `${proofName(key)}=${value}; Path=${callbackPath}; HttpOnly; SameSite=Lax; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}`
+  }
   const wechatFlows = new Map<string, { expires: number; deviceLogin?: string; qrKey?: string }>()
   const qrSessions = new Map<string, { provider: 'wechat'; expires: number; status: 'pending' | 'complete'; token?: string }>()
   const wechatCallbackPath = '/api/v1/auth/wechat/callback'
@@ -450,23 +457,50 @@ export function createRemoteServer(config: Config) {
       rate(`oauth-callback:${clientAddress(req, trustedProxyIps)}`, 30)
       // Only the initiating browser can redeem a single-use, server-held PKCE flow.
       const state = requestUrl.searchParams.get('remote_state') ?? ''
-      const browserState = /(?:^|;\s*)dsh_oauth=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1] ?? ''
-      const flow = oauthFlows.get(hash(state))
+      const key = hash(state)
+      const pending = /^[A-Za-z0-9_-]{43}$/.test(state) ? oauthFlows.get(key) : undefined
+      const prefix = proofName(key) + '='
+      const proof = (req.headers.cookie ?? '').split(/;\s*/).find(part => part.startsWith(prefix))?.slice(prefix.length)
+      // A cross-site form POST followed by a redirect can omit Lax cookies.
+      // Retry once from a top-level same-origin document, with the same checks.
+      // Never put callback data in the HTML or issue a proof on the return path.
+      if (pending?.provider === 'apple' && pending.expires > Date.now() && !proof &&
+          req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-site'] === 'cross-site' &&
+          !requestUrl.searchParams.has('oauth_retry')) {
+        const nonce = secret()
+        res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`)
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(`<!doctype html><meta charset="utf-8"><title>Xagent</title><script nonce="${nonce}">const u=new URL(location.href);u.hash='';u.searchParams.set('oauth_retry','1');location.replace(u.href)</script>`)
+        return
+      }
+      const flow = pending && proof && equal(hash(proof), pending.proofHash) ? pending : undefined
       let destination = '/app/remote'
       try {
-        if (!identities || !provider.oauthExchange || !state || !equal(state, browserState) || !flow || flow.expires <= Date.now()) throw new ApiError('AUTH_FLOW_EXPIRED', 401)
-        oauthFlows.delete(hash(state))
+        if (!identities || !provider.oauthExchange || !flow || flow.expires <= Date.now()) throw new ApiError('AUTH_FLOW_EXPIRED', 401)
+        oauthFlows.delete(key)
         const code = requestUrl.searchParams.get('code')
+        if (flow.provider === 'apple' && ['server_error', 'temporarily_unavailable', 'invalid_request'].includes(requestUrl.searchParams.get('error') ?? '')) {
+          throw new ApiError('AUTH_SERVICE_UNAVAILABLE', 503)
+        }
         if (requestUrl.searchParams.has('error') || !code || code.length > 4096) throw new ApiError('AUTH_CANCELLED', 401)
         if (flow.deviceLogin) deviceLogins.browser(flow.deviceLogin)
         const grant = await provider.oauthExchange(code, flow.verifier)
-        const session = issueSession(identities.accept(grant))
+        // Apple's relay address must never trigger a legacy migration by email.
+        if (flow.provider === 'apple' && (grant.provider !== 'supabase' || grant.subjectSource !== 'supabase' || !z.string().uuid().safeParse(grant.subject).success)) {
+          throw new ApiError('ACCOUNT_IDENTITY_CONFLICT', 409)
+        }
+        const session = issueSession(identities.accept(grant, { adoptSameEmail: flow.provider !== 'apple' }))
         if (flow.deviceLogin) destination = '/app/login#device_login=' + encodeURIComponent(flow.deviceLogin)
-        res.setHeader('Set-Cookie', [cookie(session.token, 8 * 3600), flowCookie('', 0)])
+        res.setHeader('Set-Cookie', [cookie(session.token, 8 * 3600), flowCookie(key, '', 0)])
       } catch (error) {
         const code = error instanceof ApiError ? error.code : 'AUTH_SERVICE_UNAVAILABLE'
         destination = '/app/login?auth_error=' + encodeURIComponent(code) + (flow?.deviceLogin ? '#device_login=' + encodeURIComponent(flow.deviceLogin) : '')
-        res.setHeader('Set-Cookie', flowCookie('', 0))
+        if (flow) res.setHeader('Set-Cookie', flowCookie(key, '', 0))
+        const stage = !pending ? 'unknown_flow' : pending.expires <= Date.now() ? 'expired'
+          : !proof ? 'missing_proof' : !flow ? 'wrong_proof'
+          : requestUrl.searchParams.has('error') ? 'upstream_callback' : 'exchange'
+        logger.warn('oauth_callback_rejected', { stage, errorCode: code, provider: pending?.provider ?? 'unknown',
+          retried: requestUrl.searchParams.has('oauth_retry') })
       }
       res.writeHead(303, { Location: destination }); res.end(); return
     }
@@ -551,7 +585,7 @@ export function createRemoteServer(config: Config) {
       json(res, 200, result); return
     }
     if (method === 'GET' && path === '/api/v1/auth/methods') {
-      json(res, 200, { mode: identities ? 'supabase' : 'local', google: !!identities && !!provider.oauthUrl, emailCode: !!identities && !!provider.sendOtp, wechat: Boolean(wechat) }); return
+      json(res, 200, { mode: identities ? 'supabase' : 'local', google: !!identities && !!provider.oauthUrl, apple: appleLogin, emailCode: !!identities && !!provider.sendOtp, wechat: Boolean(wechat) }); return
     }
     if (method === 'POST' && path === '/api/v1/auth/wechat/start') {
       if (!wechat) throw new ApiError('METHOD_NOT_FOUND', 404)
@@ -613,7 +647,9 @@ export function createRemoteServer(config: Config) {
       // Browser-only BFF endpoints: reject login CSRF, including requests with no Origin.
       if (req.headers.origin !== url.origin) throw new ApiError('AUTH_INVALID', 403)
       rate(`login:${client}`, 20)
-      if (path === '/api/v1/auth/supabase/google' && provider.oauthUrl) {
+      const oauthProvider = path === '/api/v1/auth/supabase/google' ? 'google'
+        : path === '/api/v1/auth/supabase/apple' && appleLogin ? 'apple' : undefined
+      if (oauthProvider && provider.oauthUrl) {
         for (const [key, flow] of oauthFlows) if (flow.expires <= Date.now()) oauthFlows.delete(key)
         if (oauthFlows.size >= 256) throw new ApiError('RATE_LIMITED', 429)
         const { deviceLogin } = z.object({ deviceLogin: z.string().optional() }).parse(await body(req))
@@ -621,9 +657,10 @@ export function createRemoteServer(config: Config) {
         const state = secret(), verifier = secret()
         const challenge = createHash('sha256').update(verifier).digest('base64url')
         const redirectTo = url.origin + callbackPath + '?remote_state=' + encodeURIComponent(state)
-        const destination = await provider.oauthUrl(redirectTo, challenge)
-        oauthFlows.set(hash(state), { verifier, expires: Date.now() + 600000, deviceLogin })
-        res.setHeader('Set-Cookie', flowCookie(state, 600))
+        const destination = await provider.oauthUrl(redirectTo, challenge, oauthProvider)
+        const key = hash(state), proof = secret()
+        oauthFlows.set(key, { provider: oauthProvider, verifier, proofHash: hash(proof), expires: Date.now() + 600000, deviceLogin })
+        res.setHeader('Set-Cookie', flowCookie(key, proof, 600))
         json(res, 200, { url: destination }); return
       }
       if (path === '/api/v1/auth/supabase/otp/send' && provider.sendOtp) {

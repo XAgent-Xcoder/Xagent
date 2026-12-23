@@ -13,10 +13,11 @@ const grantSchema = z.object({
   refreshToken: z.string().min(1).max(16384).optional(), expiresAt: z.number().finite(),
 })
 export type IdentityGrant = z.infer<typeof grantSchema>
+export type SupabaseOAuthProvider = 'google' | 'apple'
 export interface IdentityProvider {
   login(email: string, password: string): Promise<IdentityGrant>
   verify(grant: IdentityGrant, checkpoint?: (grant: IdentityGrant) => void): Promise<IdentityGrant>
-  oauthUrl?(redirectTo: string, challenge: string): Promise<string>
+  oauthUrl?(redirectTo: string, challenge: string, provider?: SupabaseOAuthProvider): Promise<string>
   oauthExchange?(code: string, verifier: string): Promise<IdentityGrant>
   sendOtp?(email: string): Promise<void>
   verifyOtp?(email: string, code: string): Promise<IdentityGrant>
@@ -116,11 +117,18 @@ export class XcodexProvider implements IdentityProvider {
   async passwordLogin(email: string, password: string): Promise<IdentityGrant> {
     return this.grantFromTokens(await this.supabaseRequest('token?grant_type=password', { email, password }))
   }
-  async oauthUrl(redirectTo: string, challenge: string): Promise<string> {
+  async oauthUrl(redirectTo: string, challenge: string, provider: SupabaseOAuthProvider = 'google'): Promise<string> {
     const cfg = await this.settings()
     if (!cfg.supabase.enabled) throw unavailable()
+    if (provider === 'apple') {
+      // Keep users on the device login page when the upstream provider isn't configured.
+      const result = await this.call(this.supabase + '/auth/v1/settings', undefined, { apikey: cfg.supabase.publishable_key })
+      const settings = z.object({ external: z.object({ apple: z.boolean() }) }).safeParse(result.data)
+      if (result.status !== 200 || !settings.success) throw unavailable()
+      if (!settings.data.external.apple) throw new ApiError('AUTH_APPLE_NOT_ENABLED', 503)
+    }
     const url = new URL(this.supabase + '/auth/v1/authorize')
-    url.search = new URLSearchParams({ provider: 'google', redirect_to: redirectTo, code_challenge: challenge, code_challenge_method: 's256' }).toString()
+    url.search = new URLSearchParams({ provider, redirect_to: redirectTo, code_challenge: challenge, code_challenge_method: 's256' }).toString()
     return url.href
   }
   async oauthExchange(code: string, verifier: string): Promise<IdentityGrant> {
@@ -236,11 +244,11 @@ export class IdentitySessions {
   async login(email: string, password: string) {
     return this.accept(await this.provider.login(email, password))
   }
-  accept(value: IdentityGrant) {
+  accept(value: IdentityGrant, options: { adoptSameEmail?: boolean } = {}) {
     const grant = grantSchema.parse(value), id = externalUserId(grant)
     if (this.closed) throw unavailable()
     this.store.setUser(id, grant.email, this.seal(id, grant))
-    this.adoptSameEmail(grant, id)
+    if (options.adoptSameEmail !== false) this.adoptSameEmail(grant, id)
     this.cache.set(id, { until: Math.min(Date.now() + 60000, grant.expiresAt) })
     return id
   }
@@ -252,6 +260,8 @@ export class IdentitySessions {
       if (uid === id || u.provider !== 'xcodex') continue
       let old: IdentityGrant
       try { old = this.open(uid) } catch { continue }
+      // A later Google or password login must not absorb a separate Apple UUID.
+      if (old.subjectSource === 'supabase' && grant.subjectSource === 'supabase') continue
       if (old.email.toLowerCase() === email) this.store.migrateUser(uid, id)
     }
   }

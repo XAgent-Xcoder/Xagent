@@ -51,6 +51,8 @@ const startSchema = z.object({
   device: accountDeviceDescriptorSchema,
   codeChallenge: proof, state: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/),
   redirectUri: z.string().max(2048).optional(),
+  // iOS supplies this display hint on the official origin. It never grants access.
+  storefrontGroup: z.enum(['mainland', 'international', 'unknown']).optional(),
 }).strict()
 type Flow = z.infer<typeof startSchema> & {
   requestId: string; browserHash: string; pickupHash: string; expiresAt: number
@@ -72,7 +74,7 @@ export class DeviceLogins {
     }
   }
   start(input: unknown) {
-    const data = startSchema.parse(input)
+    const { storefrontGroup: _storefrontGroup, ...data } = startSchema.parse(input)
     if (data.redirectUri && !this.redirects.has(data.redirectUri)) throw new ApiError('DEVICE_LOGIN_REDIRECT_DENIED', 400)
     for (const [id, flow] of this.flows) if (flow.expiresAt <= this.now()) this.flows.delete(id)
     if (this.flows.size >= 256) throw new ApiError('RATE_LIMITED', 429)

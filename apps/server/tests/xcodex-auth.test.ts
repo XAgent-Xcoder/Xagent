@@ -187,6 +187,30 @@ it('exchanges browser Google/OTP/password credentials through the pinned Supabas
  expect(calls.some(c=>c.url.endsWith('/auth/login'))).toBe(false)
 })
 
+it('checks Apple against the pinned Supabase settings and creates the PKCE URL', async () => {
+ const { auth, calls } = provider(url => url.endsWith('/config') ? [200, config] : [200, { external: { apple: true } }])
+ const redirect = 'https://remote.example/api/v1/auth/supabase/callback?remote_state=nonce'
+ const url = new URL(await auth.oauthUrl(redirect, 'challenge', 'apple'))
+ expect(calls.map(c => c.url)).toEqual([issuer + '/api/portal/config', supabase + '/auth/v1/settings'])
+ expect(calls[1]!.init).toMatchObject({ method: 'GET', redirect: 'error', headers: { apikey: 'public-key' } })
+ expect(url.origin + url.pathname).toBe(supabase + '/auth/v1/authorize')
+ expect(Object.fromEntries(url.searchParams)).toMatchObject({
+  provider: 'apple', redirect_to: redirect, code_challenge: 'challenge', code_challenge_method: 's256',
+ })
+})
+
+it.each([
+ [200, { external: { apple: false } }, 'AUTH_APPLE_NOT_ENABLED'],
+ [200, { external: {} }, 'AUTH_SERVICE_UNAVAILABLE'],
+ [503, { external: { apple: true } }, 'AUTH_SERVICE_UNAVAILABLE'],
+] as const)('rejects an unavailable Apple provider (%s, %j) without disabling Google', async (status, data, code) => {
+ const { auth, calls } = provider(url => url.endsWith('/config') ? [200, config] : [status, data])
+ const callback = 'https://remote.example/api/v1/auth/supabase/callback'
+ await expect(auth.oauthUrl(callback, 'challenge', 'apple')).rejects.toMatchObject({ status: 503, code })
+ expect(new URL(await auth.oauthUrl(callback, 'challenge')).searchParams.get('provider')).toBe('google')
+ expect(calls.filter(c => c.url.endsWith('/settings'))).toHaveLength(1)
+})
+
 it('reports expired email codes as invalid login credentials, not account disablement',async()=>{
  const {auth}=provider(url=>url.endsWith('/config')?[200,config]:[403,{error_code:'otp_expired'}])
  await expect(auth.verifyOtp(user.email,'123456')).rejects.toMatchObject({code:'AUTH_INVALID',status:401})

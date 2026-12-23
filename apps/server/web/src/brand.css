@@ -404,6 +404,22 @@ footer .brand {
   margin-bottom: 16px;
   text-align: left;
 }
+.auth-content .ant-btn.apple-login:not(:disabled) {
+  color: #fff;
+  background: #000;
+  border-color: #000;
+}
+:root[data-theme='dark'] .auth-content .ant-btn.apple-login:not(:disabled) {
+  color: #000;
+  background: #fff;
+  border-color: #fff;
+}
+.auth-content .apple-login .anticon {
+  font-size: 20px;
+}
+.auth-content .ant-btn + .apple-login {
+  margin-top: 12px;
+}
 .auth-actions {
   display: flex;
   flex-direction: column;

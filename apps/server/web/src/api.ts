@@ -33,6 +33,7 @@ export function authMessage(code: string): string {
     EMAIL_NOT_VERIFIED: '请先完成邮箱验证。', AUTH_ACCESS_DENIED: '当前账号暂时无法使用服务。',
     ACCOUNT_IDENTITY_CONFLICT: '账号身份校验失败，请联系支持。',
     AUTH_SERVICE_UNAVAILABLE: '登录服务暂时不可用，请稍后重试。',
+    AUTH_APPLE_NOT_ENABLED: '当前服务尚未开通 Apple 登录，请先使用 Google 或邮箱登录。',
     AUTH_FLOW_EXPIRED: '登录请求已过期或不是从当前浏览器发起，请重新点击登录。',
     AUTH_CANCELLED: '登录未完成，请重新尝试。', INVALID_MESSAGE: '请检查填写的信息。',
   }
