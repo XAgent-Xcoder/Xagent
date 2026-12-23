@@ -61,6 +61,7 @@ const fcm = fcmRequired ? {
 } : undefined
 const app = createRemoteServer({
   authMode,
+  appleLoginEnabled: process.env.DSH_SERVER_APPLE_LOGIN_ENABLED === 'true',
   deviceLoginRedirectUris: (process.env.DSH_DEVICE_LOGIN_REDIRECT_URIS ?? '').split(',').map(value => value.trim()).filter(Boolean),
   xcodexCredentialKey: process.env.DSH_XCODEX_CREDENTIAL_KEY,
   xcodexOrigin: process.env.DSH_XCODEX_ORIGIN,

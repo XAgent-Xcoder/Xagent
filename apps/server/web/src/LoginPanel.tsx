@@ -1,13 +1,14 @@
 // Login methods adapted from xcodex's login page; Remote uses a same-origin BFF
 // instead of Next.js/Supabase browser cookies. Upstream tokens stay on the server.
 import { Alert, Button, Form, Input, Divider } from 'antd'
-import { ArrowLeftOutlined, ArrowRightOutlined, GoogleOutlined } from '@ant-design/icons'
+import { AppleFilled, ArrowLeftOutlined, ArrowRightOutlined, GoogleOutlined } from '@ant-design/icons'
 import { useEffect, useRef, useState } from 'react'
 import { api, authMessage, type Account } from './api'
 import { ThemeToggle } from './ThemeToggle'
 interface Methods {
   mode: 'local' | 'supabase'
   google: boolean
+  apple?: boolean
   emailCode: boolean
 }
 export function LoginPanel({
@@ -99,9 +100,9 @@ export function LoginPanel({
       onAuthSuccess(result)
     })
   }
-  async function google() {
+  async function oauth(provider: 'google' | 'apple') {
     await perform(async () => {
-      const result = await api<{ url: string }>('/auth/supabase/google', {
+      const result = await api<{ url: string }>(`/auth/supabase/${provider}`, {
         deviceLogin: new URLSearchParams(window.location.hash.slice(1)).get('device_login') ?? undefined,
       })
       window.location.assign(result.url)
@@ -111,7 +112,7 @@ export function LoginPanel({
     if (!methods || oauthStarted.current || initialError) return
     const fragment = new URLSearchParams(window.location.hash.slice(1))
     const provider = fragment.get('login_provider')
-    if (provider !== 'google' || !methods.google) return
+    if ((provider !== 'google' && provider !== 'apple') || !methods[provider]) return
     oauthStarted.current = true
     fragment.delete('login_provider')
     window.history.replaceState(
@@ -119,7 +120,7 @@ export function LoginPanel({
       '',
       window.location.pathname + window.location.search + '#' + fragment.toString(),
     )
-    void google()
+    void oauth(provider)
   }, [methods])
 
   const otp = method === 'code'
@@ -137,7 +138,7 @@ export function LoginPanel({
         <h1>{deviceLogin ? '登录并连接设备' : '登录 Xagent'}</h1>
         <p>
           {deviceLogin
-            ? '登录后即可返回插件或 App。'
+            ? '登录并确认授权后，即可返回插件或 App。'
             : methods?.mode === 'supabase'
               ? '使用你的 Xcoder 账号继续'
               : '登录后查看你的设备。'}
@@ -150,13 +151,23 @@ export function LoginPanel({
             <span role="status">正在获取登录方式…</span>
           ))}
         {methods?.google && (
-          <>
-            <Button block size="large" icon={<GoogleOutlined />} onClick={google} disabled={loading}>
-              使用 Google 继续
-            </Button>
-            <Divider plain>或</Divider>
-          </>
+          <Button block size="large" icon={<GoogleOutlined />} onClick={() => oauth('google')} disabled={loading}>
+            使用 Google 继续
+          </Button>
         )}
+        {methods?.apple && (
+          <Button
+            className="apple-login"
+            block
+            size="large"
+            icon={<AppleFilled aria-hidden />}
+            onClick={() => oauth('apple')}
+            disabled={loading}
+          >
+            通过 Apple 登录
+          </Button>
+        )}
+        {(methods?.google || methods?.apple) && <Divider plain>或</Divider>}
         <Form form={form} layout="vertical" onFinish={submit} requiredMark={false} hidden={!methods}>
           <Form.Item
             name="email"

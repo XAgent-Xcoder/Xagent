@@ -35,7 +35,9 @@
 
 客户端复用现有设备 ID/公钥，生成新的 32 字节随机 verifier（base64url）和 state；challenge 为 SHA-256(verifier) 的 base64url，无 padding。
 
-请求：`{device:原有 AccountDeviceDescriptor,codeChallenge:string,state:string,redirectUri?:string}`。device.role 为 host 或 client。不得提交 ownerId。私钥和 verifier 不上传。
+请求体为 `{device:AccountDeviceDescriptor,codeChallenge:string,state:string,redirectUri?:string,storefrontGroup?:string}`。device.role 为 host 或 client。不得提交 ownerId。私钥和 verifier 不上传。
+
+iOS 可附带 `storefrontGroup`，只接受 `mainland`、`international` 或 `unknown`。服务端校验后丢弃该提示，不保存、不用于授权。其他未声明的字段仍会被拒绝。
 
 响应：`{requestId,loginUrl,pickupToken,expiresAt,interval:2}`。时间为 Unix 毫秒；有效期10分钟。pickupToken 留在插件 Node/App 内存，不放 URL、不发送给浏览器、不记录日志。loginUrl 的 URL fragment（`#device_login=…`）含独立随机浏览器凭据，不进入 HTTP 请求路径和访问日志，与 pickupToken 不同。每次创建取代客户端自己上一轮等待，不复用过期链接。
 
@@ -45,7 +47,7 @@
 
 请求 `{browserToken}`，必须有同源 Origin 和当前 Remote 登录会话。服务端验证账号状态，绑定 ownerId，生成一次性 code，不立即注册设备。重复完成同一账号返回相同结果；其他账号不能重新绑定。返回 `{status:'complete',redirectUrl?:string}`。
 
-有移动端回调时，redirectUrl 为白名单地址附加 `code`、`state`、`requestId`；无回调时网页显示“登录完成，可以返回电脑”。网页登录 UI 自动调用，不添加确认步骤。Google flow 必须保留 device_login 上下文。
+网页仅在用户确认当前账号后调用此接口。Google、Apple 回跳和退出换账号都保留当前 `device_login`。有移动端回调时，redirectUrl 为白名单地址附加 `code`、`state`、`requestId`。无回调时网页提示用户返回插件或 App。
 
 ### POST /auth/device/poll
 
@@ -156,14 +158,21 @@ https://agent.xcodex.vip/api/v1/auth/supabase/callback?remote_state=*
 
 不要修改原 Site URL，也不要删除官网已有回调。Google 提供方继续使用同一个 Supabase 项目原有的 Google 回调地址，不需要把 Remote 地址填进 Google 的 redirect_uri。`remote_state` 为每次随机值，仅此查询参数使用通配符。配置依据见 [Supabase Redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls)。
 
-服务端流程：
+**启用 Apple 网页登录**
 
-- `GET /api/v1/auth/methods` 返回当前模式及 Google/邮箱验证码入口能力。
-- `POST /api/v1/auth/supabase/google` 生成 PKCE verifier/challenge、十分钟一次性 flow、HttpOnly/SameSite=Lax 浏览器绑定 Cookie，返回 Supabase 授权 URL。
-- `GET /api/v1/auth/supabase/callback?remote_state=...&code=...` 验证浏览器绑定、有效期和一次性状态；服务端兑换 Supabase 凭证并调用 xcodex `/me` 验证身份，最后设置 Remote 登录 Cookie，跳转 `/app/remote`。失败仅携带受控错误码返回登录页，不回传原始上游错误。服务重启后未完成登录需重新发起。
+1. 确认 `DSH_SERVER_AUTH_MODE=xcodex`，且 `DSH_XCODEX_SUPABASE_ORIGIN` 与门户返回的 Supabase 项目一致。Apple 与 Google 共用上面的 Xagent 回调。
+2. 在 Apple 网页登录的 Services ID 中登记 Supabase 的回调地址 `https://<项目域名>/auth/v1/callback`。在该项目的 Apple 提供方配置 Services ID 和有效的 Client Secret。Xagent 无需 Apple 私钥或 Client Secret。
+3. 将 `DSH_SERVER_APPLE_LOGIN_ENABLED` 设为 `true`，重启更新后的服务。默认值为 `false`，关闭后重启即可隐藏入口并停用 Apple 登录发起接口。
+
+**服务端流程**
+
+- `GET /api/v1/auth/methods` 返回当前模式和登录入口。网页根据 `apple` 决定是否显示按钮。用户点击时，服务端还会检查 Supabase 是否已启用 Apple。
+- `POST /api/v1/auth/supabase/google` 和 `POST /api/v1/auth/supabase/apple` 分别发起登录。每次生成独立的 PKCE verifier/challenge、十分钟一次性状态及 HttpOnly、SameSite=Lax 的浏览器绑定 Cookie。并行登录不会互相覆盖。
+- `GET /api/v1/auth/supabase/callback?remote_state=...&code=...` 校验浏览器绑定和有效期。Apple 跨站导航没有带回 Cookie 时允许一次同源重试，仍需原 Cookie。通过后服务端消费状态，兑换 Supabase 凭证并设置 Remote 会话。Apple 登录按签发方和 Supabase 用户 UUID 识别账号，不按邮箱迁移设备。
+- 普通登录回到 `/app/remote`，设备登录回到确认页。已验证浏览器绑定的用户取消登录时可以沿用原设备请求重试。失败只返回受控错误码，服务重启后未完成登录需重新发起。
 - `POST /api/v1/auth/supabase/otp/send` 请求体 `{email}`；同邮箱一分钟一次，保留全局/IP 限流。
-- `POST /api/v1/auth/supabase/otp/verify` 请求体 `{email,code}`；验证验证码，再验证 `/me`。
-- `POST /api/v1/auth/supabase/password` 请求体 `{email,password}`；直接使用 Supabase password grant，再验证 `/me`。旧 `/auth/login` 保留供现有客户端兼容。
+- `POST /api/v1/auth/supabase/otp/verify` 接收 `{email,code}`，从 Supabase 验证成功的响应获取用户身份。
+- `POST /api/v1/auth/supabase/password` 接收 `{email,password}`，从 Supabase password grant 响应获取用户身份。旧 `/auth/login` 保留供现有客户端兼容。
 - 上述新增 POST 是**浏览器同源接口**，必须有匹配 Remote origin 的 `Origin`；不能让第三方页面发起登录 CSRF。上游 access/refresh token 只在服务端加密保存，不返回前端，不放进跳转 URL 或浏览器 localStorage。
 
 ## 上游身份与凭据
