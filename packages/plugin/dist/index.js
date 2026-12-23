@@ -125770,14 +125770,26 @@ var ManagedAgentBackend = class {
       this.append(session3, "step/start", { turn, step: step + 1 });
     }
   }
-  publishApproval(eventId, approval, target4) {
-    for (const [queue, owner] of this.eventQueues) {
-      const current = this.principal();
+  // A stream opened before the Host authenticated has no owner yet; it adopts the
+  // first authenticated principal. A stream already bound to another principal closes.
+  ownedQueues(session3) {
+    const current = this.principal();
+    const owned = [];
+    for (const [queue, recorded] of this.eventQueues) {
+      if (recorded === void 0 && current) this.eventQueues.set(queue, current);
+      const owner = recorded ?? current;
       if (!owner || !current || owner.ownerId !== current.ownerId || owner.hostId !== current.hostId) {
         queue.close();
         continue;
       }
-      if (owner.ownerId !== approval.session.ownerId || owner.hostId !== approval.session.hostId || target4 && queue !== target4) continue;
+      if (owner.ownerId !== session3.ownerId || owner.hostId !== session3.hostId) continue;
+      owned.push(queue);
+    }
+    return owned;
+  }
+  publishApproval(eventId, approval, target4) {
+    for (const queue of this.ownedQueues(approval.session)) {
+      if (target4 && queue !== target4) continue;
       queue.push({
         type: "waterfall",
         event: "approval/request",
@@ -125950,15 +125962,7 @@ var ManagedAgentBackend = class {
       this.assertPrincipal(approval.session, signal);
       await connection.approve(approval.requestId, choice);
       this.approvals.delete(String(request.eventId));
-      for (const [queue, owner] of this.eventQueues) {
-        const current = this.principal();
-        if (!owner || !current || owner.ownerId !== current.ownerId || owner.hostId !== current.hostId) {
-          queue.close();
-          continue;
-        }
-        if (owner.ownerId !== approval.session.ownerId || owner.hostId !== approval.session.hostId) continue;
-        queue.push({ type: "cancel", eventId: String(request.eventId) });
-      }
+      for (const queue of this.ownedQueues(approval.session)) queue.push({ type: "cancel", eventId: String(request.eventId) });
       this.liveRecompute(approval.session);
       return void 0;
     }

@@ -699,11 +699,23 @@ private readonly logger?: SafeLogger
       this.append(session, 'step/start', { turn, step: step + 1 })
     }
   }
-  private publishApproval(eventId: string, approval: { session: ManagedSession; requestId: string; choices: string[]; title: string; data: unknown }, target?: AsyncValueQueue) {
-    for (const [queue, owner] of this.eventQueues) {
-      const current = this.principal()
+  // A stream opened before the Host authenticated has no owner yet; it adopts the
+  // first authenticated principal. A stream already bound to another principal closes.
+  private ownedQueues(session: ManagedSession): AsyncValueQueue[] {
+    const current = this.principal()
+    const owned: AsyncValueQueue[] = []
+    for (const [queue, recorded] of this.eventQueues) {
+      if (recorded === undefined && current) this.eventQueues.set(queue, current)
+      const owner = recorded ?? current
       if (!owner || !current || owner.ownerId !== current.ownerId || owner.hostId !== current.hostId) { queue.close(); continue }
-      if (owner.ownerId !== approval.session.ownerId || owner.hostId !== approval.session.hostId || (target && queue !== target)) continue
+      if (owner.ownerId !== session.ownerId || owner.hostId !== session.hostId) continue
+      owned.push(queue)
+    }
+    return owned
+  }
+  private publishApproval(eventId: string, approval: { session: ManagedSession; requestId: string; choices: string[]; title: string; data: unknown }, target?: AsyncValueQueue) {
+    for (const queue of this.ownedQueues(approval.session)) {
+      if (target && queue !== target) continue
       queue.push({ type: 'waterfall', event: 'approval/request', eventId, agentId: approval.session.id,
         request: { toolName: approval.title, reason: JSON.stringify(approval.data).slice(0, 16384) } })
     }
@@ -857,12 +869,7 @@ private readonly logger?: SafeLogger
       // owner-matching queues, so the answer must reach exactly those —
       // without it the other clients keep their approval box (L10/L11
       // Host-side gap). A foreign owner's queue closes instead (same policy).
-      for (const [queue, owner] of this.eventQueues) {
-        const current = this.principal()
-        if (!owner || !current || owner.ownerId !== current.ownerId || owner.hostId !== current.hostId) { queue.close(); continue }
-        if (owner.ownerId !== approval.session.ownerId || owner.hostId !== approval.session.hostId) continue
-        queue.push({ type: 'cancel', eventId: String(request.eventId) })
-      }
+      for (const queue of this.ownedQueues(approval.session)) queue.push({ type: 'cancel', eventId: String(request.eventId) })
       this.liveRecompute(approval.session)
       return undefined
     }
