@@ -2173,4 +2173,4 @@ The full Server and Remote plugin implement phone confirmation followed by one l
 
 ## xcodex 设备浏览器登录扩展（2026-11-13）
 
-完整接口、字段、PKCE/领取密钥边界与验收进度见 [设备浏览器登录契约](protocol/xcodex-account-auth.md#浏览器授权)。网页登录自动交接到最初绑定的设备；手机和电脑使用相同用户身份，无需扫码或额外批准。设备访问凭证与既有刷新、归属、加密连接协议不变。Google/验证码/密码入口均支持该交接；普通网页登录不会自动创建任意设备。
+完整接口、字段、PKCE/领取密钥边界与验收进度见 [设备浏览器登录契约](protocol/xcodex-account-auth.md#浏览器授权)。网页登录在用户确认当前账号后交接到最初绑定的设备，退出换账号会保留该设备的登录请求；手机和电脑使用相同用户身份，无需扫码。设备访问凭证与既有刷新、归属、加密连接协议不变。Google/Apple/验证码/密码入口均支持该交接，Apple 入口仅在服务端开启后出现；普通网页登录不会自动创建任意设备。
