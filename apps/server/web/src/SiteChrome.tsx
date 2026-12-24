@@ -38,6 +38,7 @@ export function SiteFooter() {
         <a href={github}>GitHub</a>
         <a href="https://xcodex.vip/connect?editor=deepseek">连接指南</a>
         <a href="https://xcodex.vip">Xcoder 官网 ↗</a>
+        <a href="/privacy">隐私政策</a>
       </nav>
     </footer>
   )

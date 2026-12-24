@@ -526,6 +526,39 @@ footer .brand {
 .empty p {
   margin: 20px 0;
 }
+.policy {
+  width: min(820px, 90%);
+  margin-inline: auto;
+  padding: clamp(40px, 7vw, 88px) 0 clamp(64px, 9vw, 110px);
+}
+.policy h1 {
+  margin-bottom: 16px;
+  font-size: clamp(32px, 4vw, 46px);
+}
+.policy .updated {
+  margin-bottom: 40px;
+  font-size: 14px;
+}
+.policy section {
+  margin-top: 32px;
+  padding-top: 28px;
+  border-top: 1px solid var(--line);
+}
+.policy h2 {
+  margin-bottom: 14px;
+  font-size: 22px;
+}
+.policy p,
+.policy li {
+  margin-bottom: 12px;
+}
+.policy ul {
+  margin: 0;
+  padding-left: 22px;
+}
+.policy li::marker {
+  color: var(--blue);
+}
 @media (max-width: 800px) {
   header.bar nav,
   .actions > a:first-child {

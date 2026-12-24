@@ -7,6 +7,7 @@ import { DeviceLoginComplete } from './DeviceLoginComplete'
 import { LoginPanel } from './LoginPanel'
 import { DevicesPage } from './DevicesPage'
 import { HomePage } from './HomePage'
+import { PrivacyPage } from './PrivacyPage'
 import { api, RequestError, type Account } from './api'
 import 'antd/dist/reset.css'
 import './brand.css'
@@ -79,6 +80,8 @@ function App() {
       <DevicesPage account={account.account} onSignedOut={signedOut} />
     ) : path === '/app/login' ? (
       <LoginPanel deviceLogin={!!deviceLogin} onAuthSuccess={login} initialError={error} />
+    ) : path === '/privacy' ? (
+      <PrivacyPage signedIn={!!account} />
     ) : (
       <HomePage signedIn={!!account} />
     )

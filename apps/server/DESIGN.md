@@ -4,7 +4,7 @@
 
 ## 视觉与布局
 
-`theme.tsx` 保留系统偏好及手动切换。`brand.css` 定义页面样式，浅色操作色为 `#0959ed`，深色为 `#90b6ff`。组件主题在 `main.tsx` 配置。首页与设备页共用 `SiteChrome.tsx`，窄屏保留登录、账号、主题和正文操作。
+`theme.tsx` 保留系统偏好及手动切换。`brand.css` 定义页面样式，浅色操作色为 `#0959ed`，深色为 `#90b6ff`。组件主题在 `main.tsx` 配置。首页、设备页和隐私政策页共用 `SiteChrome.tsx`，窄屏保留登录、账号、主题和正文操作。隐私政策位于 `/privacy`，正文样式由 `brand.css` 的 `.policy` 定义。
 
 首页在 `#setup`、`#download` 和 `#connect` 之间切换。下载入口读取本站各平台版本清单，缺失时展示项目链接。网页构建只依赖本仓。为适配独立构建，`images/` 保存主仓、Xagent-IOS、Xagent-Android 的 README 原始宣传图。首页通过 CSS 选取桌面、手机、灵动岛与审批画面，桌面侧栏覆盖当前产品图标。替换图片时复核原始尺寸和裁切位置。
 

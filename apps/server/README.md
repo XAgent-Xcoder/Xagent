@@ -6,7 +6,7 @@ The server handles accounts, discovery, signaling, encrypted relay and task noti
 
 ## Self-hosted Web flow
 
-The `/` landing page links to `/app/login`; a successful sign-in continues to `/app/remote`. Point both Host and Client at the same Server URL and use the same account and password. Device credentials are persisted by the Server, while Web sessions use an HttpOnly cookie.
+The `/` landing page links to `/app/login`; a successful sign-in continues to `/app/remote`. The privacy policy is at `/privacy`. Point both Host and Client at the same Server URL and use the same account and password. Device credentials are persisted by the Server, while Web sessions use an HttpOnly cookie.
 
 ## Refresh response recovery
 
