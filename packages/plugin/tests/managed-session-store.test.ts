@@ -3,12 +3,25 @@ import { tmpdir } from 'node:os';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ManagedSessionStore } from '../src/managed-session-store/index.js';
 const scope = { ownerId: 'account-a', hostId: 'host-a', workspaceId: 'workspace-a' };
 const input = { operationId: 'create-a', agentId: 'codex', providerId: 'codex', workspacePath: '/project-a' };
 const directories: string[] = [];
 const stores: ManagedSessionStore[] = [];
+// The writer lock only means something across real processes, so the store is built
+// into a standalone module that the child processes import with plain Node.
+let scratch = '';
+beforeAll(async () => {
+  scratch = mkdtempSync(join(tmpdir(), 'managed-store-bundle-'));
+  await build({
+    entryPoints: [fileURLToPath(new URL('../src/managed-session-store/index.ts', import.meta.url))],
+    outfile: join(scratch, 'managed-session-store.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent',
+  });
+});
+afterAll(() => { if (scratch) rmSync(scratch, { recursive: true, force: true }); });
 function open(directory?: string) {
   const dir = directory ?? mkdtempSync(join(tmpdir(), 'managed-store-'));
   if (!directories.includes(dir)) directories.push(dir);
@@ -114,8 +127,8 @@ describe('managed session durability and isolation', () => {
   });
   it('recovers actual crashed process pending operations without creating a second session', async () => {
     const { dir, store } = open(); store.close();
-    const source = new URL('../src/managed-session-store/index.ts', import.meta.url).href;
-    const child = spawn(process.execPath, ['--experimental-transform-types', '--input-type=module', '-e', `
+    const source = pathToFileURL(join(scratch, 'managed-session-store.mjs')).href;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `
       import { ManagedSessionStore } from ${JSON.stringify(source)};
       const store = ManagedSessionStore.open(${JSON.stringify(dir)});
       const scope = ${JSON.stringify(scope)};
@@ -134,11 +147,11 @@ describe('managed session durability and isolation', () => {
   }, 10000);
   it('never grants the store to two concurrent independent processes', async () => {
     const { dir, store } = open(); store.close();
-    const source = new URL('../src/managed-session-store/index.ts', import.meta.url).href;
+    const source = pathToFileURL(join(scratch, 'managed-session-store.mjs')).href;
     const children: ChildProcess[] = [];
     try {
       const attempts = Array.from({ length: 3 }, () => {
-        const child = spawn(process.execPath, ['--experimental-transform-types', '--input-type=module', '-e', `
+        const child = spawn(process.execPath, ['--input-type=module', '-e', `
           import { ManagedSessionStore } from ${JSON.stringify(source)};
           process.on('message', () => {
             try { globalThis.store = ManagedSessionStore.open(${JSON.stringify(dir)}); process.send({ acquired: true }); }
