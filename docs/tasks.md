@@ -6,7 +6,7 @@
 
 | 编号与范围 | 开发 | 测试 | 人工验收 | 发布或部署证据 | 上线验证 |
 | --- | --- | --- | --- | --- | --- |
-| [TASK-030](#task-030--独立-xagent-runtime-可行性验证) 仅 Xagent：独立运行时 P0（A/B/C 三步）可行性验证 | 架构草案已定，待完成来源与许可初查，再按 P0-A/B/C 验证 | 未测 | 待本机隔离环境分步实测 | 不适用（可行性验证不发版） | 不适用 |
+| [TASK-030](#task-030--独立-xagent-runtime-可行性验证) 仅 Xagent：独立运行时 P0（A/B/C 三步）可行性验证 | 已完成 `orcad-template` 静态结构与流式/隔离机制核对；待收口 SDK 许可与基线对齐后启动 P0-A 进程实测 | 未测 | 待本机隔离环境分步实测 | 不适用（可行性验证不发版） | 不适用 |
 
 ## 验收与交接
 
@@ -423,20 +423,22 @@
 
 - P0 · 范围：仅 Xagent（本地独立运行时原型验证，不涉移动端与服务端发版）· 2026-12-24 · 插件代码基线 `f2165d0` · 关联 [ADR-004](decisions/ADR-004.md)、[独立运行时设计](design/xagent-runtime.md)、[ADR-001](decisions/ADR-001.md)、[BUG-029](#bug-029--电脑端新建的托管对话手机偶尔无法审批)。
 - **目标与非目标**。在不修改插件正式业务代码、不破坏现行 `.19` 包与移动端 `v1` 协议的前提下，按 **P0-A → P0-B → P0-C** 三步低成本渐进验证基于上游 Orca / `orcad` 构建独立本地守护进程 `xagent-runtime` 的可行性，作为进入 P1–P6 架构迁移（见[分阶段路线](design/xagent-runtime.md#分阶段实施路线)）的技术准入前提。非目标：本任务不实施插件内下载 UI、不改动 `ManagedAgentBackend` 现行装配、不发布新插件版本，完成前保持 [ADR-004](decisions/ADR-004.md) 为草案状态。
-- **已确认事实（代码与产物只读核对）**。
-  1. 插件装配与卸载切面明确：[插件 activate](../packages/plugin/src/index.ts) 装配托管后端，通过 `hostImageStore(ctx.get('attachments', false))` 使用宿主附件服务。退出时调用 [ManagedAgentBackend.close](../packages/plugin/src/managed-agent-backend.ts)，触发 `orchestration.cancelAll()` 与 `runtime.closeAll()`。
-  2. 上游无头产物结构已包含核心模块：无头 `orcad-template` 由公共 JS bundle（`orcad-server.js`、`daemon-entry.js`、`journal-sql-worker`、`orchestration-reader`、`computer-sidecar`、`out/cli`）与按平台拆分的 `targets/<platform-arch>` 原生组件（`orca-provider-exec`、`node-pty`、`@parcel/watcher` 等）组成。
-  3. 上游 RPC 与会话恢复存在两处高风险分叉：Orca 普通本地 RPC 与流式 RPC（WebSocket 流式分发与传输能力准入检查）走不同调用路径；且结构化会话恢复 `AttachParams` 除底层会话 ID 外还涉及 `location`、`provider`、`agent`、`accountHome`、`runtimeKind`、`providerHandle`。
-- **下一步，P0-A 前完成来源与许可初查**。按候选提交列出最小包必需组件、可选组件、源码或依赖版本、构建入口、许可和再分发条件。逐项标出已核实、待核实或排除。对必需组件来源不明或分发受限的情况先评估替代方案，无法解决则复评。完整分发核对留到 P0-C。
-  - 已读本地 Orca 候选提交 `ee58ac25ed` 的根 `LICENSE`（MIT），找到 `native/provider-exec/provider-exec.c`、`src/main/computer/computer-sidecar.ts` 和 `config/scripts/orcad-distribution/prebuilds/build-orcad-prebuilds.mjs`。后者按固定 Node headers 和 N-API 构建 PTY。以上仅为源码线索，尚未验证目标平台装载或最终包内容。
-  - 待核对候选源码与现有产物的版本对应关系、便携 Node、PTY、watcher、平台助手和传递依赖。若包含 Claude Agent SDK，单独核对其许可与分发条件。本地 `0.3.319` 的元数据指向自身 README，不能从 Orca 根许可推断。Computer Use 不属于 P0 聊天闭环，验证能否从最小包排除。
-- **分步验证清单与止损条件（须实测留证，不得将预期写成结论）**。按[迁移与隔离约束](design/xagent-runtime.md#会话归属与事件迁移)验收，仅记录可公开的命令模板、版本、结果与脱敏证据索引。
-  1. **P0-A · 无头独立启动、空间隔离与流式 RPC 通路验证**（本机技术摸底可先复用已有构建，先验能力再投构建成本）：
-     - 验证在私有目录（`0700`）与独立 Unix Socket / 凭据（`0600`）下无头启动，与本机正在运行的 `Orca.app` 并行时数据库、配置与进程锁零冲突。
-     - 先在本机记录平台、产物版本、实际 Node 版本与 ABI，加载 PTY、watcher 并检查适用的原生助手。记录是否依赖 Electron、桌面资源或额外环境变量。用两个测试实例验证同实例重复启动受阻、跨实例不可读写、切换账号旧连接失效。断开启动方后检查守护进程仍存活，显式停止后确认只清理测试实例。
-     - 验证未认证调用、越权工作区和未开放方法均被拒绝。检查 DSH 能否区分热更新和真正卸载，记录待 P3 定案的空闲退出及清理策略。
-     - 重点实测流式接口：`agentSession.subscribe` 的实际传输方式、`agentSession.subscribeAvailability` 是否可用、能否通过本机 IPC / Unix Socket 完成流式订阅、是否需在本机受控 Socket 内启动 WebSocket 服务、是否需要修改 Orca RPC 分发层，以及**在不开放任何公网或 `0.0.0.0` 监听的前提下能否完成全部操作**。
-     - **止损条件**：核心服务无法脱离桌面主进程独立运行，或流式订阅必须大幅侵入改造 Orca RPC 分发层 / 依赖不安全网络监听。
+- **已确认事实（代码与产物静态只读核对，尚未启动任何进程）**。
+  1. 插件装配、退出切面与现行 SDK 打包现状：[插件 activate](../packages/plugin/src/index.ts) 装配托管后端，通过 `hostImageStore(ctx.get('attachments', false))` 使用宿主附件服务；退出时调用 [ManagedAgentBackend.close](../packages/plugin/src/managed-agent-backend.ts) 触发 `orchestration.cancelAll()` 与 `runtime.closeAll()`。此外，现行插件构建脚本未将 `@anthropic-ai/claude-agent-sdk@0.3.319` 设为 `external`，`packages/plugin/dist/index.js` 与上游 `orcad-server.js` 均已将其打包入内；该包声明 `SEE LICENSE IN README.md` 并指向 Anthropic Commercial Terms of Service（**非 MIT**），属于 `.19` 现存合规风险，并非新方案独有。
+  2. 产物结构、纯 Node 门槛与跨平台原生矩阵：静态核对本机安装包内 `orcad-template`（`1.4.322`，提交 `c5ec58c36a`）确认，`orcad.js` 运行于纯 Node（不依赖 Electron），但硬性校验 **Node.js `>=24.16`（24.x）或 `>=26.1`**，且要求通过 `.runtime-node` 哈希匹配的 `../runtimes/node-<hash>/bin/node`（或 `node.exe`）启动（模板目录自身不带该 Node 二进制）。`targets/` 覆盖 9 个目标（`darwin-{arm64,x64}`、`linux-{x64,arm64}-{glibc,musl}`、`linux-x64-glibc217`、`win32-{x64,arm64}`）：Unix 含 `orca-provider-exec`（Linux glibc 另含 `orca-terminal-host`）、`node-pty`、`@parcel/watcher`；Windows 含 `orca.exe`、`windows-{registry,process-tree,security}.node`、`node-pty`、`@parcel/watcher`。
+  3. 流式传输与网络暴露机制已定位：上游内置 Unix Socket RPC（`0600`，逐行 JSON + `authToken`），但当前版本写死 `allowStreaming = false` 且流式分支仅匹配 `browser.screencast`；`agentSession.subscribe` / `subscribeAvailability` 直接走 Unix Socket 会被拒绝（`method_not_supported: requires a streaming transport`），现成流式能力仅走 WebSocket（需完成 Orca 设备配对与 E2EE 握手）。WebSocket 默认绑 `127.0.0.1:6768`，但在存在网络配对设备记录、`--mobile-pairing` 或放宽请求时会**运行期自动扩绑至 `0.0.0.0`**，唯有显式传入 `--bind` 才能锁死绑定地址（支持 `--bind --port --no-pairing --refuse-public --allow-public --mobile-pairing --grant-desktop-control --project-root`）。
+  4. 数据目录隔离、系统服务标识与外部连接：环境变量 `ORCA_USER_DATA` 指定数据根目录（默认 `$XDG_DATA_HOME/Orca` 或 `~/.orca`），启动自检并收紧至 `0700`（收紧失败直接拒绝启动），`orcad.lock`、`orca-runtime.json`（含 `transports` 与 `authToken`）、`pty-host-v2.sock` 均落于该目录内。macOS `launchd` 任务 label 形如 `com.stablyai.orca.terminal.<userDataPath哈希>.v75`（按目录隔离，不与 `Orca.app` 撞名），但 `AssociatedBundleIdentifiers` 为 `com.stablyai.orca`，系统登录项会显示为「Orca」（列为 P3 体验与标识治理项）。产物内置 PostHog / Sentry 遥测（支持 `ORCA_TELEMETRY_DISABLED`）及 `*.onorca.dev`、`orca.dev`（relay / push / login / share / connector）连接代码。
+  5. 会话恢复参数与三个版本基线差异：结构化会话恢复 `AttachParams` 涉及 `location`、`provider`、`agent`、`accountHome`、`runtimeKind`、`providerHandle`。当前存在三个不同上游提交——本机安装包模板 `1.4.322` / `c5ec58c36a`、本地源码树候选 `ee58ac25ed`、[EXTRACTION.md](../packages/plugin/src/managed-agents/EXTRACTION.md) 早期提取基线 `81c1f25`；若借安装包模板执行 P0-A/B，实测结论必须明确绑定 `c5ec58c36a`，并在 P0-C 与锁定源码提交重新对齐。
+- **下一步，P0-A 进程实测前收口来源与许可清单**。按候选提交列出最小包必需组件、可选组件、源码或依赖版本、构建入口、许可和再分发条件，逐项标出已核实、待核实或排除；对必需组件来源不明或分发受限的情况先评估替代方案，无法解决则复评（完整分发核对留到 P0-C）：
+  - 已读本地 Orca 候选提交 `ee58ac25ed` 的根 `LICENSE`（MIT），定位 `native/provider-exec/provider-exec.c`、`src/main/computer/computer-sidecar.ts` 与 `config/scripts/orcad-distribution/prebuilds/build-orcad-prebuilds.mjs`（按固定 Node headers 与 N-API 构建 PTY），并已完成 `orcad-template` `1.4.322`（`c5ec58c36a`）组件清单与入口静态核查。
+  - 待收口三项：① 核对 `ee58ac25ed` 源码与 `c5ec58c36a` 模板在 RPC 分发层及原生模块上的差异；② 单独评估 `@anthropic-ai/claude-agent-sdk` 商业条款对现行 `.19` 插件与 `xagent-runtime` 随包分发的合规影响及外置加载可行性；③ 核实非聊天闭环产物（`computer-sidecar.js`、`computer-use-*`、`out/mobile-web`、`bots-db-worker` 等）能否在最小包中裁剪或硬禁用。
+- **分步验证清单与止损条件（须实测留证，不得将静态分析或预期写成实测结论）**。按[迁移与隔离约束](design/xagent-runtime.md#会话归属与事件迁移)验收，仅记录可公开的命令模板、版本、结果与脱敏证据索引。
+  1. **P0-A · 无头独立启动、空间隔离、流式承载二选一与零外连验证**（本机技术摸底可先复用 `c5ec58c36a` 模板产物并绑定记录版本）：
+     - 注入 `ORCA_USER_DATA=<隔离0700目录>` 与 `ORCA_TELEMETRY_DISABLED=1`，配齐满足 `>=24.16`（24.x）或 `>=26.1` 的便携 Node，记录平台、产物提交、Node 版本与 ABI，实测加载 `node-pty`、`@parcel/watcher` 与对应平台原生助手，确认与正在运行的 `Orca.app` 并行时数据库、配置与进程锁零冲突。
+     - 用两个测试实例验证同实例重复启动受阻、跨实例不可读写、切换账号旧连接失效；断开启动方后检查守护进程仍存活，显式停止后确认只清理测试实例且未遗留异常 `launchd` 项。验证未认证调用、越权工作区和未开放方法均被拒绝，检查 DSH 能否区分热更新和真正卸载。
+     - **流式承载二选一实测**：按[设计约束](design/xagent-runtime.md#引擎封装本机流式传输与版本兼容握手)对比实测 **候选 A**（Unix Socket 流式白名单最小补丁 + 关闭 WebSocket，`0600` 仅当前用户可达）与 **候选 B**（固定 `--bind 127.0.0.1 --port 0 --refuse-public` 回环 WebSocket 内部配对桥接，评估同机多用户 TCP 可达边界），实测 `agentSession.subscribe` 与 `agentSession.subscribeAvailability` 端到端订阅。
+     - **监听与出站硬核验**：启动及运行期间固定 `--bind 127.0.0.1 --no-pairing --refuse-public`（或关闭 WebSocket），通过 `lsof` / 套接字检查实测确认**无任何 `0.0.0.0` / `::` 监听且不会运行期自动放宽**，同时确认**无发往 PostHog、Sentry、`*.onorca.dev` 或 `orca.dev` 的出站连接**。
+     - **止损条件**：核心服务无法脱离桌面主进程独立运行，或候选 A/B 均无法在低侵入补丁与同机安全边界下跑通流式订阅，或无法阻断非预期监听/第三方遥测外连。
   2. **P0-B · 真实对话、审批边界、断线恢复与旧会话续接验证**：
      - 验证本机 Claude Code / Codex 发现、真实多轮流式对话、工具审批单次消费（`allow_once` / `deny`）、审批超时与撤权拒绝边界（覆盖 [BUG-029](#bug-029--电脑端新建的托管对话手机偶尔无法审批) 桌面与手机并发订阅场景），以及客户端断开重连后的序号补拉。
      - 用两个客户端竞争审批，分别测试拒绝、显式停止、无应答超时、断线撤权与重启后旧请求。预期仅首个合法应答生效，超时不放行。记录桌面是否提前消费及手机看到的状态。BUG-029 尚未复现，场景通过不能据此关单。
@@ -448,4 +450,4 @@
      - 核对最终随包依赖及许可声明，记录平台覆盖、补丁清单、包体积与构建耗时。用自构建包复跑 P0-A/B 核心用例，不能沿用现成安装包的通过结论。
      - **止损条件**：跨平台自构建、签名公证或长期跟进上游补丁成本不可接受。
 - **整体验收与后续动作**。P0-A/B/C 全部产出可复现命令与实测记录后，评估将 [ADR-004](decisions/ADR-004.md) 转为已采纳并按 [设计路线](design/xagent-runtime.md#分阶段实施路线) 立项 P1–P5；任一步触发止损则停止推进迁移并复评 `ADR-004`，现行 `.19` 插件不受影响。
-- **状态**。开发：已核对部分源码入口，下一步补齐最小包组件与许可清单；测试：未测；人工验收：待本机隔离环境实测；发布/上线验证：不适用（纯可行性验证任务）。
+- **状态**。开发：已完成 `orcad-template`（`1.4.322` / `c5ec58c36a`）静态结构、Node 版本门槛、流式传输分叉、监听放宽条件、遥测外连与 SDK 许可现状核对（未启动进程），下一步收口 SDK 再分发评估与源码基线对齐后执行 P0-A 实测；测试：未测；人工验收：待本机隔离环境实测；发布/上线验证：不适用（纯可行性验证任务）。

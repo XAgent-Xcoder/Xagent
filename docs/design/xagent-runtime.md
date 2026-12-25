@@ -72,8 +72,11 @@ export interface RuntimeProvider {
 
 `xagent-runtime` 由「Xagent 本地认证服务（实现 `Xagent Runtime Protocol`）+ 生命周期/附件管理 + 权限与单次审批映射」包裹**固定上游版本的 Orca Engine** 组成。
 
-- **合规自构建**：按 [ADR-004](../decisions/ADR-004.md) 核对组件来源和许可。现成安装产物仅用于本机验证。
-- **本机流式与普通 RPC 统一承载**：Orca 内部普通 RPC 与流式订阅（如 `agentSession.subscribe`、`agentSession.subscribeAvailability`）在分发层具有不同传输能力要求（WebSocket 流式分发）。`xagent-runtime` 须在本机受控 IPC / Unix Socket（或 Named Pipe）之上完成对 Orca 流式接口的承载与转发，**严禁开放任何公网或 `0.0.0.0` 网络监听**（由 P0-A 实测确认最优本机承载方式与是否需最小分发层补丁）。
+- **合规自构建与第三方依赖许可边界**：按 [ADR-004](../decisions/ADR-004.md) 核对组件来源和许可，现成安装产物仅用于本机验证。静态核对已确认 `orcad-server.js` 与现行插件 `packages/plugin/dist/index.js` 均打入了 `@anthropic-ai/claude-agent-sdk`（`package.json` 声明 `SEE LICENSE IN README.md`，指向 Anthropic Commercial Terms of Service，**非 MIT**）；这属于现行 `.19` 包既有的合规待核项，必须在分发前明确再分发授权或改为外置按用户环境加载，不得从 Orca 根 MIT 许可直接外推。
+- **本机流式与普通 RPC 承载选型（二选一）**：静态核对 `orcad-template`（`1.4.322` / `c5ec58c36a`）已确认，上游虽内置 `0600` 逐行 JSON + `authToken` 的 Unix Socket RPC，但当前写死关闭 `allowStreaming` 且仅匹配 `browser.screencast`，直接在其上调用 `agentSession.subscribe` 或 `agentSession.subscribeAvailability` 会返回 `method_not_supported: requires a streaming transport`；现成流式分发仅走 WebSocket（要求完成 Orca 设备配对与 E2EE 握手）。**严禁开放任何公网或 `0.0.0.0` 网络监听**，P0-A 须在以下两项具体候选中实测择一：
+  - **候选 A（最小上游补丁，首选评估）**：在 Unix Socket / Named Pipe 传输层放行 `agentSession.subscribe`、`agentSession.subscribeAvailability` 等会话流白名单，复用 `0600` 文件系统隔离与 `authToken` 鉴权，并关闭上游 WebSocket 监听（`enableWebSocket: false`）。代价是每次升级上游需重放该单点分发补丁。
+  - **候选 B（零补丁回环封装）**：固定 `--bind 127.0.0.1 --port 0 --refuse-public` 启动受控回环 WebSocket，由 `xagent-runtime` 包装层在内部完成本地配对与 E2EE 客户端桥接，对外仍仅暴露 `0600` 的 `runtime.sock`。代价是同机其他 OS 用户可触达该回环 TCP 端口，与 `0600` 仅当前登录用户可达的边界不一致，若选此路须在 ADR 显式评审接受。
+- **受控启动与出站静默硬约束**：上游 WebSocket 默认绑 `127.0.0.1:6768`，但在检测到历史网络配对设备、`--mobile-pairing` 或特定暴露请求时会**在运行期自动放宽到 `0.0.0.0`**；产物同时内置 PostHog / Sentry 遥测及 `*.onorca.dev`、`orca.dev`（relay / push / login / share / connector）连接逻辑。启动引擎时必须显式注入 `ORCA_USER_DATA=<root>/engine/orca`（上游自检收紧至 `0700`）与 `ORCA_TELEMETRY_DISABLED=1`，凡走 CLI 启动须固定 `--bind 127.0.0.1 --no-pairing --refuse-public`，阻断一切 `0.0.0.0` 放宽与第三方遥测/云端出站请求。
 - **独立升级与版本兼容契约**：外部连接须先完成本机认证与版本握手，失败则禁止业务调用。内置引擎直接返回本地能力。两个方向都要检查协议兼容性及最低版本要求，只启用双方支持的能力。
 
 ```typescript
@@ -126,7 +129,7 @@ export interface RuntimeHandshake {
 | 本地认证凭据与数据库文件 (`auth.token` / `runtime.db`) | `0600` |
 | Windows Named Pipe | 显式设置当前登录用户专属 DACL，拒绝其他本地账户连接 |
 
-- **ABI 自包含**：按 `platform-arch` 下载的核心包内附带编译时匹配的便携 `node` 可执行文件，按目标平台实测加载 `node-pty`、`@parcel/watcher` 并验证适用平台的 `orca-provider-exec` 可执行。
+- **ABI 自包含与平台原生矩阵**：上游 `orcad.js` 运行于纯 Node（不依赖 Electron），硬性要求 **Node.js `>=24.16`（24.x 系列）或 `>=26.1`**，且启动时校验 `../runtimes/node-<sha256>/bin/node`（Windows 为 `node.exe`）与目标目录 `.runtime-node` 一致（`orcad-template` 本身不含该 Node 二进制）。按 `platform-arch` 下载的核心包须绑定满足上述版本与校验要求的便携 `node`，并按目标平台实测原生组件：Unix 目标（`darwin-{arm64,x64}`、`linux-{x64,arm64}-{glibc,musl}`、`linux-x64-glibc217`）核验 `node-pty`、`@parcel/watcher`、`orca-provider-exec`（及 Linux glibc 下的 `orca-terminal-host`）；Windows 目标（`win32-{x64,arm64}`）单独核验 `orca.exe`、`windows-{registry,process-tree,security}.node`、`node-pty` 与 `@parcel/watcher`。
 - **签名、公证与完整性校验**：核心包与原生可执行文件遵循各平台标准代码签名、Apple 公证（Notarization）与操作系统安全检查流程；下载器同时校验内置 Ed25519 公钥离线签名与 `SHA256SUMS`，任一校验失败立即中止并保留旧版。
 - **安全与权限门禁**：远端请求仍经插件固定 allowlist 与账号/设备归属检查，**禁止手机端直接透传任意 Orca RPC**；v1 审批仅允许 `allow_once` 与 `deny`。
 
@@ -136,7 +139,7 @@ P4 使用项目维护的版本化发布源，插件内置可信公钥并验证�
 
 ### 生命周期、断线补拉与审批等待边界
 
-P0-A 先验证独立启动器拉起 Runtime、按实例加锁防止重复启动、插件退出后任务存活和显式停止。P3 再按平台决定使用独立子进程或系统服务。插件断开不等于卸载。若 DSH 无法区分热更新与卸载，无连接、无任务且无待审批时才按空闲期限退出。提供显式停用和卸载入口，有活动任务时等待或经用户确认中断，只清理本实例的进程与临时资源，保留历史数据。
+P0-A 先验证独立启动器拉起 Runtime、按实例加锁防止重复启动、插件退出后任务存活和显式停止。P3 再按平台决定使用独立子进程或系统服务（注意上游 macOS `launchd` 任务 label 虽按 `userDataPath` 哈希隔离如 `com.stablyai.orca.terminal.<hash>.v75`、不与 `Orca.app` 撞名，但 `AssociatedBundleIdentifiers` 写为 `com.stablyai.orca`，会在系统「登录项」中显示为 Orca 造成用户困惑；P3 若启用系统托管须评估替换为 Xagent 自有标识或由 Xagent 自有服务统一监管）。插件断开不等于卸载。若 DSH 无法区分热更新与卸载，无连接、无任务且无待审批时才按空闲期限退出。提供显式停用和卸载入口，有活动任务时等待或经用户确认中断，只清理本实例的进程与临时资源，保留历史数据。
 
 必须严格区分**进程存活、会话恢复、任务恢复**，并明确首阶段网络通道所在进程（DSH 插件）的可达性与审批边界：
 
