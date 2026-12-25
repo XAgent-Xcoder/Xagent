@@ -6,6 +6,7 @@
 
 | 编号与范围 | 开发 | 测试 | 人工验收 | 发布或部署证据 | 上线验证 |
 | --- | --- | --- | --- | --- | --- |
+| [TASK-030](#task-030--独立-xagent-runtime-可行性验证) 仅 Xagent：独立运行时 P0（A/B/C 三步）可行性验证 | 架构草案已定，待按 P0-A/B/C 验证 | 未测 | 待本机隔离环境分步实测 | 不适用（可行性验证不发版） | 不适用 |
 
 ## 验收与交接
 
@@ -416,4 +417,28 @@
 - 已排除（只读核对）。电脑端与手机端创建的托管会话走同一个 `managedAgent/create`，审批广播与 `$events/result` 应答路径不按会话来源区分；手机端客户端解析审批请求和提交应答的代码同样没有按来源区分的分支。
 - 嫌疑机制（未证实）。DSH 客户端收到不接管的 `approval/request` 时会自动应答 `{kind: 'next'}`，而 `managed-agent-backend.ts` 的 `$events/result` 把「允许一次」「取消」以外的所有应答都按 `reject-once` 处理，随后清除审批并广播 cancel。若电脑端客户端在会话已打开时回 `next`，工具会被立即拒绝，手机端的审批框来不及操作。BUG-028 修复前电脑端授权前打开的事件流收不到审批，不存在这条路径，因此该问题只可能在 `f3ea63a` 之后出现。未能从 DSH 打包代码确认电脑端在会话已打开时是接管还是回 `next`。
 - 下次出现时取证。① 电脑上该次工具调用是否立即显示被拒绝，电脑上是否出现审批框；② 手机上是未出现审批框、出现后点击无反应，还是出现后立即消失，有报错则记录文字；③ 当时电脑端是否正打开该会话。①为「立即被拒绝且无审批框」即支持上述嫌疑；②为「点击无反应」则问题在手机提交应答一步，需另行排查。
-- 当前不修改代码，不写测试。Xagent 目前不记录审批由谁以何种结果应答，本机也没有可用的审批日志。
+- 当前不修改代码，不写测试。Xagent 目前不记录审批由谁以何种结果应答，本机也没有可用的审批日志。后续独立运行时迁移在 P1/P2 设计审批路由时需一并覆盖此场景并补充回归（见 [TASK-030](#task-030--独立-xagent-runtime-可行性验证)）。
+
+### TASK-030 · 独立 Xagent Runtime 可行性验证
+
+- P0 · 范围：仅 Xagent（本地独立运行时原型验证，不涉移动端与服务端发版）· 2026-12-24 · main 基线 `f2165d0` · 关联 [ADR-004](decisions/ADR-004.md)、[独立运行时设计](design/xagent-runtime.md)、[ADR-001](decisions/ADR-001.md)、[BUG-029](#bug-029--电脑端新建的托管对话手机偶尔无法审批)。
+- **目标与非目标**。在不修改插件正式业务代码、不破坏现行 `.19` 包与移动端 `v1` 协议的前提下，按 **P0-A → P0-B → P0-C** 三步低成本渐进验证基于上游 Orca / `orcad` 构建独立本地守护进程 `xagent-runtime` 的可行性，作为进入 P1–P6 架构迁移（见[分阶段路线](design/xagent-runtime.md#分阶段实施路线p0p6)）的技术准入前提。非目标：本任务不实施插件内下载 UI、不改动 `ManagedAgentBackend` 现行装配、不发布新插件版本，完成前保持 [ADR-004](decisions/ADR-004.md) 为草案状态。
+- **已确认事实（代码与产物只读核对）**。
+  1. 插件装配与卸载切面明确：`packages/plugin/src/index.ts:344` 为托管后端装配入口，`:347` 依赖宿主 `ctx.attachments` 存储图片字节，`:654` 在插件关闭时调用 `managedBackend.close()`（`managed-agent-backend.ts:1306` 触发 `orchestration.cancelAll()` 与 `runtime.closeAll()` 终止在途任务）。
+  2. 上游无头产物结构已包含核心模块：无头 `orcad-template` 由公共 JS bundle（`orcad-server.js`、`daemon-entry.js`、`journal-sql-worker`、`orchestration-reader`、`computer-sidecar`、`out/cli`）与按平台拆分的 `targets/<platform-arch>` 原生组件（`orca-provider-exec`、`node-pty`、`@parcel/watcher` 等）组成。
+  3. 上游 RPC 与会话恢复存在两处高风险分叉：Orca 普通本地 RPC 与流式 RPC（WebSocket 流式分发与传输能力准入检查）走不同调用路径；且结构化会话恢复 `AttachParams` 除底层会话 ID 外还涉及 `location`、`provider`、`agent`、`accountHome`、`runtimeKind`、`providerHandle`。
+- **分步验证清单与止损条件（须实测留证，不得将预期写成结论）**。
+  1. **P0-A · 无头独立启动、空间隔离与流式 RPC 通路验证**（本机技术摸底可先复用已有构建，先验能力再投构建成本）：
+     - 验证在私有目录（`0700`）与独立 Unix Socket / 凭据（`0600`）下无头启动，与本机正在运行的 `Orca.app` 并行时数据库、配置与进程锁零冲突。
+     - 重点实测流式接口：`agentSession.subscribe` 的实际传输方式、`agentSession.subscribeAvailability` 是否可用、能否通过本机 IPC / Unix Socket 完成流式订阅、是否需在本机受控 Socket 内启动 WebSocket 服务、是否需要修改 Orca RPC 分发层，以及**在不开放任何公网或 `0.0.0.0` 监听的前提下能否完成全部操作**。
+     - **止损条件**：核心服务无法脱离桌面主进程独立运行，或流式订阅必须大幅侵入改造 Orca RPC 分发层 / 依赖不安全网络监听。
+  2. **P0-B · 真实对话、审批边界、断线恢复与旧会话续接验证**：
+     - 验证本机 Claude Code / Codex 发现、真实多轮流式对话、工具审批单次消费（`allow_once` / `deny`）、审批超时与撤权拒绝边界（覆盖 [BUG-029](#bug-029--电脑端新建的托管对话手机偶尔无法审批) 桌面与手机并发订阅场景），以及客户端断开重连后的序号补拉。
+     - **提前验证旧会话续接**：使用隔离测试会话，实测现有 Xagent 创建的 Claude Code 与 Codex 会话能否构造合法的 `AttachParams`（`location` / `provider` / `agent` / `accountHome` / `runtimeKind` / `providerHandle`）由 Orca 引擎原位恢复续聊，明确是否需要会话索引导入步骤。
+     - **止损条件**：核心会话/单次审批语义无法兼容，或现有 Xagent 历史会话无法低成本迁移续接。
+  3. **P0-C · 固定 MIT 源码版本与自构建可分发包验证**：
+     - 前两步通过后，锁定核实 MIT 许可的源码版本，绑定 ABI 匹配的便携 `node` 在隔离环境完整自构建目标平台 Runtime 包（已有安装包产物仅限 P0-A/B 本机验证，最终分发严格执行 [ADR-004](decisions/ADR-004.md) 源码自构建与标准代码签名/公证流程）。
+     - 记录零补丁或最小上游补丁文件清单、包体积与构建耗时。
+     - **止损条件**：跨平台自构建、签名公证或长期跟进上游补丁成本不可接受。
+- **整体验收与后续动作**。P0-A/B/C 全部产出可复现命令与实测记录后，评估将 [ADR-004](decisions/ADR-004.md) 转为已采纳并按 [设计路线](design/xagent-runtime.md#分阶段实施路线p0p6) 立项 P1–P5；任一步触发止损则停止推进迁移并复评 `ADR-004`，现行 `.19` 插件不受影响。
+- **状态**。开发：方案草案已收口，待从 P0-A 开始验证；测试：未测；人工验收：待本机隔离环境实测；发布/上线验证：不适用（纯可行性验证任务）。
