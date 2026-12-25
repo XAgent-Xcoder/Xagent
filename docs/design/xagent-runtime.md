@@ -78,7 +78,8 @@ export interface RuntimeProvider {
   - **候选 B（零补丁回环封装，留作备选）**：固定 `--bind 127.0.0.1 --port 0 --refuse-public` 启动受控回环 WebSocket，由包装层在内部完成配对与 E2EE 客户端桥接。因同机其他 OS 用户可触达该回环 TCP 端口且握手链路显著更重，不作为首选。
 - **受控启动、`$HOME` 零污染与出站静默硬约束**：P0-A 隔离 `HOME` 进程实测发现，仅设 `ORCA_USER_DATA` **不足以阻止上游写入 `$HOME` 或发起后台检查**：
   1. **禁止全局 TUI Hook 与凭据目录越界写入**：上游默认启动会自动改写 `$HOME/.codex/{config.toml,hooks.json}`、`$HOME/.gemini/config/hooks.json`、`$HOME/.gemini/antigravity-cli/settings.json`、`$HOME/.hermes/*` 并写入 `$HOME/.orca/agent-hooks/*`（同时在内部开启一个 `127.0.0.1:<随机端口>` 的 Hook HTTP 监听），且非临时目录下 `orcadCredentialRoot` 仍指向 `$HOME/.orca` 并查询系统钥匙串 `orca-headless-secret-store`；此外还会尝试初始化 `browser-sidecar-profile`。`xagent-runtime` 最小补丁必须一并**关闭全局 Hook 自动安装器（及其内部 `127.0.0.1` 监听）、关闭浏览器 Sidecar 自动拉起，并将凭据根目录收敛进 `ORCA_USER_DATA`**，严禁修改用户个人 CLI 全局配置或与 `Orca.app` 争抢 Hook。
-  2. **监听锁死与后台外连收敛**：启动必须显式注入 `ORCA_USER_DATA=<root>/engine/orca`（实测自动收紧为 `0700`）、`ORCA_TELEMETRY_DISABLED=1` 与 `ORCA_DIAGNOSTICS_DISABLED=1`，CLI 参数固定 `--bind 127.0.0.1 --no-pairing --refuse-public`（实测全程零 `0.0.0.0` / `::` 监听）；针对实测发现的非遥测启动期后台 `:443` HTTPS 请求（如 CLI 版本/模型要求检查），P1 包装层须一并关闭自动更新与云端探测钩子。
+  2. **监听锁死与后台外连收敛**：启动必须显式注入 `ORCA_USER_DATA=<root>/engine/orca`（实测自动收紧为 `0700`）、`ORCA_TELEMETRY_DISABLED=1` 与 `ORCA_DIAGNOSTICS_DISABLED=1`，CLI 参数固定 `--bind 127.0.0.1 --no-pairing --refuse-public`（实测全程零 `0.0.0.0` / `::` 监听）；经网络调用栈追踪核实，启动期唯一的非遥测后台 `:443` HTTPS 请求为 `AgentStateRulesLiveUpdater`（`startAgentStateRulesLiveUpdates`）自动拉取 `github.com/stablyai/orca/releases/download/agent-state-rules-engine-1-next/agent-state-rules.json`（并非 CLI 版本检查），P1 最小补丁关闭该热更新器即可实现启动期纯本地零外连。
+  3. **Unix Socket 宿主审批身份隔离**：上游默认将 Unix Socket 调用方标为 `{kind: "local-cli"}`（防止终端内 Agent 子进程通过 `orca` CLI 自批权限），会拒绝 `agentSession.respondToApproval` 与 `permissionMode` 变更；`xagent-runtime` 须仅对自身与插件间的受控宿主通道赋予 `{kind: "desktop"}` 身份，严禁向任何 Agent 子进程暴露该特权凭据。
 - **独立升级与版本兼容契约**：外部连接须先完成本机认证与版本握手，失败则禁止业务调用。内置引擎直接返回本地能力。两个方向都要检查协议兼容性及最低版本要求，只启用双方支持的能力。
 
 ```typescript
@@ -102,8 +103,8 @@ export interface RuntimeHandshake {
 ### 会话归属与事件迁移
 
 - **实例隔离**。首轮沿用插件以 Server 和 DSH 插件实例 `entryId` 划分存储的方式，每个实例使用独立根目录、锁、凭据和 Socket。Runtime 将认证连接绑定到可信 Host 上下文，对会话、订阅、缓存和附件校验 `ownerId`、`hostId`、`workspaceId` 与工作区路径。切换账号时撤销旧连接权限，清空旧视图并重新绑定，禁止凭会话 ID 跨账号访问。
-- **账号环境**。隔离 Orca 自身的配置、库和进程资源。Claude Code 与 Codex 沿用原会话获授权的默认或自定义 Profile。插件提供 Xagent 会话标识和可信上下文，Runtime 内部核对原工作区、Provider、Profile 与原生会话绑定，解析 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 并构造 `AttachParams`。缺失或不匹配时停止续接，保留历史只读，禁止切到默认账号或最近对话。
-- **事件归属**。Orca Journal 记录引擎执行事实。`runtime.db` 保存 Xagent 身份映射、操作回执、对外事件及上游游标。派发前持久化操作标识和请求指纹。同一操作换内容必须拒绝。引擎已执行而本地未确认时，先核对原操作与上游日志，无法判定则保留 `unknown`，禁止自动重发。
+- **账号环境与旧会话原位续接入口**。隔离 Orca 自身的配置、库和进程资源；Claude Code 与 Codex 沿用原会话获授权的默认或自定义 Profile。**P0-B2 实测已修正续接入口**：公开 wire 上的 `agentSession.ensure`（`IQt`）不含 `adopt` 字段，直接对新库调用会静默新建空对话；Runtime 内部必须调用 **`agentSession.create({ envelope, worktree, agent, resumeFrom: { providerSessionId } })`**（由上游内部 `transcriptImport` 校验原工作区与本地会话文件、导入历史并构造含 `adopt` 的 `AttachParams`）。自定义 `CLAUDE_CONFIG_DIR` 可直接识别，若未来支持自定义 `CODEX_HOME` 则须同步登记至 `settings.codexManagedAccounts`。缺失或不匹配时上游与 Runtime 均严格 fail-closed（`agent_session_identity_required`），保留历史只读，禁止切到默认账号或新建空白对话。
+- **事件归属**。Orca Journal 记录引擎执行事实。`runtime.db` 保存 Xagent 身份映射、操作回执、对外事件及上游游标。派发前持久化操作标识和请求指纹。同一操作换内容必须拒绝（上游返回 `agent_session_operation_conflict`）。引擎已执行而本地未确认时，优先调用上游公开 RPC **`agentSession.sendRecorded({ sessionId, clientMessageId })`** 核对原操作是否已落库执行，无法判定则保留 `unknown`，禁止自动重发。
 - **跨库恢复**。每次消费上游事件，在同一 SQLite 事务内提交去重记录、对外事件、相关回执与上游游标。按引擎会话和 `(epoch, sequence)` 区分上游位置。崩溃后从已提交位置补拉。遇到 epoch 改变或日志缺口，先用可核对的事件身份重建映射，无法确认衔接时暂停写入并提示修复。
 - **迁移不变量**。切换前停止旧引擎对该会话写入并核对未决操作。保留原 Xagent 会话 ID、历史客户端序号和幂等回执。可导入旧记录或拼接只读历史。现行对外序号为 `sequence - 1`，旧末序号 N 后第一条新事件必须为 N+1。跨切换点补拉不重不漏，客户端无需认识引擎游标。
 
@@ -155,7 +156,7 @@ P0-A 先验证独立启动器拉起 Runtime、按实例加锁防止重复启动�
 
 **审批挂起与并发安全边界**（与 [BUG-029](../tasks.md#bug-029--电脑端新建的托管对话手机偶尔无法审批) 一并纳入回归）：
 
-1. **最长等待超时（Fail-closed）**：P0-B 暂用 300 秒作为测试上限，另用短时限验证超时路径。若 Provider 有更短期限则以其为准。重连不延长等待。v1 的 `allow_once` 映射为 `allow-once`，`deny` 与超时映射为 `reject-once`。仅显式中断或无法安全拒绝单次请求时取消该轮，记录原因和实际结果。正式默认值待实测确认。
+1. **最长等待超时与跨 Provider 拒绝映射（Fail-closed）**：P0-B 暂用 300 秒作为测试上限，另用短时限验证超时路径。若 Provider 有更短期限则以其为准。重连不延长等待。P0-B1 实测确认：Claude 审批项提供 `intent: "allow_once" | "allow_always" | "reject_once"`（Xagent `v1` 过滤掉 `allow_always`），而 **Codex 命令审批项提供 `{id: "accept", intent: "allow_once"}` 与 `{id: "cancel", label: "Stop"}`（无 `reject_once` intent）**；因此 `v1` 的 `allow_once` 统一映射至 `intent === "allow_once"`，`deny` 与超时优先匹配 `intent === "reject_once"`，当底层选项无单次拒绝项（如 Codex 命令审批）时回退选择 `id: "cancel"`（或调 `agentSession.cancel`）安全终止该次请求，记录原因和实际结果。正式默认超时值待 P1/P2 定案。
 2. **重启句柄作废**：`xagent-runtime` 重启后，重启前未决的 `requestId` 一律失效并归档为已关闭，拒绝迟到重放。
 3. **应答时刻实时验权**：DSH 离线期间 Runtime 只等待或超时拒绝，不凭缓存批准。DSH 恢复授权状态后，必须按**应答到达时刻**的最新账号与设备授权表复验；已被移除/撤权设备的旧请求直接拒绝且不消费有效句柄。
 4. **全局原子单次消费**：同一 `requestId` 跨桌面与多台移动设备仅允许首个合法应答（`allow-once` / `reject-once` / `cancel`）成功一次，成功后立即广播审批关闭事件；未接管界面的被动探测不得隐式映射为 `reject-once`。
@@ -178,7 +179,8 @@ sequenceDiagram
 | 阶段 | 核心内容 | 移动端协议改动 | 准入与止损条件 |
 | --- | --- | --- | --- |
 | **P0-A** | 初查来源与许可后，用本机产物验证原生组件加载、无头独立启动、目录/Socket 隔离与本机流式 RPC（`agentSession.subscribe`）通路（[TASK-030](../tasks.md#task-030--独立-xagent-runtime-可行性验证)） | 无 | 无法低侵入实现独立运行、实例隔离或受控本机流式通信则止损 |
-| **P0-B** | 验证真实 CC / Codex 对话、单次审批/超时边界、断线补拉、迁移序号连续与跨库恢复，以及**现有 Xagent 旧会话经 Orca `AttachParams` 原位续接** | 无 | 核心会话/审批语义不兼容或旧会话无法迁移续接则止损 |
+| **P0-B1** | 验证真实 CC / Codex 多轮流式对话、工具审批（允许/拒绝/取消）、双客户端并发竞争单次消费，以及零客户端断线续跑与游标补拉 | 无 | 核心多轮流式、审批单次消费或断线续跑任一不兼容则止损（**已通过**） |
+| **P0-B2** | 验证现有 Xagent 旧会话原位续接（`resumeFrom`）、历史序号 `N→N+1` 连续补拉、图片输入与旧附件回退、模型/推理强度切换、操作幂等与崩溃恢复（`sendRecorded`） | 无 | 旧会话无法原位续接、序号断层或崩溃核对不可靠则止损（**已通过**） |
 | **P0-C** | 锁定 MIT 源码版本，验证绑定便携 `node` 的隔离自构建、签名公证与可分发产物打包 | 无 | 自构建或合规分发维护成本不可接受则止损；三步全过才改正式插件代码 |
 | **P1** | 定义 `Xagent Runtime Protocol`（含 `RuntimeHandshake`）与本地认证守护包装层 | 无 | 握手兼容矩阵、目录 `0700`/Socket `0600` 与未授权拒绝单测通过 |
 | **P2** | 实现插件侧 `RuntimeProvider`、`ExternalRuntime` 适配层、有界只读历史投影缓存与附件代理（含 `ctx.attachments` 只读回退） | 无 | 覆盖 [BUG-029](../tasks.md#bug-029--电脑端新建的托管对话手机偶尔无法审批) 多端审批单次消费与撤权拒绝回归 |

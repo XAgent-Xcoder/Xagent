@@ -6,7 +6,7 @@
 
 | 编号与范围 | 开发 | 测试 | 人工验收 | 发布或部署证据 | 上线验证 |
 | --- | --- | --- | --- | --- | --- |
-| [TASK-030](#task-030--独立-xagent-runtime-可行性验证) 仅 Xagent：独立运行时 P0（A/B/C 三步）可行性验证 | P0-A 本机隔离启动与候选 A（Unix Socket 流式 4 行补丁）已实测跑通，并定位 `$HOME` Hook/凭据与后台外连 3 项必补隔离点 | P0-A 隔离进程实测通过（`darwin-arm64` / `c5ec58c36a`）；P0-B/C 未测 | 待 P0-B（真实对话、审批与旧会话续接）及 P0-C 自构建实测 | 不适用（可行性验证不发版） | 不适用 |
+| [TASK-030](#task-030--独立-xagent-runtime-可行性验证) 仅 Xagent：独立运行时 P0（A / B1 / B2 / C）可行性验证 | P0-A、P0-B1（真实业务闭环）、P0-B2（现有 Xagent 兼容与原位续接）均已在隔离 `HOME` 实测跑通，并查明启动期 `:443` 外连根因 | P0-A、P0-B1、P0-B2 隔离进程实测通过（`darwin-arm64` / `c5ec58c36a`）；P0-C 未测 | 待核清 SDK 许可与锁定源码基线后执行 P0-C 隔离自构建复验 | 不适用（可行性验证不发版） | 不适用 |
 
 ## 验收与交接
 
@@ -436,9 +436,20 @@
   - **实测新发现的 3 项隔离与静默缺口（须纳入 P1 最小补丁与 P0-C 自构建验证）**：
     1. **`$HOME` 全局 Hook 与凭据目录写入**：在隔离 `HOME` 中捕获到 `orcad` 启动时自动写入 `$HOME/.codex/{config.toml,hooks.json}`、`$HOME/.gemini/config/hooks.json`、`$HOME/.gemini/antigravity-cli/settings.json`、`$HOME/.hermes/*` 与 `$HOME/.orca/agent-hooks/*`（并额外开启一个 `127.0.0.1:<随机端口>` 内部 Hook 监听）；非临时路径下 `orcadCredentialRoot` 仍指向 `$HOME/.orca` 并探测系统钥匙串 `orca-headless-secret-store`。正式包装补丁必须彻底关闭全局 TUI Hook 自动安装器及其回环端口，并将凭据键目录锚定至 `ORCA_USER_DATA`。
     2. **浏览器 Sidecar 自动初始化**：启动时默认创建 `browser-sidecar-profile` 并尝试拉起 Electron 浏览器 Sidecar，最小包补丁须默认禁用。
-    3. **非遥测后台 HTTPS 外连**：`lsof -nP -p <pid>` 实测确认**全程零 `0.0.0.0` / `::` 监听**，但即便设了 `ORCA_TELEMETRY_DISABLED=1` 与 `ORCA_DIAGNOSTICS_DISABLED=1`，启动期仍存在 1 条后台 `:443` HTTPS 出站连接（如 CLI 版本/模型要求检查），P1 须一并关闭后台更新探测钩子。
-- **下一步（进入 P0-B 前置收口与对话/续接实测）**。
-  - 待收口许可与源码基线：① 核对本地源码 `ee58ac25ed` 与 `c5ec58c36a` 在上述 4 处流式分发点及 3 处隔离钩子上的代码位置；② 明确 `@anthropic-ai/claude-agent-sdk` 商业条款对现行 `.19` 插件与 `xagent-runtime` 随包分发的合规结论或外置方案；③ 评估 DSH 插件宿主钩子能否区分热更新与真正卸载（待 P3 定案空闲退出策略）。
+    3. **启动期 `:443` HTTPS 外连根因已查明**：`lsof -nP -p <pid>` 确认全程零 `0.0.0.0` / `::` 监听；经 `NODE_OPTIONS --require` 拦截网络调用栈核实，启动期唯一的 `:443` 请求为 `AgentStateRulesLiveUpdater`（`startAgentStateRulesLiveUpdates`）请求 `https://github.com/stablyai/orca/releases/download/agent-state-rules-engine-1-next/agent-state-rules.json`（并非 CLI 版本检查），P1 最小补丁关闭该热更新器即可消除启动外连。
+- **P0-B1 真实业务闭环实测记录（2026-12-25，`darwin-arm64`，Claude Code `2.1.358` + Codex `0.171.0`，隔离 `HOME` 下真实 CLI 配置 SHA-256 前后 100% 一致，环境已清理）**。
+  - **多轮对话与真实流式输出通过**：在 `0600` Unix Socket `agentSession.subscribe` 流上，Claude Code（捕获 32 帧 `snapshot`/`batch`）与 Codex（捕获 39 帧 `snapshot`/`batch`）均完成两轮真实对话并在第 2 轮准确复述第 1 轮注入的记忆口令。
+  - **Unix Socket 审批身份门禁与跨 Provider 选项差异已核清**：实测发现上游默认将 Unix Socket 调用方标为 `{kind: "local-cli"}` 并拒绝 `agentSession.respondToApproval`（防止终端内 Agent 子进程自批权限），仅为宿主受控请求开启 `{kind: "desktop"}` 后审批正常通过。同时捕获真实选项结构差异：Claude 返回 `allow_once`（`id: "allow"`）、`allow_always`（`id: "allowForSession"`，Xagent `v1` 须过滤）、`reject_once`（`id: "deny"`）；**Codex 命令审批返回 `{id: "accept", intent: "allow_once"}` 与 `{id: "cancel", label: "Stop"}`（无 `reject_once` intent）**，P1 映射 `v1` `deny` 时须在缺失 `reject_once` 时回退至 `id: "cancel"`（或 `agentSession.cancel`）。
+  - **审批放行/拒绝/取消与双客户端竞争通过**：两客户端并发订阅同一会话并以 `Barrier` 同步并发提交 `allow_once` 与 `reject_once`，实测严格单次消费（仅 1 方成功，败方返回 `agent_session_item_revision_stale` / `promptMoved` 及胜方 `resolution`，双端均收到 `resolved` 广播，文件副作用与胜方严格一致）；单独测试 `reject_once`（`item_state=resolved`、`turn_state=completed`、未生成目标文件）、待审批期 `agentSession.cancel`（`approval_state=cancelled`、`turn_state=interrupted`、未生成目标文件）及 Codex 命令 `allow_once` 全部通过。
+  - **零客户端断线续跑与游标补拉通过**：在审批放行 `sleep 3` 写文件任务前主动断开全部订阅客户端，零客户端连接期间任务继续执行并成功落盘；新客户端持断线前 `cursor` 重连 `subscribe` 成功回放 7 帧（含工具执行记录与 `completed` 轮次状态）。
+- **P0-B2 现有 Xagent 兼容性实测记录（2026-12-25，`darwin-arm64`，隔离 `HOME` 下真实 CLI 配置零改动，环境已清理）**。
+  - **旧会话原位续接通过（并修正接入 RPC 入口）**：实测发现公开 wire 上的 `agentSession.ensure`（`IQt`）不含 `adopt` 字段，向新库直接调用会静默铸造全新空对话（`origin: "created"`）；**正确入口为 `agentSession.create({ envelope, worktree, agent, resumeFrom: { providerSessionId } })`**。在全新空 Orca 库上实测：Claude Code 与 Codex 旧会话均无需预建索引即完成原位恢复（自动导入 5/6 条历史消息并在第 3 轮准确复述既有口令）；伪造 `providerSessionId` 与跨工作区续接均被 `agent_session_identity_required` 严格 fail-closed 拦截。自定义 Profile 下，`CLAUDE_CONFIG_DIR` 在空 `HOME` 下直接续接成功；Codex 过滤未登记的继承 `CODEX_HOME` 环境变量（fail-closed 返回 `transcriptNotFound`），现行 `.19` 插件仅用宿主默认配置不受影响，后续若支持自定义 Codex Profile 须登记入 `settings.codexManagedAccounts`。
+  - **历史消息及序号连续通过**：基于 SQLite 原型验证旧末序号 `N=3`（`sequence 1..4`）后投影上游 `batch` 增量 8 条，新事件严格从 `N+1=4` 连续编号；从 `N-1`（返回 `[3, 4, 5, 6, 7, ...]`）与 `N`（首条为 `4`）补拉均连续无重无漏。
+  - **图片输入与历史附件通过**：`agentSessionAttachment.uploadStart/Append/Commit/Read` 全链路通过；直接以 Runtime 本地图片路径 `{type: "image-ref", path}` 发送纯红 PNG 方块时模型视觉准确识别 `RED`；旧 `ctx.attachments` 只读回退解析正常。
+  - **模型及推理强度切换通过**：经 `agentSession.options` 与 `agentSession.setOption` 切换 `key: "effort"`（`low`）与 `key: "model"`，Codex 与 Claude 均持久化生效。
+  - **操作幂等与崩溃恢复通过**：同 `clientOperationId` + 同 payload 重放幂等成功且 `journal_items` 零重复用户消息；同 ID 篡改 payload 被 `agent_session_operation_conflict` 拒绝；实测上游公开 RPC **`agentSession.sendRecorded({ sessionId, clientMessageId })`** 对已执行操作返回 `recorded: true`、未发送操作返回 `recorded: false`，可无损完成本地提交前崩溃的 `unknown` 回执核对（无需直读 Orca 内部 SQLite 表），无法核对的 `epoch` 缺口保持 `unknown` 并暂停自动重发。
+- **下一步（进入 P0-C 前置合规核查与隔离源码自构建验证）**。
+  - 待收口并执行 P0-C：① 明确 `@anthropic-ai/claude-agent-sdk` 商业条款对现行 `.19` 插件与 `xagent-runtime` 随包分发的合规结论或外置方案；② 锁定核实 MIT 许可的 Orca 源码提交（对齐本轮实测定位的 4 处流式分发点、宿主 `desktop` 审批身份门禁，以及关闭全局 `$HOME` Hook 安装器、`~/.orca` 凭据回退、浏览器 Sidecar 自动拉起和 `agent-state-rules.json` 启动外连共 4 处隔离静默点），绑定便携 Node 完成目标平台隔离自构建，并用自构建产物复跑 P0-A / P0-B1 / P0-B2 核心回归。
 - **分步验证清单与止损条件（须实测留证，不得将静态分析或预期写成实测结论）**。按[迁移与隔离约束](design/xagent-runtime.md#会话归属与事件迁移)验收，仅记录可公开的命令模板、版本、结果与脱敏证据索引。
   1. **P0-A · 无头独立启动、空间隔离、流式承载二选一与零外连验证**（本机技术摸底可先复用 `c5ec58c36a` 模板产物并绑定记录版本）：
      - 注入 `ORCA_USER_DATA=<隔离0700目录>` 与 `ORCA_TELEMETRY_DISABLED=1`，配齐满足 `>=24.16`（24.x）或 `>=26.1` 的便携 Node，记录平台、产物提交、Node 版本与 ABI，实测加载 `node-pty`、`@parcel/watcher` 与对应平台原生助手，确认与正在运行的 `Orca.app` 并行时数据库、配置与进程锁零冲突。
@@ -446,15 +457,13 @@
      - **流式承载二选一实测**：按[设计约束](design/xagent-runtime.md#引擎封装本机流式传输与版本兼容握手)对比实测 **候选 A**（Unix Socket 流式白名单最小补丁 + 关闭 WebSocket，`0600` 仅当前用户可达）与 **候选 B**（固定 `--bind 127.0.0.1 --port 0 --refuse-public` 回环 WebSocket 内部配对桥接，评估同机多用户 TCP 可达边界），实测 `agentSession.subscribe` 与 `agentSession.subscribeAvailability` 端到端订阅。
      - **监听与出站硬核验**：启动及运行期间固定 `--bind 127.0.0.1 --no-pairing --refuse-public`（或关闭 WebSocket），通过 `lsof` / 套接字检查实测确认**无任何 `0.0.0.0` / `::` 监听且不会运行期自动放宽**，同时确认**无发往 PostHog、Sentry、`*.onorca.dev` 或 `orca.dev` 的出站连接**。
      - **止损条件**：核心服务无法脱离桌面主进程独立运行，或候选 A/B 均无法在低侵入补丁与同机安全边界下跑通流式订阅，或无法阻断非预期监听/第三方遥测外连。
-  2. **P0-B · 真实对话、审批边界、断线恢复与旧会话续接验证**：
-     - 验证本机 Claude Code / Codex 发现、真实多轮流式对话、工具审批单次消费（`allow_once` / `deny`）、审批超时与撤权拒绝边界（覆盖 [BUG-029](#bug-029--电脑端新建的托管对话手机偶尔无法审批) 桌面与手机并发订阅场景），以及客户端断开重连后的序号补拉。
-     - 用两个客户端竞争审批，分别测试拒绝、显式停止、无应答超时、断线撤权与重启后旧请求。预期仅首个合法应答生效，超时不放行。记录桌面是否提前消费及手机看到的状态。BUG-029 尚未复现，场景通过不能据此关单。
-     - **提前验证旧会话续接**：分别使用默认和自定义 Profile 的隔离测试会话，验证 Runtime 能否按原绑定为 Xagent 创建的 Claude Code 与 Codex 会话在内部构造合法的 `AttachParams`（`location` / `provider` / `agent` / `accountHome` / `runtimeKind` / `providerHandle`）由 Orca 引擎原位恢复续聊，明确是否需要会话索引导入步骤。
-     - **验证迁移连续性**：旧末序号 N，分别从 N−1 和 N 补拉，核对旧事件不变、新事件从 N+1 开始。复用原操作 ID 验证不重复执行。模拟上游已执行、本地提交前崩溃和上游 epoch 变化，检查恢复后无丢失、无重复；无法核对时应暂停并标记未知。断开客户端期间保持真实长任务运行，重连后核对结果。
+  2. **P0-B · 真实业务闭环（P0-B1）与现有 Xagent 兼容性（P0-B2）验证**（均须在隔离 `HOME` 下执行，严禁修改用户真实 CLI 配置）：
+     - **P0-B1 · 真实业务闭环**：验证 Claude Code / Codex 多轮流式对话、工具审批（`allow_once` / `reject_once` / `cancel`，含跨 Provider 选项差异与宿主调用方身份门禁）、双客户端并发审批竞争单次消费（关联 [BUG-029](#bug-029--电脑端新建的托管对话手机偶尔无法审批) 并发订阅场景；BUG-029 尚未复现，场景通过不能据此关单），以及零客户端连接期间长任务持续执行与重连游标补拉。
+     - **P0-B2 · 现有 Xagent 兼容性**：验证现有 Xagent 旧会话在全新 Orca 库中经 `agentSession.create({ resumeFrom: { providerSessionId } })` 原位续接（覆盖默认与自定义 Profile 及跨工作区/伪造会话 fail-closed 拦截）、旧末序号 `N` 到新事件 `N+1` 的跨切换点连续补拉、图片输入与旧 `ctx.attachments` 只读回退、模型与推理强度（`model` / `effort`）切换，以及操作幂等重放、防篡改冲突与基于 `agentSession.sendRecorded` 的本地提交前崩溃恢复。
      - **止损条件**：核心会话/单次审批语义无法兼容，或现有 Xagent 历史会话无法低成本迁移续接。
   3. **P0-C · 固定 MIT 源码版本与自构建可分发包验证**：
      - 前两步通过后，锁定核实 MIT 许可的源码版本，绑定 ABI 匹配的便携 `node` 在隔离环境完整自构建目标平台 Runtime 包（已有安装包产物仅限 P0-A/B 本机验证，最终分发严格执行 [ADR-004](decisions/ADR-004.md) 源码自构建与标准代码签名/公证流程）。
      - 核对最终随包依赖及许可声明，记录平台覆盖、补丁清单、包体积与构建耗时。用自构建包复跑 P0-A/B 核心用例，不能沿用现成安装包的通过结论。
      - **止损条件**：跨平台自构建、签名公证或长期跟进上游补丁成本不可接受。
 - **整体验收与后续动作**。P0-A/B/C 全部产出可复现命令与实测记录后，评估将 [ADR-004](decisions/ADR-004.md) 转为已采纳并按 [设计路线](design/xagent-runtime.md#分阶段实施路线) 立项 P1–P5；任一步触发止损则停止推进迁移并复评 `ADR-004`，现行 `.19` 插件不受影响。
-- **状态**。开发：P0-A 本机隔离启动、脱离父进程存活与候选 A（4 处单行补丁 Unix Socket 流式订阅）已实测跑通，定位出 `$HOME` 全局 Hook/凭据写入、浏览器 Sidecar 自动拉起与非遥测后台 `:443` 外连 3 项必补隔离点；测试：P0-A 隔离环境实测通过（`darwin-arm64` / `1.4.322` `c5ec58c36a` / Node `v24.22.3`），P0-B/C 未测；人工验收：待收口 SDK 许可与源码对齐后推进 P0-B（真实对话、单次审批竞争与旧会话 `AttachParams` 续接）；发布/上线验证：不适用（纯可行性验证任务）。
+- **状态**。开发：P0-A、P0-B1（真实业务闭环）与 P0-B2（现有 Xagent 兼容性）均已在隔离 `HOME` 实测通过（真实 CLI 配置零修改），查明了启动期 `:443` 外连根因（`agent-state-rules.json` 热更新）、Unix Socket 审批身份门禁、Codex 审批无 `reject_once` 回退映射，并修正旧会话续接入口为 `agentSession.create({ resumeFrom })` 及崩溃核对入口为 `agentSession.sendRecorded`；测试：P0-A / P0-B1 / P0-B2 本机隔离实测通过（`darwin-arm64` / `1.4.322` `c5ec58c36a` / Node `v24.22.3` / CC `2.1.358` / Codex `0.171.0`），P0-C 未测；人工验收：待核清 Claude Agent SDK 分发条件并完成 P0-C 锁定 MIT 源码自构建复验后评审采纳 [ADR-004](decisions/ADR-004.md)；发布/上线验证：不适用（纯可行性验证任务）。

@@ -5,4 +5,4 @@
 | 编号与详情 | 主题 | 下一步 |
 | --- | --- | --- |
 | [BUG-029](docs/tasks.md#bug-029--电脑端新建的托管对话手机偶尔无法审批) | P2 电脑端新建的 CC 托管对话，手机偶尔无法审批 | 间歇性，暂未复现；下次出现时按详情取证（电脑端工具是否立即被拒绝、手机端具体表现） |
-| [TASK-030](docs/tasks.md#task-030--独立-xagent-runtime-可行性验证) | P0 独立 Xagent Runtime（基于 Orca / orcad）可行性验证 | P0-A 隔离启动与候选 A（4 行补丁 Unix Socket 流式订阅）已实测通过并定位 3 项 `$HOME`/Sidecar/外连必补隔离点；下一步核清 SDK 分发许可并执行 P0-B（真实对话、审批竞争与旧会话 `AttachParams` 续接） |
+| [TASK-030](docs/tasks.md#task-030--独立-xagent-runtime-可行性验证) | P0 独立 Xagent Runtime（基于 Orca / orcad）可行性验证 | P0-A、P0-B1（多轮流式/审批竞争/断线续跑）、P0-B2（`resumeFrom` 原位续接/`seq` 连续/图片/模型/幂等与 `sendRecorded` 崩溃核对）均已隔离实测通过；下一步核清 SDK 许可并执行 P0-C 固定 MIT 源码自构建与复验 |
