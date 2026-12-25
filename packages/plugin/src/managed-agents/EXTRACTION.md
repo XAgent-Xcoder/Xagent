@@ -3,6 +3,8 @@
 Source: `/root/joseph/orca`, commit `81c1f25fe98647365d226aed0254e888d2aa2a98`.
 License: MIT, Copyright (c) 2026 Lovecast Inc.; full notice in this directory and packaged root `ORCA-LICENSE`.
 
+This inventory describes the embedded implementation. [ADR-004](../../../../docs/decisions/ADR-004.md) proposes a separate runtime, pending feasibility tests.
+
 This is a Host-local subsystem: it imports no Orca application, desktop IPC, or remote Orca daemon. Closing a viewer or revoking one device does not own or stop an Agent process. Only explicit session/Host shutdown closes a managed process.
 
 ## Source inventory and migration coverage

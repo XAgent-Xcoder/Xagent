@@ -28,7 +28,7 @@ flowchart TB
 
 ## 现有模块处置与装配边界
 
-`packages/plugin/src/index.ts`（现行约 344 行托管后端装配处与 654 行卸载清理处）及 `packages/plugin/src/managed-agent-backend.ts`（约 1306 行 `close()`）是核心改造切面：
+迁移涉及 [activate](../../packages/plugin/src/index.ts) 的后端装配、附件服务和退出清理，以及 [ManagedAgentBackend.close](../../packages/plugin/src/managed-agent-backend.ts) 的任务终止逻辑。
 
 | 现有模块 | 迁移处理方式 |
 | --- | --- |
@@ -39,13 +39,13 @@ flowchart TB
 | 灵动岛及 APNs / FCM 通知 | 保留现有上报接口，事件源适配到 `Runtime Adapter` |
 | `ManagedAgentBackend` | 改造为面向 `RuntimeProvider` 的协议投影、权限门禁与只读历史缓存层；插件卸载时仅断开本地订阅，不调用 `closeAll()` 杀死运行中任务 |
 | `ManagedAgentRuntime` / `claude-adapter` / `codex-adapter` / `orchestration` | 过渡期保留为 `EmbeddedRuntime`；验证与迁移完成后退役，统一由独立 `ExternalRuntime` 承载 |
-| `ManagedSessionStore` 与 `ctx.attachments` | 保留 `seq` 序号补拉与 `operationId` 幂等回执语义，**权威事件库迁至 Runtime SQLite**；新图片存入 Runtime `attachments/`，历史旧会话与旧图片保留只读回退 |
+| `ManagedSessionStore` 与 `ctx.attachments` | 保留 `seq` 序号补拉与 `operationId` 幂等回执语义，**Xagent 对外事件与回执迁至 Runtime SQLite**；新图片存入 Runtime `attachments/`，历史旧会话与旧图片保留只读回退 |
 
 过渡期抽象接口（上层 UI 与远端网关不感知底层引擎）：
 
 ```typescript
 export interface RuntimeProvider {
-  handshake?(): Promise<RuntimeHandshake>
+  handshake(): Promise<RuntimeHandshake>
   discoverAgents(): Promise<ManagedAgentCatalog>
   createSession(input: CreateSessionInput): Promise<SessionHandle>
   resumeSession(input: ResumeSessionInput): Promise<SessionHandle>
@@ -68,13 +68,13 @@ export interface RuntimeProvider {
 
 ## 关键架构约束
 
-### 1. 外包适配、本机流式传输与版本兼容握手
+### 引擎封装、本机流式传输与版本兼容握手
 
 `xagent-runtime` 由「Xagent 本地认证服务（实现 `Xagent Runtime Protocol`）+ 生命周期/附件管理 + 权限与单次审批映射」包裹**固定上游版本的 Orca Engine** 组成。
 
-- **合规自构建**：最终分发产物必须基于核实 MIT 许可的源码自编译构建并附带 `ORCA-LICENSE`，禁止拆解商业安装包二进制二次分发。
+- **合规自构建**：按 [ADR-004](../decisions/ADR-004.md) 核对组件来源和许可。现成安装产物仅用于本机验证。
 - **本机流式与普通 RPC 统一承载**：Orca 内部普通 RPC 与流式订阅（如 `agentSession.subscribe`、`agentSession.subscribeAvailability`）在分发层具有不同传输能力要求（WebSocket 流式分发）。`xagent-runtime` 须在本机受控 IPC / Unix Socket（或 Named Pipe）之上完成对 Orca 流式接口的承载与转发，**严禁开放任何公网或 `0.0.0.0` 网络监听**（由 P0-A 实测确认最优本机承载方式与是否需最小分发层补丁）。
-- **独立升级与版本兼容契约**：插件连接 `runtime.sock` 首帧执行握手校验：
+- **独立升级与版本兼容契约**：外部连接须先完成本机认证与版本握手，失败则禁止业务调用。内置引擎直接返回本地能力。两个方向都要检查协议兼容性及最低版本要求，只启用双方支持的能力。
 
 ```typescript
 export interface RuntimeHandshake {
@@ -90,11 +90,19 @@ export interface RuntimeHandshake {
 | 升级/兼容场景 | 处理规则 |
 | --- | --- |
 | 新插件连接旧 Runtime | 若 `protocolVersion` 兼容且满足新插件最低要求则按协商 `capabilities` 降级运行；否则提示一键升级 Runtime，期间保持只读缓存可用 |
-| 旧插件连接新 Runtime | 若插件版本不低于 `minClientVersion` 则正常连接；否则拒绝写操作并提示升级插件 |
+| 旧插件连接新 Runtime | 若协议兼容且插件版本不低于 `minClientVersion` 则按协商能力连接；否则拒绝写操作并提示升级插件 |
 | 存在运行中或待审批任务时升级 | 标记 `pending_idle`，待所有活动轮次收敛空闲（或用户显式确认中断）后再切换进程 |
-| **升级失败回滚与 SQLite Schema 保护** | **二进制回滚不等于数据库可回滚**：凡新版 Runtime 含 `schemaVersion` 升级，执行 SQLite 迁移前必须先在专属目录生成前向原子备份（`runtime.db.bak.v<prevSchema>`）；握手或自检失败触发版本回滚时，若 Schema 已变更则同步恢复升级前数据库备份，禁止旧版二进制强读高版本数据库 |
+| **升级失败回滚与 SQLite Schema 保护** | **二进制回滚不等于数据库可回滚**：凡新版 Runtime 含 `schemaVersion` 升级，执行 SQLite 迁移前必须先在专属目录生成前向原子备份（`runtime.db.bak.v<prevSchema>`）；握手或自检失败触发版本回滚时，若 Schema 已变更则同步恢复升级前数据库备份，禁止旧版二进制强读高版本数据库。备份前暂停写入并取得一致性快照，迁移、握手和自检全部通过才恢复写入。一旦新版接受了业务写入，禁止直接覆盖为旧快照，需先核对新增事件、回执及附件，无法无损恢复时进入只读修复 |
 
-### 2. 独立数据、权限控制、便携 Node 与代码签名
+### 会话归属与事件迁移
+
+- **实例隔离**。首轮沿用插件以 Server 和 DSH 插件实例 `entryId` 划分存储的方式，每个实例使用独立根目录、锁、凭据和 Socket。Runtime 将认证连接绑定到可信 Host 上下文，对会话、订阅、缓存和附件校验 `ownerId`、`hostId`、`workspaceId` 与工作区路径。切换账号时撤销旧连接权限，清空旧视图并重新绑定，禁止凭会话 ID 跨账号访问。
+- **账号环境**。隔离 Orca 自身的配置、库和进程资源。Claude Code 与 Codex 沿用原会话获授权的默认或自定义 Profile。插件提供 Xagent 会话标识和可信上下文，Runtime 内部核对原工作区、Provider、Profile 与原生会话绑定，解析 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 并构造 `AttachParams`。缺失或不匹配时停止续接，保留历史只读，禁止切到默认账号或最近对话。
+- **事件归属**。Orca Journal 记录引擎执行事实。`runtime.db` 保存 Xagent 身份映射、操作回执、对外事件及上游游标。派发前持久化操作标识和请求指纹。同一操作换内容必须拒绝。引擎已执行而本地未确认时，先核对原操作与上游日志，无法判定则保留 `unknown`，禁止自动重发。
+- **跨库恢复**。每次消费上游事件，在同一 SQLite 事务内提交去重记录、对外事件、相关回执与上游游标。按引擎会话和 `(epoch, sequence)` 区分上游位置。崩溃后从已提交位置补拉。遇到 epoch 改变或日志缺口，先用可核对的事件身份重建映射，无法确认衔接时暂停写入并提示修复。
+- **迁移不变量**。切换前停止旧引擎对该会话写入并核对未决操作。保留原 Xagent 会话 ID、历史客户端序号和幂等回执。可导入旧记录或拼接只读历史。现行对外序号为 `sequence - 1`，旧末序号 N 后第一条新事件必须为 N+1。跨切换点补拉不重不漏，客户端无需认识引擎游标。
+
+### 独立数据、权限控制、便携 Node 与代码签名
 
 禁止与用户本机安装的 `Orca.app` 共用数据库、配置目录、进程锁或 Socket：
 
@@ -103,12 +111,12 @@ export interface RuntimeHandshake {
 ├── versions/<version>/        # 含便携 node 二进制、orcad bundle 与当前平台原生模块
 ├── current -> versions/...    # 原子版本指针，支持一键回滚
 ├── auth.token                 # 0600 本机连接认证凭据
-├── sessions/                  # 会话映射与幂等回执索引
+├── engine/orca/               # 本实例的 Orca 配置、引擎 Journal 与锁
 ├── attachments/               # 托管会话图片存储（脱离 DSH ctx.attachments 依赖）
 ├── orchestration/             # 多 Agent 任务图与门禁状态
 ├── worktrees/                 # 受控隔离 Git worktree
 ├── runtime.sock               # 0600 本机认证 Unix Socket（Windows 为受限 Named Pipe）
-└── runtime.db                 # 0600 SQLite Event Journal（唯一权威事件写入方）
+└── runtime.db                 # 0600 Xagent 事件、会话映射、回执与游标
 ```
 
 | 受控对象 | 权限 / 访问控制要求 |
@@ -118,11 +126,17 @@ export interface RuntimeHandshake {
 | 本地认证凭据与数据库文件 (`auth.token` / `runtime.db`) | `0600` |
 | Windows Named Pipe | 显式设置当前登录用户专属 DACL，拒绝其他本地账户连接 |
 
-- **ABI 自包含**：按 `platform-arch` 下载的核心包内附带编译时匹配的便携 `node` 可执行文件，消除 `node-pty`、`@parcel/watcher`、`orca-provider-exec` 等原生组件因用户环境或 DSH 升级引起的 ABI 冲突。
+- **ABI 自包含**：按 `platform-arch` 下载的核心包内附带编译时匹配的便携 `node` 可执行文件，按目标平台实测加载 `node-pty`、`@parcel/watcher` 并验证适用平台的 `orca-provider-exec` 可执行。
 - **签名、公证与完整性校验**：核心包与原生可执行文件遵循各平台标准代码签名、Apple 公证（Notarization）与操作系统安全检查流程；下载器同时校验内置 Ed25519 公钥离线签名与 `SHA256SUMS`，任一校验失败立即中止并保留旧版。
 - **安全与权限门禁**：远端请求仍经插件固定 allowlist 与账号/设备归属检查，**禁止手机端直接透传任意 Orca RPC**；v1 审批仅允许 `allow_once` 与 `deny`。
 
-### 3. 生命周期、断线补拉与审批等待边界
+同一 OS 用户下的进程可能读取同一凭据。文件权限和令牌无法证明调用者一定是插件。P0 只在受控本机测试环境运行，P1 明确同用户进程的信任假设与剩余风险。Runtime 仅开放固定的托管会话方法，拒绝通用工具调用、任意命令和路径转发。默认关闭 Computer Use、Browser 与编排执行入口。后续启用编排须将每个 worktree 绑定到已授权仓库和任务，校验归属与规范路径，不扩大原工作区授权。
+
+P4 使用项目维护的版本化发布源，插件内置可信公钥并验证签名覆盖的版本、平台和摘要清单。Linux 同样验证签名和摘要。发布前确定下载地址、过渡期新旧密钥信任范围、旧密钥撤销及紧急更新流程，拒绝仅由下载源提供的新信任根。
+
+### 生命周期、断线补拉与审批等待边界
+
+P0-A 先验证独立启动器拉起 Runtime、按实例加锁防止重复启动、插件退出后任务存活和显式停止。P3 再按平台决定使用独立子进程或系统服务。插件断开不等于卸载。若 DSH 无法区分热更新与卸载，无连接、无任务且无待审批时才按空闲期限退出。提供显式停用和卸载入口，有活动任务时等待或经用户确认中断，只清理本实例的进程与临时资源，保留历史数据。
 
 必须严格区分**进程存活、会话恢复、任务恢复**，并明确首阶段网络通道所在进程（DSH 插件）的可达性与审批边界：
 
@@ -136,9 +150,9 @@ export interface RuntimeHandshake {
 
 **审批挂起与并发安全边界**（与 [BUG-029](../tasks.md#bug-029--电脑端新建的托管对话手机偶尔无法审批) 一并纳入回归）：
 
-1. **最长等待超时（Fail-closed）**：挂起审批设置明确最长等待时间（不超过底层 Provider 自身的工具审批超时阈值）；超时未获应答自动按拒绝/取消收敛并写入事件日志，禁止永久悬挂子进程。
+1. **最长等待超时（Fail-closed）**：P0-B 暂用 300 秒作为测试上限，另用短时限验证超时路径。若 Provider 有更短期限则以其为准。重连不延长等待。v1 的 `allow_once` 映射为 `allow-once`，`deny` 与超时映射为 `reject-once`。仅显式中断或无法安全拒绝单次请求时取消该轮，记录原因和实际结果。正式默认值待实测确认。
 2. **重启句柄作废**：`xagent-runtime` 重启后，重启前未决的 `requestId` 一律失效并归档为已关闭，拒绝迟到重放。
-3. **应答时刻实时验权**：DSH 重新上线或移动设备提交审批决定时，必须按**应答到达时刻**的最新账号与设备授权表复验；已被移除/撤权设备的旧请求直接拒绝且不消费有效句柄。
+3. **应答时刻实时验权**：DSH 离线期间 Runtime 只等待或超时拒绝，不凭缓存批准。DSH 恢复授权状态后，必须按**应答到达时刻**的最新账号与设备授权表复验；已被移除/撤权设备的旧请求直接拒绝且不消费有效句柄。
 4. **全局原子单次消费**：同一 `requestId` 跨桌面与多台移动设备仅允许首个合法应答（`allow-once` / `reject-once` / `cancel`）成功一次，成功后立即广播审批关闭事件；未接管界面的被动探测不得隐式映射为 `reject-once`。
 
 ```mermaid
@@ -149,21 +163,21 @@ sequenceDiagram
   R-->>P: event 101, 102 (同步更新插件只读投影缓存)
   Note over P,R: 插件热更新或 DSH 重启（仅断开 Socket，不调 closeAll）
   Note over R: Agent 继续执行，持久化 event 103..105
-  P->>R: reconnect & subscribe(sessionId, lastSeq=102)
+  P->>R: reconnect & handshake & subscribe(sessionId, lastSeq=102)
   R-->>P: replay 103..105 (先订阅后回放，按 seq 去重)
   R-->>P: live event 106
 ```
 
-## 分阶段实施路线（P0–P6）
+## 分阶段实施路线
 
 | 阶段 | 核心内容 | 移动端协议改动 | 准入与止损条件 |
 | --- | --- | --- | --- |
-| **P0-A** | 借本机已有构建快速验证无头独立启动、目录/Socket 隔离与本机流式 RPC（`agentSession.subscribe`）通路（[TASK-030](../tasks.md#task-030--独立-xagent-runtime-可行性验证)） | 无 | 核心服务无法独立无头运行或需公网端口则止损 |
-| **P0-B** | 验证真实 CC / Codex 对话、单次审批/超时边界、断线补拉，以及**现有 Xagent 旧会话经 Orca `AttachParams` 原位续接** | 无 | 核心会话/审批语义不兼容或旧会话无法迁移续接则止损 |
+| **P0-A** | 初查来源与许可后，用本机产物验证原生组件加载、无头独立启动、目录/Socket 隔离与本机流式 RPC（`agentSession.subscribe`）通路（[TASK-030](../tasks.md#task-030--独立-xagent-runtime-可行性验证)） | 无 | 无法低侵入实现独立运行、实例隔离或受控本机流式通信则止损 |
+| **P0-B** | 验证真实 CC / Codex 对话、单次审批/超时边界、断线补拉、迁移序号连续与跨库恢复，以及**现有 Xagent 旧会话经 Orca `AttachParams` 原位续接** | 无 | 核心会话/审批语义不兼容或旧会话无法迁移续接则止损 |
 | **P0-C** | 锁定 MIT 源码版本，验证绑定便携 `node` 的隔离自构建、签名公证与可分发产物打包 | 无 | 自构建或合规分发维护成本不可接受则止损；三步全过才改正式插件代码 |
 | **P1** | 定义 `Xagent Runtime Protocol`（含 `RuntimeHandshake`）与本地认证守护包装层 | 无 | 握手兼容矩阵、目录 `0700`/Socket `0600` 与未授权拒绝单测通过 |
 | **P2** | 实现插件侧 `RuntimeProvider`、`ExternalRuntime` 适配层、有界只读历史投影缓存与附件代理（含 `ctx.attachments` 只读回退） | 无 | 覆盖 [BUG-029](../tasks.md#bug-029--电脑端新建的托管对话手机偶尔无法审批) 多端审批单次消费与撤权拒绝回归 |
-| **P3** | 打通独立进程生命周期、SQLite 游标补拉、插件热更新/DSH 重启不断任务与灵动岛事件源适配 | 无 | 模拟插件卸载重装与 Runtime 异常时只读历史缓存可用、长任务不中断 |
+| **P3** | 打通独立进程生命周期、SQLite 游标补拉、插件热更新/DSH 重启不断任务与灵动岛事件源适配 | 无 | 插件热更新时长任务不中断；Runtime 异常时只读缓存可用，未决操作不重发 |
 | **P4** | 实现插件内按需下载、签名公证 + Ed25519/SHA-256 校验、`pending_idle` 升级与含数据库备份的版本回滚 UI | 无 | 校验失败保留旧版，跨 Schema 回滚数据无损 |
 | **P5** | 全量验证现有托管会话迁移续接，完成 macOS / Windows / Linux 与手机真机联调后退役旧内置引擎 | 目标为无 | 历史托管会话正文、旧图与续聊实机验收通过 |
 | **P6** | 开放多 Agent 团队协作（Coordinator / Workers / Mailbox）、`/compact`、`fork/rewind`、Computer Use 与浏览器接管 | 按需新增 capability 协商 | 跨端契约先行评审并补充 `fixtures/protocol/v1` |

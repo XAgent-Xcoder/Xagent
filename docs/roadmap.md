@@ -13,7 +13,7 @@
 
 **跨设备 AI 操控（未排期）**。探索用自然语言协调本人已配对、已授权的电脑和移动设备。先验证从 iPhone 指挥 Mac 完成一次应用操作，手机可实时观察、暂停和接管，敏感操作需确认。后续按各系统开放的权限评估 Windows、Linux、Android 和 iOS 作为执行端的能力，优先使用应用接口，必要时再用屏幕识别。
 
-**独立托管运行时（架构候选草案）**。拟将托管 Agent 执行与多 Agent 编排从 DSH 插件进程抽离为插件内按需下载的本地独立守护进程 `xagent-runtime`（基于固定版本 Orca / `orcad` 外包适配，保持移动端现有 `v1` 协议与原生 DSH 网关不变），同时为接入更多主流 Harness 与跨设备操控提供独立执行底座。架构取舍见 [ADR-004](decisions/ADR-004.md)，分阶段方案见[独立运行时设计](design/xagent-runtime.md)；当前先行执行 P0 独立运行可行性验证（[TASK-030](tasks.md#task-030--独立-xagent-runtime-可行性验证)），验证通过前不改动现行插件引擎。二维码绑定须先具备 Xagent 自己的登录与授权流程。外部原生进程直接接管不在当前范围。以下两份设计笔记保留早期讨论，涉及宿主、运行时与推进顺序时，以上述决定及 [ADR-004](decisions/ADR-004.md) 为准。
+**独立托管运行时（架构候选草案）**。拟将托管 Agent 执行与多 Agent 编排从 DSH 插件进程抽离为插件内按需下载的本地独立守护进程 `xagent-runtime`（基于固定版本 Orca / `orcad` 封装适配，保持移动端现有 `v1` 协议与原生 DSH 网关不变），同时为接入更多主流 Harness 与跨设备操控提供独立执行底座。架构取舍见 [ADR-004](decisions/ADR-004.md)，分阶段方案见[独立运行时设计](design/xagent-runtime.md)；先初查组件来源与许可，再分步验证 P0 可行性（[TASK-030](tasks.md#task-030--独立-xagent-runtime-可行性验证)），验证通过前不改动现行插件引擎。二维码绑定须先具备 Xagent 自己的登录与授权流程。外部原生进程直接接管不在当前范围。以下两份设计笔记保留早期讨论，涉及宿主、运行时与推进顺序时，以上述决定及 [ADR-004](decisions/ADR-004.md) 为准。
 
 ## 数字员工设计备选
 
@@ -95,7 +95,7 @@ flowchart TB
 |---|---|---|
 | **Paperclip**（`paperclipai/paperclip`，MIT） | 位于各家 harness 之上的组织与任务控制面，有公司模板库 `paperclipai/companies` | 重点研究任务层的数据模型；它以服务端为中心，与本地优先、E2E 的设计不同 |
 | **Omnigent** | 统一编排多种 harness 的「元 harness」，带可组合的策略治理 | 只借鉴策略裁决的思路，不引入 Python 运行时 |
-| **Orca** | 多 Agent 会话与 worktree 管理 | 已提取为执行层 |
+| **Orca** | 多 Agent 会话与 worktree 管理 | 已提取部分执行层代码。独立守护进程仍在[评估中](decisions/ADR-004.md) |
 | **Vibe Kanban**（Apache-2.0） | 看板调度多个编码 Agent，每个任务一个 worktree | 参考任务流程与 worktree 生命周期 |
 | **Happy**（`slopus/happy`，MIT） | 手机远程控制 CC / Codex，E2E 加密 | 与现有远程功能正面竞品 |
 | **ACP** | harness 接入协议 | 适配器层优先走 ACP，CC 和 Codex 再加原生增强 |
