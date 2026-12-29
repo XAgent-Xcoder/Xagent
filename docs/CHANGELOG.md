@@ -8,7 +8,7 @@
 
 ## 0.7.1-xagent.20 — 2026-12-29
 
-标签 `xagent-0.7.1-xagent.20`。尚未发布，GitHub Release 与附件信息待发布后补充。
+标签 `xagent-0.7.1-xagent.20`，提交 `595ada6`；标签日期 2026-12-29，GitHub Release 于 2026-12-29T10:44:38Z 公开，发布流程运行 `52503596688` 通过。流程按 `xagent-<版本>` 标签的预发布规则先以 Pre-release 公开，随后按 owner 决定改为正式发布（非草稿、非预发布）。附件 `xagent-0.7.1-xagent.20.tgz`（SHA-256 `d225e72bce064b953dcf96f2c8880fab2a7b0305b20c2b821113373d9bb87205`）与 `SHA256SUMS.txt`（SHA-256 `b68b7c2c6ace0461d11ad222442015bccb376b8cecc326ae1dceeae3b3ce5855`），已下载并通过 `shasum -a 256 -c SHA256SUMS.txt`。本版附件尚未在真实 DSH 上安装验证。
 
 - 兼容 DSH `0.4.0-rc.1` 并取消依赖版本上限锁：新增 `engines.dsh: ">=0.2.0-rc.1"`，根包与插件子包的 11 个 `@deepseek-ai/dsh-*`、`react`、`@deepseek-ai/cordis` 均改为仅声明最低下限（BUG-031）。
 - 修复 `requiresWorkspaceChangePath()` 版本下限判断缺口（`minor === 2` 改为 `minor >= 2`），修复 `0.3.x` 与 `0.4.x` Host 下 `workspaceFiles/changes` 的 `path` 与 `workspaceFiles/readBytes` 的 `options.range` 请求改写并补齐回归用例（BUG-031）。
