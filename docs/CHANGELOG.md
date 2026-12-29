@@ -6,6 +6,14 @@
 
 - Server（仅入库，部署状态未核实；2026-12-24 `f7b8eb7`）：网页新增隐私政策页面，页脚提供入口。
 
+## 0.7.1-xagent.20 — 2026-12-29
+
+标签 `xagent-0.7.1-xagent.20`。尚未发布，GitHub Release 与附件信息待发布后补充。
+
+- 兼容 DSH `0.4.0-rc.1` 并取消依赖版本上限锁：新增 `engines.dsh: ">=0.2.0-rc.1"`，根包与插件子包的 11 个 `@deepseek-ai/dsh-*`、`react`、`@deepseek-ai/cordis` 均改为仅声明最低下限（BUG-031）。
+- 修复 `requiresWorkspaceChangePath()` 版本下限判断缺口（`minor === 2` 改为 `minor >= 2`），修复 `0.3.x` 与 `0.4.x` Host 下 `workspaceFiles/changes` 的 `path` 与 `workspaceFiles/readBytes` 的 `options.range` 请求改写并补齐回归用例（BUG-031）。
+- 根包、插件子包、两份 `dsh-plugin.json`、`packages/plugin/src/version.ts` 与发布 bundle 统一升版至 `0.7.1-xagent.20`。
+
 ## 0.7.1-xagent.19 — 2026-12-23
 
 标签 `xagent-0.7.1-xagent.19`，提交 `72aebc1`；标签日期 2026-12-23，GitHub Release 于 2026-12-24T06:53:27Z 正式公开。附件 `xagent-0.7.1-xagent.19.tgz`（SHA-256 `80df9c1d5e910a1204925c582c8ce6c25d6587880ba7f17634f6ee9717794614`）与 `SHA256SUMS.txt`。
