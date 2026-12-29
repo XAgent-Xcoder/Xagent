@@ -642,7 +642,8 @@ describe('HarnessRemoteBridge', () => {
   })
 
   it('adds the workspace root to legacy file-change subscriptions on compatible Hosts', async () => {
-    const rows = ['0.1.7-rc.1', '0.2.0-rc.1'] as const
+    // Every 0.x line from 0.1.7 through 0.4.0-rc.1 requires `path`.
+    const rows = ['0.1.7-rc.1', '0.2.0-rc.1', '0.2.2-rc.1', '0.3.0-rc.2', '0.4.0-rc.1'] as const
     await runScenarios(
       rows.map((row, index) => {
         const version = row
@@ -703,7 +704,8 @@ describe('HarnessRemoteBridge', () => {
   })
 
   it('nests readBytes ranges for modern Host versions', async () => {
-    const rows = ['0.1.7-rc.1', '0.2.0-rc.1'] as const
+    // Every 0.x line from 0.1.7 through 0.4.0-rc.1 nests the range under `options`.
+    const rows = ['0.1.7-rc.1', '0.2.0-rc.1', '0.2.2-rc.1', '0.3.0-rc.2', '0.4.0-rc.1'] as const
     await runScenarios(
       rows.map((row, index) => {
         const version = row
@@ -1718,6 +1720,8 @@ describe('HarnessRemoteBridge host-generation model endpoints', () => {
   it('maps the global catalog to the 0.3 name on a 0.3 Host and keeps the old name otherwise', async () => {
     for (const [version, expected] of [
       ['0.3.0-rc.2', 'models/catalog'],
+      ['0.3.2', 'models/catalog'],
+      ['0.4.0-rc.1', 'models/catalog'],
       ['0.4.1', 'models/catalog'],
       ['0.2.2-rc.1', 'session/modelCatalog'],
       [undefined, 'session/modelCatalog'],
@@ -1734,6 +1738,10 @@ describe('HarnessRemoteBridge host-generation model endpoints', () => {
     const dispatch = vi.fn(async () => catalog)
     const modern = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.2')
     await modern.call({ endpoint: 'session/initializeDefaultModel', payload: { args: {} } })
+    expect(dispatch).toHaveBeenLastCalledWith('models/initializeDefaultModel', { args: {} }, expect.any(AbortSignal))
+
+    const dsh04 = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.4.0-rc.1')
+    await dsh04.call({ endpoint: 'session/initializeDefaultModel', payload: { args: {} } })
     expect(dispatch).toHaveBeenLastCalledWith('models/initializeDefaultModel', { args: {} }, expect.any(AbortSignal))
 
     const legacy = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.2.2-rc.1')

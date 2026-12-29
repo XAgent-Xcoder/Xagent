@@ -481,3 +481,17 @@
      - **止损条件**：跨平台自构建、签名公证或长期跟进上游补丁成本不可接受。
 - **整体验收与后续动作**。P0-A/B/C 全部产出可复现命令与实测记录后，评估将 [ADR-004](decisions/ADR-004.md) 转为已采纳并按 [设计路线](design/xagent-runtime.md#分阶段实施路线) 立项 P1–P5；任一步触发止损则停止推进迁移并复评 `ADR-004`，现行 `.19` 插件不受影响。
 - **状态**。开发：P0-A、P0-B1（真实业务闭环）与 P0-B2（现有 Xagent 兼容性）均已在隔离 `HOME` 实测通过（真实 CLI 配置零修改），查明了启动期 `:443` 外连根因（`agent-state-rules.json` 热更新）、Unix Socket 审批身份门禁、Codex 审批无 `reject_once` 回退映射，并修正旧会话续接入口为 `agentSession.create({ resumeFrom })` 及崩溃核对入口为 `agentSession.sendRecorded`；测试：P0-A / P0-B1 / P0-B2 本机隔离实测通过（`darwin-arm64` / `1.4.322` `c5ec58c36a` / Node `v24.22.3` / CC `2.1.358` / Codex `0.171.0`），P0-C 未测；人工验收：待核清 Claude Agent SDK 分发条件并完成 P0-C 锁定 MIT 源码自构建复验后评审采纳 [ADR-004](decisions/ADR-004.md)；发布/上线验证：不适用（纯可行性验证任务）。
+
+### BUG-031 · DSH 0.4.0-rc.1 拒载 Xagent 插件
+
+- P1 · Xagent 插件 · 2026-12-29 · 分支 `fix-dsh-04-compat`，基线 `b13a791` · 已修复待真机验收。关联 [插件发布流程](plugin-release.md)。
+- 现象。本机 DSH 升级到 `0.4.0-rc.1` 后提示「此插件与当前 DSH 版本不兼容」，Xagent 插件被拒载。
+- 根因（2026-12-29 核对 `app.asar` 内 `dsh-app-boot/lib/index.js` 的 `evaluatePluginCompatibility`）。插件 manifest 无 `engines.dsh` 时，DSH 用 `semver.satisfies(运行版本, 范围, { includePrerelease: true })` 逐项校验全部 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peer。根 `package.json` 与 `packages/plugin/package.json` 的 11 个 peer 上界均为 `<0.4.0-0`，在 `0.4.0-rc.1` 上全部不满足；`react` peer 为 `>=18.2.0 <19`，而 `0.4.0-rc.1` 内置 React `19.3.1`。
+- 根因二。`requiresWorkspaceChangePath()` 只认 `0.1.7+` 与 `0.2.x`，`0.3.x` 与 `0.4.x` Host 不补 `workspaceFiles/changes` 的 `path: '.'`，也不把 `workspaceFiles/readBytes` 的范围移入 `options.range`。该缺口自 `0.3.x` 起已存在，不是 `0.4` 新引入。
+- 修复。两处 manifest 的 11 个 peer 统一追加 `|| >=0.4.0-rc.1 <0.5.0-0`（含 `dsh-client-ui-settings-plugins`、`dsh-client-ui-settings-plugin-inventory`），`react` 放宽为 `>=18.2.0 <20`；`requiresWorkspaceChangePath()` 的 `minor === 2` 改为 `minor >= 2`。版本保持 `0.7.1-xagent.19`，`pnpm-lock.yaml` 未改动。
+- 证据。`packages/plugin/tests/harness-remote-bridge.test.ts` 的文件变更订阅、`readBytes` 用例补充 `0.2.2-rc.1`、`0.3.0-rc.2`、`0.4.0-rc.1`，模型目录与默认模型用例补充 `0.3.2`、`0.4.0-rc.1`。修复前 `0.3.0-rc.2`、`0.4.0-rc.1` 的两处 workspace 用例失败，修复后 `harness-remote-bridge` 44 项全部通过。用 DSH `0.4.0-rc.1` 内置的 `semver 7.8.6` 按上述规则回放：修复前 `0.4.0-rc.1` 有 22 项不满足、`react 19.3.1` 有 2 项不满足，修复后 76 项全部满足（`0.4.0-rc.1`、`0.3.0-rc.2`、`0.2.2-rc.1`、`react 19.3.1` 与 `18.3.1`、`cordis 4.3.0`）。
+- 核对无问题。`isDshV02OrNewer`、`isDshV03OrNewer`、`isDshV022OrNewer`、`usesDuplexTerminal`、`harnessSessionGeneration`、`isLegacyRemoteHost` 均为版本下限判断，`0.4.0-rc.1` 走新路径。插件客户端只用 `createElement`、`Fragment`、常用 Hook 与 `createPortal`，未使用 React 19 移除或改签名的 API。
+- 本地验收包（2026-12-29）。`pnpm pack` 输出 `/tmp/xagent-dsh04-pack/xagent-0.7.1-xagent.19.tgz`，SHA-256 `3bef2d655ac47ddb71e018a438ac3e64309dd3742a0b60cd185fa3c80ac878de`，22 个文件，包内 `index.js`、`packages/plugin/dist/index.js`、`packages/plugin/dist/client.github.js` 与工作树逐字节一致。
+- 待验收。尚未在真实 DSH `0.4.0-rc.1` 安装验证。需 owner 用独立 profile 安装上述 tgz 并重启，确认不再提示不兼容、插件入口出现、Host 上线、设备端能继续已有会话、文件变更与文件读取可用。通过后由 owner 决定是否升版发布。
+- 测试环境说明。`pnpm --dir packages/plugin test` 在允许本地端口监听的环境下为 994 通过、2 失败、3 跳过。失败的 2 项在 `tests/werift-rtc.test.ts`（WebRTC 协商 8 秒超时），在未修改的基线 `b13a791` 上同样失败，与本项无关。沙箱内另有 24 项因无法监听本地端口（`listen EPERM`）失败。
+- 防回归。新增 DSH 版本线时同步核对 peer 上界与 `packages/plugin/src/` 内的版本判断；`requiresWorkspaceChangePath` 是下限判断，不要再改回精确匹配。

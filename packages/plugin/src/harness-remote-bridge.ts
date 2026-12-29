@@ -1283,8 +1283,10 @@ function isDshV02OrNewer(version: string | undefined): boolean {
 function requiresWorkspaceChangePath(version: string | undefined): boolean {
   const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(version?.trim() ?? '')
   if (match === null) return false
+  // 0.1.7 introduced the target-scoped shape and every later 0.x Host keeps it
+  // (0.3.x and 0.4.0-rc.1 included). This is a floor, not an exact line match.
   return Number(match[1]) === 0
-    && ((Number(match[2]) === 1 && Number(match[3]) >= 7) || Number(match[2]) === 2)
+    && ((Number(match[2]) === 1 && Number(match[3]) >= 7) || Number(match[2]) >= 2)
 }
 
 async function dispatchCommandForHost(
