@@ -4,7 +4,43 @@
 
 ## 未发布
 
-- Server（2026-12-23 已部署）：网页登录新增「通过 Apple 登录」，DSH 与 iOS 设备授权均可使用，入口由 `DSH_SERVER_APPLE_LOGIN_ENABLED` 控制，默认关闭。设备登录改为在网页确认当前账号后完成授权，可退出换账号。
+- Server（仅入库，部署状态未核实；2026-12-24 `f7b8eb7`）：网页新增隐私政策页面，页脚提供入口。
+
+## 0.7.1-xagent.19 — 2026-12-23
+
+标签 `xagent-0.7.1-xagent.19`，提交 `72aebc1`；标签日期 2026-12-23，GitHub Release 于 2026-12-24T06:53:27Z 正式公开。附件 `xagent-0.7.1-xagent.19.tgz`（SHA-256 `80df9c1d5e910a1204925c582c8ce6c25d6587880ba7f17634f6ee9717794614`）与 `SHA256SUMS.txt`。
+
+- 根包与 manifest 版本对齐插件子包 `0.7.1-xagent.19`（`72aebc1`）。
+- 托管会话图片输入与插件接管托管输入框：Host 接收有序图文块，经 `ctx.attachments` 校验保存引用并转交 Claude Code / Codex（BUG-012）；`conversation.composer` 接管托管会话，支持粘贴、选图、拖放与缩略图，模型与思考强度选择，空会话工作区归属与主题适配，图片历史读回（`session/attachment`）与 DSH 风格队列坞（TASK-013、TASK-014、TASK-015、BUG-017、BUG-018、BUG-020）；兼容手机内联图片块的 `name` 字段（BUG-023）。
+- DSH `0.3.x` 兼容修复：Harness Session wire 判定改为 `0.1.5+` 的 0.x 下界规则，修复 `0.3.0-rc.2` 被误判为 legacy（BUG-013）；原生模型目录端点按宿主版本与请求作用域映射至 `models/catalog`、`models/initializeDefaultModel`（BUG-022）；补充 `handleConnectIncoming` 三条拒绝分支的诊断日志（BUG-021）。
+- 托管会话稳定性、审批与性能优化：修复桌面 `$events` 在授权前打开导致手机发起的托管会话无法在桌面审批的问题（BUG-028）；`$events` 改为按会话增量 diff，并精准推送 `api-session/activity` 刷新桌面侧边栏时间戳（BUG-025）；单连接流上限由 `16` 放宽至 `64`，事件存储改为 copy-on-write 与零克隆只读扫描，新增隔离的 5 分钟模型目录缓存（30min SWR）与 login-shell 进程组防僵尸清理，解决无线 relay 切换对话限流断连与冷启卡顿（TASK-017、BUG-026）。
+- 协议与测试修复：从 protocol conformance manifest 移除误登记的 Live Activity fixture（BUG-024）；会话存储多进程用例改为加载打包后的模块以兼容 Node 26（`d64f357`）。
+- Server（2026-12-23 已部署，随 `.19` 周期入库）：网页登录新增「通过 Apple 登录」（由 `DSH_SERVER_APPLE_LOGIN_ENABLED` 控制，默认关闭），支持 DSH 与 iOS 设备授权；设备登录改为在网页确认当前账号后完成授权，可退出换账号（FEAT-012）。
+
+## 0.7.1-xagent.18 — 2026-12-14
+
+标签 `xagent-0.7.1-xagent.18`，提交 `3e565ff`；GitHub Release Pre-release 于 2026-12-14T11:12:44Z 公开，附件含 `.tgz` 与 `SHA256SUMS.txt`。
+
+- 修复锁文件构建一致性，对外发布 DSH `0.3.0-rc.1` 兼容版本，包含 `.17` 未单独公开的插件改动（`3e565ff`）。
+- 改版 Server 官网、登录、设备授权结果与设备控制台 UI，整合双端扫码下载（`108d4dc`，FEAT-011）。
+
+## 0.7.1-xagent.17 — 2026-12-14
+
+标签 `xagent-0.7.1-xagent.17`，提交 `a35ee43`。仅打 Git 标签，未创建公开 GitHub Release；插件改动随 `.18` 一并对外发布。
+
+- 放宽 DSH `0.3.0-rc.1` `peerDependencies` 兼容范围并升版至 `0.7.1-xagent.17`（`c22ebac`、`a35ee43`）。
+- 优化桌面端欢迎页、设备管理菜单及多语言文案（`3199519`）。
+- Server 官网首页新增 Android 客户端扫码下载入口与服务端下载路由（`9936181`）。
+- 整理文档体系、任务归属与 ADR 规范并收敛交付工具，移除旧安装与旧组合发布入口（`2e311b2`、`591c18a`、`51aec0e`，TASK-009、TASK-010）。
+
+## 0.7.1-xagent.16 — 2026-12-11
+
+标签 `xagent-0.7.1-xagent.16`，提交 `444e63e`；GitHub Release Pre-release 于 2026-12-11T14:27:27Z 公开，附件含 `.tgz` 与 `SHA256SUMS.txt`。
+
+- 新增 30+ Agent 目录与多 Agent 编排基础能力：内置 5 个 ACP 适配器与自定义 ACP CLI 注册，支持 DAG 依赖调度、并发、git worktree 隔离与人工 gate 审批，并提供编排 RPC（`7f82c53`）。
+- 修复 `ManagedLaunchRegistry` 硬编码限制与 profile 泄漏，使内置 ACP 与自定义 Agent 均可正常打开会话；放行 `managedAgent.orchestration.*` 控制通道路由；干净重编插件产物（`444e63e`）。
+- Server 新增微信开放平台扫码登录后端接口与网页登录入口（`444e63e`；网页展示入口后续在 `.18` 网页改版中调整）。
+- 重写四语 README 产品与工程入口，更新架构与展示图（`89822ca`、`b5275cf`、`cfd252e`，TASK-000）。
 
 ## 0.7.1-xagent.15
 
