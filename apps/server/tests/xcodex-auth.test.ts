@@ -52,10 +52,36 @@ describe('xcodex identity adapter',()=>{
   await expect(auth.login('alice@example.com','test-password')).rejects.toMatchObject({code})
   expect(calls.some(c=>c.url.startsWith(supabase))).toBe(false)
  })
- it('reports an unregistered email when the portal has no local account and Supabase rejects the credential',async()=>{
-  const {auth,calls}=provider(url=>url.endsWith('/config')?[200,config]:url.endsWith('/auth/login')?[404,{error:'该邮箱不是本地账户'}]:url.includes('/token?')?[400,{error_code:'invalid_credentials',msg:'Invalid login credentials'}]:[200,user])
-  await expect(auth.login('nobody@example.com','test-password')).rejects.toMatchObject({code:'AUTH_NOT_REGISTERED',status:404})
-  expect(calls.some(c=>c.url.endsWith('/me'))).toBe(false)
+ // Wrong password and unknown email must be indistinguishable to a caller: same code and status,
+ // and never the former AUTH_NOT_REGISTERED answer that confirmed an email has no account.
+ it.each([
+  ['portal wrong password',[401,{error:'邮箱或密码不正确'}],false],
+  ['portal unknown email routed to Supabase, which rejects',[404,{error:'该邮箱不是本地账户'}],true],
+ ])('answers a rejected password identically for any email: %s',async(_label,portal,routed)=>{
+  for (const email of ['alice@example.com','nobody@example.com']) {
+   const {auth,calls}=provider(url=>url.endsWith('/config')?[200,config]:url.endsWith('/auth/login')?portal:url.includes('/token?')?[400,{error_code:'invalid_credentials',msg:'Invalid login credentials'}]:[200,user])
+   await expect(auth.login(email,'test-password')).rejects.toMatchObject({code:'AUTH_INVALID',status:401})
+   expect(calls.some(c=>c.url.startsWith(supabase))).toBe(routed)
+   expect(calls.some(c=>c.url.endsWith('/me'))).toBe(false)
+  }
+ })
+ // Email-code failures are about the code, not a password.
+ it.each([[403,'otp_expired'],[400,'invalid_credentials'],[400,undefined]])('reports a rejected email code as a code error, not a wrong password: %s %s',async(status,error_code)=>{
+  const {auth}=provider(url=>url.endsWith('/config')?[200,config]:[status,{error_code,msg:'upstream detail'}])
+  const rejected=auth.verifyOtp(user.email,'000000')
+  await expect(rejected).rejects.toMatchObject({code:'AUTH_CODE_INVALID',status:401})
+  await expect(rejected).rejects.not.toMatchObject({code:'AUTH_SERVICE_UNAVAILABLE'})
+ })
+ it('does not report a disabled email-code channel as a service outage',async()=>{
+  const {auth}=provider(url=>url.endsWith('/config')?[200,config]:[422,{error_code:'otp_disabled'}])
+  await expect(auth.sendOtp(user.email)).rejects.toMatchObject({code:'AUTH_CHANNEL_DISABLED',status:401})
+ })
+ it('keeps real upstream outages and throttling retryable or rate-limited instead of reclassifying them',async()=>{
+  for (const [status,body,code] of [[503,{error_code:'otp_disabled'},'AUTH_SERVICE_UNAVAILABLE'],[500,{},'AUTH_SERVICE_UNAVAILABLE'],[429,{},'RATE_LIMITED'],[404,{error:'接口不存在'},'AUTH_SERVICE_UNAVAILABLE']] as const) {
+   const {auth}=provider(url=>url.endsWith('/config')?[200,config]:[status,body])
+   await expect(auth.sendOtp(user.email)).rejects.toMatchObject({code})
+   await expect(auth.passwordLogin(user.email,'test-password')).rejects.toMatchObject({code})
+  }
  })
  it('pins the Supabase destination before forwarding any password',async()=>{
   const {auth,calls}=provider(()=>[200,{...config,supabase:{...config.supabase,url:'https://attacker.example'}}])
@@ -211,7 +237,7 @@ it.each([
  expect(calls.filter(c => c.url.endsWith('/settings'))).toHaveLength(1)
 })
 
-it('reports expired email codes as invalid login credentials, not account disablement',async()=>{
+it('reports expired email codes as a code error, not account disablement or a wrong password',async()=>{
  const {auth}=provider(url=>url.endsWith('/config')?[200,config]:[403,{error_code:'otp_expired'}])
- await expect(auth.verifyOtp(user.email,'123456')).rejects.toMatchObject({code:'AUTH_INVALID',status:401})
+ await expect(auth.verifyOtp(user.email,'123456')).rejects.toMatchObject({code:'AUTH_CODE_INVALID',status:401})
 })

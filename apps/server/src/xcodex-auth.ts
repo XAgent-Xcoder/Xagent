@@ -66,18 +66,22 @@ export class XcodexProvider implements IdentityProvider {
       throw unavailable()
     }
   }
-  private failure(status: number, data: Record<string, unknown>, verifying = false): never {
+  /** `verifying` marks a token-refresh failure; `code` marks an email-code exchange, whose bad
+   * credential is a code rather than a password and must not be reported as a wrong password. */
+  private failure(status: number, data: Record<string, unknown>, verifying = false, code = false): never {
     this.log?.warn('identity_upstream_rejected', { stage: verifying ? 'verify' : 'login', httpStatus: status, upstreamError: this.excerpt(data) })
+    // Upstream refuses to send email codes at all. That is a disabled login channel, not a transient
+    // outage: retrying cannot help, so tell the user to switch to password or a linked login.
+    if (status === 422 && data.error_code === 'otp_disabled') throw new ApiError('AUTH_CHANNEL_DISABLED', 401)
     if (status === 429) throw new ApiError('RATE_LIMITED', 429)
-    if (status === 403 && data.error_code === 'otp_expired') throw new ApiError('AUTH_INVALID', 401)
-    if (data.error_code === 'otp_disabled') throw unavailable()
+    if (code && (status === 403 || status === 400) && ['otp_expired', 'invalid_credentials'].includes(String(data.error_code))) throw new ApiError('AUTH_CODE_INVALID', 401)
     if (['flow_state_expired', 'flow_state_not_found', 'bad_code_verifier'].includes(String(data.error_code)) && status >= 400 && status < 500) throw new ApiError('AUTH_FLOW_EXPIRED', 401)
     if (status >= 500 || status >= 300 && status < 400) throw unavailable()
     if (status === 409) throw new ApiError('ACCOUNT_IDENTITY_CONFLICT', 409)
     if ((status === 403 && data.error === '计费账户未启用') || data.error_code === 'user_banned') throw new ApiError('ACCOUNT_DISABLED', 403)
     if ((status === 403 && data.error === '请先完成邮箱验证') || data.error_code === 'email_not_confirmed') throw new ApiError('EMAIL_NOT_VERIFIED', 403)
     if (status === 403) throw new ApiError('AUTH_ACCESS_DENIED', 403)
-    if (status === 400 || status === 401 || status === 422) throw new ApiError(verifying ? 'REAUTH_REQUIRED' : 'AUTH_INVALID', 401)
+    if (status === 400 || status === 401 || status === 422) throw new ApiError(verifying ? 'REAUTH_REQUIRED' : code ? 'AUTH_CODE_INVALID' : 'AUTH_INVALID', 401)
     throw unavailable()
   }
   private async settings() {
@@ -99,11 +103,11 @@ export class XcodexProvider implements IdentityProvider {
     if (!p.success) throw unavailable()
     return { token: p.data.access_token, refreshToken: p.data.refresh_token, expiresAt: Date.now() + p.data.expires_in * 1000 }
   }
-  private async supabaseRequest(path: string, body: unknown) {
+  private async supabaseRequest(path: string, body: unknown, code = false) {
     const cfg = await this.settings()
     if (!cfg.supabase.enabled) throw unavailable()
     const r = await this.call(this.supabase + '/auth/v1/' + path, body, { apikey: cfg.supabase.publishable_key })
-    if (r.status !== 200) this.failure(r.status, r.data)
+    if (r.status !== 200) this.failure(r.status, r.data, false, code)
     return r.data
   }
   private grantFromTokens(data: Record<string, unknown>): IdentityGrant {
@@ -139,11 +143,10 @@ export class XcodexProvider implements IdentityProvider {
     await this.supabaseRequest('otp', { email, create_user: false })
   }
   async verifyOtp(email: string, code: string): Promise<IdentityGrant> {
-    return this.grantFromTokens(await this.supabaseRequest('verify', { email, token: code, type: 'email' }))
+    return this.grantFromTokens(await this.supabaseRequest('verify', { email, token: code, type: 'email' }, true))
   }
   async login(email: string, password: string): Promise<IdentityGrant> {
     const cfg = await this.settings()
-    let notLocal = false
     if (cfg.local_auth) {
       const r = await this.call(this.issuer + '/api/portal/auth/login', { email, password })
       if (r.status === 200) {
@@ -154,16 +157,10 @@ export class XcodexProvider implements IdentityProvider {
       }
       // A route 404 or a different business error must never trigger another login provider.
       if (!(r.status === 404 && r.data.error === '该邮箱不是本地账户')) this.failure(r.status, r.data)
-      notLocal = true
     }
     if (!cfg.supabase.enabled) throw new ApiError('AUTH_INVALID', 401)
     const r = await this.call(this.supabase + '/auth/v1/token?grant_type=password', { email, password }, { apikey: cfg.supabase.publishable_key })
-    if (r.status !== 200) {
-      // The portal already confirmed this email has no local account; a Supabase
-      // invalid-credential rejection then means the email is not registered anywhere.
-      if (notLocal && r.status === 400 && String(r.data.error ?? r.data.error_code) === 'invalid_credentials') throw new ApiError('AUTH_NOT_REGISTERED', 404)
-      this.failure(r.status, r.data)
-    }
+    if (r.status !== 200) this.failure(r.status, r.data)
     return this.grantFromTokens(r.data)
   }
   async verify(value: IdentityGrant, checkpoint?: (grant: IdentityGrant) => void): Promise<IdentityGrant> {

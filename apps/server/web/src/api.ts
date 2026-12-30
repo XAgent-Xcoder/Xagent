@@ -26,8 +26,11 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
 
 export function authMessage(code: string): string {
   const messages: Record<string, string> = {
-    AUTH_INVALID: '登录信息无效，请检查密码或验证码后重试。',
-    AUTH_NOT_REGISTERED: '该邮箱尚未注册，请先注册后再登录。',
+    // A wrong password and an unknown email get the same answer from the server; the wording must
+    // not reveal which one happened. The registration link is shown on the login page itself.
+    AUTH_INVALID: '邮箱或密码不正确。还没有账号？请先注册。',
+    AUTH_CODE_INVALID: '验证码不正确或已过期，请检查后重试或重新发送。',
+    AUTH_CHANNEL_DISABLED: '邮箱验证码登录暂未开通，请改用密码或其他登录方式。',
     ACCOUNT_AUTH_REQUIRED: '登录已过期，请重新登录。', REAUTH_REQUIRED: '登录已过期，请重新登录。',
     RATE_LIMITED: '请求频繁，请稍后重试。', ACCOUNT_DISABLED: '账号已停用，请联系 xcodex 支持。',
     EMAIL_NOT_VERIFIED: '请先完成邮箱验证。', AUTH_ACCESS_DENIED: '当前账号暂时无法使用服务。',
