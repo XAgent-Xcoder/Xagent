@@ -500,12 +500,12 @@
 
 ### FEAT-032 · 插件概述页文案更新
 
-- P2 · Xagent 插件 · 2026-12-29 · 分支 `release-xagent-21`，基线 `e99461f` · 待发布。关联 [插件发布流程](plugin-release.md)、[版本记录](CHANGELOG.md#071-xagent21--2026-12-29)。
+- P2 · Xagent 插件 · 2026-12-29 · 分支 `release-xagent-21`，基线 `e99461f` · 已发布 `0.7.1-xagent.21` 预发布版，待上线验证。关联 [插件发布流程](plugin-release.md)、[版本记录](CHANGELOG.md#071-xagent21--2026-12-29)。
 - 目标。把插件概述页由单行链接改为完整概述，说明用途、支持的会话、首次设置、从手机与另一台电脑连接、使用条件与相关链接。
 - 改动。`locale/` 与 `packages/plugin/locale/` 下的 `README.zh.md`、`README.en.md`、`README.ja.md` 共六份文案，每份新增 41 行、删除 1 行。内容来自工作树 `plugin-overview` 中已验收的未提交改动，按文件逐字节引入，来源工作树保持原样。三种语言各 7 个章节，原有 MIT、Orca 与 ds-harness-remote 链接保留在「相关链接」。
 - 范围。本版只更新概述页文案，没有代码改动，也没有性能改动。版本升为 `0.7.1-xagent.21`，涉及根包、插件子包、两份 `dsh-plugin.json`、`packages/plugin/src/version.ts` 与 `packages/plugin/dist/index.js`；`packages/plugin/dist/client.github.js` 不含版本号，内容未变。
 - 证据（2026-12-29）。`pnpm install --frozen-lockfile` 退出码为 0，`pnpm-lock.yaml` 无改动。串行生产构建连续两次，`packages/plugin/dist/index.js`（SHA-256 `c3feb740fa4f3b0c3b150dd29f31a47074449c95d583783a9e6f854709e2fd5c`）与 `packages/plugin/dist/client.github.js`（SHA-256 `7d9b0da49f4d98536f53c5149a6afebf66c540d8de9ebca14f5a775b76f6dde6`）两次产物逐字节一致。`verify-version-sync`、`verify-dsh-plugin` 与 `check` 通过。插件全量测试 994 通过、2 失败、3 跳过，与 `0.7.1-xagent.20` 相同；失败的 2 项在 `tests/werift-rtc.test.ts`，在未修改的基线上同样失败，与本项无关，没有新增失败。
 - 证据（本地打包）。按发布流程相同的方式打包根包得到 `xagent-0.7.1-xagent.21.tgz`，共 27 个条目，`package.json` 中 `files` 列出的每一项与源文件树一致。包内 `locale/README.zh.md`、`README.en.md`、`README.ja.md` 与已验收文案逐字节一致。`packages/plugin/locale/` 下的三份不在根包的 `files` 列表中，不随发布包带出。
-- 状态。开发：已完成，版本 `0.7.1-xagent.21`。测试：通过，没有新增失败。验收：文案已由 owner 验收；发布包内的概述页尚未在真实 DSH 上安装查看。发布：待合并 `main` 并推送标签 `xagent-0.7.1-xagent.21` 触发 GitHub Release，按仓库流程以预发布公开。上线验证：待发布后从 Release 附件重装复验。
+- 状态。开发：已完成，版本 `0.7.1-xagent.21`。测试：通过，没有新增失败。验收：文案已由 owner 验收；发布包内的概述页尚未在真实 DSH 上安装查看。发布：已完成。`main` 由 `e99461f` 快进至 `c2f9313` 并推送，带注释标签 `xagent-0.7.1-xagent.21`（标签对象 `b46e87b`）指向 `c2f93139e0b07b22f4f76235a05991137f19101c`。发布流程运行 `52656554803` 于 2026-12-30T01:41:07Z 开始、01:42:09Z 结束，各步骤通过；[Release](https://github.com/XAgent-Xcoder/Xagent/releases/tag/xagent-0.7.1-xagent.21) 于 2026-12-30T01:42:05Z 以 Pre-release 公开，按仓库流程保留预发布标记。附件 `xagent-0.7.1-xagent.21.tgz`（1597220 字节，SHA-256 `8acc7d222c36e825f3923e28d8a515011b383ca0c76fd69d1d35c1e39ed2342f`）与 `SHA256SUMS.txt`（93 字节，SHA-256 `c0368f27fb40e0fef73e03b11d9104f1571ead61ef593565f6d0cc62178c93a9`）已下载，`shasum -a 256 -c SHA256SUMS.txt` 通过，两个下载链接无需登录返回 HTTP 200；包内 `locale/` 下三语文案、`package.json`、`index.js` 与两个发布 bundle 与标签提交逐字节一致。发布流程不依赖 CI 结论；同一提交的 CI 运行 `52656428660` 结论为失败，失败项是 `apps/server` 的 `tests/browser-auth.test.ts` 3 个用例，在此前的提交上同样失败，本次提交未改动 `apps/server`。上线验证：待从 Release 附件重装复验，`.21` 附件尚未在真实 DSH 上安装验证。
 - 未覆盖。未核实 DSH 读取概述页文案时具体使用哪个目录下的文件；我在已安装的 DSH `0.4.0-rc.1` 应用包中没有找到对应的查找逻辑。
 - 防回归。六份文案按语言成对维护，根目录与 `packages/plugin/locale` 下同一语言的文件内容应保持一致；修改其中一份时同步另一份。

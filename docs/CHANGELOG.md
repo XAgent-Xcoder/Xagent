@@ -8,7 +8,7 @@
 
 ## 0.7.1-xagent.21 — 2026-12-29
 
-标签 `xagent-0.7.1-xagent.21`。尚未发布，GitHub Release 与附件信息待发布后补充。
+标签 `xagent-0.7.1-xagent.21`，提交 `c2f9313`；标签日期 2026-12-29，GitHub Release Pre-release 于 2026-12-30T01:42:05Z 公开，发布流程运行 `52656554803` 通过。附件 `xagent-0.7.1-xagent.21.tgz`（SHA-256 `8acc7d222c36e825f3923e28d8a515011b383ca0c76fd69d1d35c1e39ed2342f`）与 `SHA256SUMS.txt`，已下载并通过 `shasum -a 256 -c SHA256SUMS.txt`，包内三语文案与标签提交逐字节一致。本版附件尚未在真实 DSH 上安装验证。
 
 - 插件概述页文案更新：`locale/` 与 `packages/plugin/locale/` 下的 `README.zh.md`、`README.en.md`、`README.ja.md` 由单行链接改为完整概述，说明用途、支持的会话、首次设置、从手机与另一台电脑连接、使用条件与相关链接（FEAT-032）。发布包内随 `locale/` 目录带出三语文案。
 - 根包、插件子包、两份 `dsh-plugin.json`、`packages/plugin/src/version.ts` 与发布 bundle 统一升版至 `0.7.1-xagent.21`。
