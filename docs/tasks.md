@@ -512,7 +512,7 @@
 
 ### BUG-032 · 网页登录把未发送验证码与密码错误误报为「登录服务暂时不可用」
 
-- P1 · Xagent Server · 2026-12-30 · 分支 `login-error-hk`，基线 `f9520b0`（线上 `ecs-HK` 源码为 `f7b8eb7`，`apps/server` 与基线无差异）· 已完成开发与本地测试，未部署。关联[服务端自部署](../apps/server/README.zh.md)、[版本记录](CHANGELOG.md#未发布)。
+- P1 · Xagent Server · 2026-12-30 · 分支 `login-error-hk`，基线 `f9520b0`（线上 `ecs-HK` 源码为 `f7b8eb7`，`apps/server` 与基线无差异）· 已部署 `ecs-HK`，待用户用审核账号验收。关联[服务端自部署](../apps/server/README.zh.md)、[版本记录](CHANGELOG.md#未发布)。
 - 现象。审核账号在 `agent.xcodex.vip` 登录失败时，页面提示「登录服务暂时不可用，请稍后重试。」。
 - 根因（2026-12-30 线上 `xagent.service` 日志核对）。登录页默认使用邮箱验证码。当天 14:18、14:21、14:23 三次失败均为上游 `otp_disabled`（HTTP 422），`failure()` 把它归入 `AUTH_SERVICE_UNAVAILABLE`（503）；14:19 的一次为密码登录被上游以 `invalid_credentials`（HTTP 400）拒绝，归入 `AUTH_INVALID`。`otp_disabled` 表示上游未为该请求发送验证码，不是临时故障，重试无效；发送时使用 `create_user: false`，该应答也可能对应邮箱未注册，因此不断言整个验证码通道停用；`/api/v1/auth/methods` 仍返回 `emailCode: true`，页面因此照常提供该方式。
 - 第二处缺陷。portal 返回「该邮箱不是本地账户」且 Supabase 拒绝凭据时，原实现返回 `AUTH_NOT_REGISTERED`（404），会告知某个邮箱是否注册；而密码错误只返回不含注册引导的 `AUTH_INVALID`。
@@ -520,7 +520,9 @@
 - 范围。未改动 `/api/v1/auth/methods`、账号数据、配置、部署方式与其他项目。`AUTH_NOT_REGISTERED` 不再由服务端返回，前端映射已移除。
 - 证据（2026-12-30，本地）。`apps/server` 下 `pnpm check`、`pnpm build` 通过；`pnpm test` 14 个文件 200 项通过。将 `xcodex-auth.ts` 换回基线后，新增及更新的 6 项用例失败，换回修复后通过。测试需监听本地端口，在沙箱外运行。
 - 分层结论。① 已确认：错误提示分类存在缺陷，已修复。② 已确认：审核账号的密码登录被认证源以 `invalid_credentials` 拒绝，`state.json` 中存在该账号只说明它曾登录成功，不说明它设置了密码或密码正确。③ 未确认：该账号能否通过密码登录。任务禁止登录该账号、读取密钥，因此没有验证其凭据；我没有尝试找回或重置密码。
-- 状态。开发：已完成。测试：通过。验收：未进行，登录页未在浏览器中实际查看。发布：未发布。上线验证：未进行。
-- 未覆盖。部署与上线验证因 SSH 在密钥交换阶段被 `ecs-HK` 关闭而未执行（线上服务健康，`/healthz` 200，未做任何修改）；`/auth/methods` 仍会报告验证码可用；上线后需用明确不存在的合成邮箱验证密码登录提示，该操作不触发注册或邮件。
+- 部署（2026-12-30）。线上 `main` 保持 `f7b8eb7`，生产检出的源码、`.env` 与 `data/` 未改动。修复以本地部署分支 `deploy/login-error-hk` 的提交 `1392f84`（父级 `f7b8eb7`，仅 `apps/server` 的 3 个文件，未推远端）经 `git bundle` 传入，在 `test01` 用户的独立目录检出并重新构建，`dist` 替换后重启 `xagent.service`。替换前的 `dist` 备份在 `apps/server/dist.bak-20261230-145932`（58 个文件），回滚时停止服务、删除 `dist`、把该目录改名为 `dist` 后重启。上传的 bundle 与暂存目录已删除。
+- 状态。开发：已完成。测试：本地通过；主机上通过 136 项（12 个文件）。验收：未进行，登录页未在浏览器中实际查看。发布：未发布插件，Server 仅部署 `ecs-HK`。上线验证：接口与线上网页包已核对，见下。
+- 上线验证（2026-12-30）。`/healthz` 200，重启后无新增网关错误，设备连接恢复。用明确不存在的合成邮箱各请求一次：密码登录返回 `AUTH_INVALID`（401），请求验证码返回 `AUTH_CODE_UNAVAILABLE`（401），未触发注册或邮件；线上网页包 `index-Df-VMv3Q.js` 含三条新文案，已无 `AUTH_NOT_REGISTERED`。未尝试登录审核账号。
+- 未覆盖。主机上 `multi-user.test.ts`、`server.test.ts` 两个文件未能加载，原因是生产检出未构建 `@dsh-remote/crypto`、`@dsh-remote/webrtc`，这两个文件在本地通过。`/auth/methods` 仍返回 `emailCode: true`，登录页仍默认验证码方式。审核账号能否用密码或验证码登录取决于认证源，本次未确认。
 - 防回归。新增上游错误码时先判断它是登录方式不可用、凭据错误还是临时故障，再选择错误码；密码与验证码流程共用 `failure()`，改动任一分支时同时核对另一流程的用例。
 
