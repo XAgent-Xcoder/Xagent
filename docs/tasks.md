@@ -510,13 +510,13 @@
 - 未覆盖。未核实 DSH 读取概述页文案时具体使用哪个目录下的文件；我在已安装的 DSH `0.4.0-rc.1` 应用包中没有找到对应的查找逻辑。
 - 防回归。六份文案按语言成对维护，根目录与 `packages/plugin/locale` 下同一语言的文件内容应保持一致；修改其中一份时同步另一份。
 
-### BUG-032 · 网页登录把验证码未开通与密码错误误报为「登录服务暂时不可用」
+### BUG-032 · 网页登录把未发送验证码与密码错误误报为「登录服务暂时不可用」
 
 - P1 · Xagent Server · 2026-12-30 · 分支 `login-error-hk`，基线 `f9520b0`（线上 `ecs-HK` 源码为 `f7b8eb7`，`apps/server` 与基线无差异）· 已完成开发与本地测试，未部署。关联[服务端自部署](../apps/server/README.zh.md)、[版本记录](CHANGELOG.md#未发布)。
 - 现象。审核账号在 `agent.xcodex.vip` 登录失败时，页面提示「登录服务暂时不可用，请稍后重试。」。
-- 根因（2026-12-30 线上 `xagent.service` 日志核对）。登录页默认使用邮箱验证码。当天 14:18、14:21、14:23 三次失败均为上游 `otp_disabled`（HTTP 422），`failure()` 把它归入 `AUTH_SERVICE_UNAVAILABLE`（503）；14:19 的一次为密码登录被上游以 `invalid_credentials`（HTTP 400）拒绝，归入 `AUTH_INVALID`。`otp_disabled` 是上游未开通邮箱验证码登录，不是临时故障，重试无效；`/api/v1/auth/methods` 仍返回 `emailCode: true`，页面因此照常提供该方式。
+- 根因（2026-12-30 线上 `xagent.service` 日志核对）。登录页默认使用邮箱验证码。当天 14:18、14:21、14:23 三次失败均为上游 `otp_disabled`（HTTP 422），`failure()` 把它归入 `AUTH_SERVICE_UNAVAILABLE`（503）；14:19 的一次为密码登录被上游以 `invalid_credentials`（HTTP 400）拒绝，归入 `AUTH_INVALID`。`otp_disabled` 表示上游未为该请求发送验证码，不是临时故障，重试无效；发送时使用 `create_user: false`，该应答也可能对应邮箱未注册，因此不断言整个验证码通道停用；`/api/v1/auth/methods` 仍返回 `emailCode: true`，页面因此照常提供该方式。
 - 第二处缺陷。portal 返回「该邮箱不是本地账户」且 Supabase 拒绝凭据时，原实现返回 `AUTH_NOT_REGISTERED`（404），会告知某个邮箱是否注册；而密码错误只返回不含注册引导的 `AUTH_INVALID`。
-- 改动。`apps/server/src/xcodex-auth.ts`：`otp_disabled`（422）改判 `AUTH_CHANNEL_DISABLED`（401）；移除 `AUTH_NOT_REGISTERED` 分支，密码错误与未注册统一为 `AUTH_INVALID`（401）；验证码校验失败改判 `AUTH_CODE_INVALID`（401），避免「邮箱或密码不正确」出现在验证码输入错误时。`apps/server/web/src/api.ts`：`AUTH_INVALID` 改为「邮箱或密码不正确。还没有账号？请先注册。」，新增 `AUTH_CODE_INVALID`、`AUTH_CHANNEL_DISABLED` 文案。限流、未验证、停用、身份冲突与真实上游故障的错误码和状态码未变。
+- 改动。`apps/server/src/xcodex-auth.ts`：`otp_disabled`（422）改判 `AUTH_CODE_UNAVAILABLE`（401）；移除 `AUTH_NOT_REGISTERED` 分支，密码错误与未注册统一为 `AUTH_INVALID`（401）；验证码校验失败改判 `AUTH_CODE_INVALID`（401），避免「邮箱或密码不正确」出现在验证码输入错误时。`apps/server/web/src/api.ts`：`AUTH_INVALID` 改为「邮箱或密码不正确。还没有账号？请先注册。」，新增 `AUTH_CODE_INVALID`、`AUTH_CODE_UNAVAILABLE` 文案。限流、未验证、停用、身份冲突与真实上游故障的错误码和状态码未变。
 - 范围。未改动 `/api/v1/auth/methods`、账号数据、配置、部署方式与其他项目。`AUTH_NOT_REGISTERED` 不再由服务端返回，前端映射已移除。
 - 证据（2026-12-30，本地）。`apps/server` 下 `pnpm check`、`pnpm build` 通过；`pnpm test` 14 个文件 200 项通过。将 `xcodex-auth.ts` 换回基线后，新增及更新的 6 项用例失败，换回修复后通过。测试需监听本地端口，在沙箱外运行。
 - 分层结论。① 已确认：错误提示分类存在缺陷，已修复。② 已确认：审核账号的密码登录被认证源以 `invalid_credentials` 拒绝，`state.json` 中存在该账号只说明它曾登录成功，不说明它设置了密码或密码正确。③ 未确认：该账号能否通过密码登录。任务禁止登录该账号、读取密钥，因此没有验证其凭据；我没有尝试找回或重置密码。

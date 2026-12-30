@@ -72,9 +72,9 @@ describe('xcodex identity adapter',()=>{
   await expect(rejected).rejects.toMatchObject({code:'AUTH_CODE_INVALID',status:401})
   await expect(rejected).rejects.not.toMatchObject({code:'AUTH_SERVICE_UNAVAILABLE'})
  })
- it('does not report a disabled email-code channel as a service outage',async()=>{
+ it('does not report an email code the upstream would not send as a service outage',async()=>{
   const {auth}=provider(url=>url.endsWith('/config')?[200,config]:[422,{error_code:'otp_disabled'}])
-  await expect(auth.sendOtp(user.email)).rejects.toMatchObject({code:'AUTH_CHANNEL_DISABLED',status:401})
+  await expect(auth.sendOtp(user.email)).rejects.toMatchObject({code:'AUTH_CODE_UNAVAILABLE',status:401})
  })
  it('keeps real upstream outages and throttling retryable or rate-limited instead of reclassifying them',async()=>{
   for (const [status,body,code] of [[503,{error_code:'otp_disabled'},'AUTH_SERVICE_UNAVAILABLE'],[500,{},'AUTH_SERVICE_UNAVAILABLE'],[429,{},'RATE_LIMITED'],[404,{error:'接口不存在'},'AUTH_SERVICE_UNAVAILABLE']] as const) {

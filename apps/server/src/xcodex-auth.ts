@@ -70,9 +70,10 @@ export class XcodexProvider implements IdentityProvider {
    * credential is a code rather than a password and must not be reported as a wrong password. */
   private failure(status: number, data: Record<string, unknown>, verifying = false, code = false): never {
     this.log?.warn('identity_upstream_rejected', { stage: verifying ? 'verify' : 'login', httpStatus: status, upstreamError: this.excerpt(data) })
-    // Upstream refuses to send email codes at all. That is a disabled login channel, not a transient
-    // outage: retrying cannot help, so tell the user to switch to password or a linked login.
-    if (status === 422 && data.error_code === 'otp_disabled') throw new ApiError('AUTH_CHANNEL_DISABLED', 401)
+    // Upstream will not send an email code for this request. That is not a transient outage. Codes
+    // are requested with create_user: false, so this answer also covers an email that has no
+    // account; it does not prove the channel is off, so the page offers the other login methods.
+    if (status === 422 && data.error_code === 'otp_disabled') throw new ApiError('AUTH_CODE_UNAVAILABLE', 401)
     if (status === 429) throw new ApiError('RATE_LIMITED', 429)
     if (code && (status === 403 || status === 400) && ['otp_expired', 'invalid_credentials'].includes(String(data.error_code))) throw new ApiError('AUTH_CODE_INVALID', 401)
     if (['flow_state_expired', 'flow_state_not_found', 'bad_code_verifier'].includes(String(data.error_code)) && status >= 400 && status < 500) throw new ApiError('AUTH_FLOW_EXPIRED', 401)

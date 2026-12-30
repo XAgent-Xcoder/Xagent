@@ -30,7 +30,7 @@ export function authMessage(code: string): string {
     // not reveal which one happened. The registration link is shown on the login page itself.
     AUTH_INVALID: '邮箱或密码不正确。还没有账号？请先注册。',
     AUTH_CODE_INVALID: '验证码不正确或已过期，请检查后重试或重新发送。',
-    AUTH_CHANNEL_DISABLED: '邮箱验证码登录暂未开通，请改用密码或其他登录方式。',
+    AUTH_CODE_UNAVAILABLE: '未能发送验证码，请确认该邮箱已注册，或改用密码、Google / Apple 登录。还没有账号？请先注册。',
     ACCOUNT_AUTH_REQUIRED: '登录已过期，请重新登录。', REAUTH_REQUIRED: '登录已过期，请重新登录。',
     RATE_LIMITED: '请求频繁，请稍后重试。', ACCOUNT_DISABLED: '账号已停用，请联系 xcodex 支持。',
     EMAIL_NOT_VERIFIED: '请先完成邮箱验证。', AUTH_ACCESS_DENIED: '当前账号暂时无法使用服务。',
