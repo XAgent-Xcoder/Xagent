@@ -518,7 +518,7 @@
 - 影响范围。所有经插件远程通道调用 `session/page` 的客户端（iOS、Android、桌面 Client），DSH `0.4` 及以上的电脑均受影响。会话数据没有丢失。DSH `0.3.x` 及更早的主机不受影响。
 - 修复。`packages/plugin/src/harness-remote-bridge.ts` 的远程调用分两层兜底。其一，DSH `0.4.0` 及以上时把 `session/page` 改调 `session/events`，请求体不变。其二，DSH 回 `gateway/invocation-unavailable` 且尚未改过名时，用 `session/events` 重试一次，覆盖版本规则未识别的版本号。其余错误码不重试。白名单、请求与返回结构、托管会话路由均未改动。
 - 证据（2026-12-30）。新增用例覆盖 `0.4.0-rc.1` 改名、`0.3.0-rc.2` 保持原名、未识别版本号与未知版本号两步回退、其他错误不重试。修复前新增 4 项中 3 项失败，修复后 `tests/harness-remote-bridge.test.ts` 48 项通过；`tests/remote-typert-gateway.test.ts`、`tests/compact-history.test.ts`、`tests/managed-agent-backend.test.ts` 共 75 项通过；`tsc -p tsconfig.test.json` 无输出。
-- 状态。开发：已完成。测试：通过，见上。验收：用户已在真实 DSH `0.4.0-rc.1` 上安装含本修复的本地包，安装后手机上翻历史的实际结果尚未回填。发布：随 `0.7.1-xagent.22` 发布，Release 附件尚未在真实 DSH 上重装复验。
+- 状态。开发：已完成。测试：通过，见上。验收：用户已在真实 DSH `0.4.0-rc.1` 上安装含本修复的本地包，安装后手机上翻历史的实际结果尚未回填。发布：已完成，见 [版本记录](CHANGELOG.md#071-xagent22--2026-12-30)，Release 附件尚未在真实 DSH 上重装复验。
 - 防回归。新增 DSH 版本线时，除核对 `engines.dsh` 与各下限判断外，核对会话控制器的导出清单是否仍有 `session/page`、`session/events`；桥接的版本判断一律用下限，不用精确匹配。
 
 ### BUG-034 · iOS 15 的浏览器打开 Web 登录页提示连接失败
@@ -529,5 +529,5 @@
 - 影响范围。所有经 `api()` 的 Web 请求，iOS 15.x 及更早的 Safari 与同期旧浏览器均无法使用 Web 端登录。iOS 16 及以上不受影响。App 原生登录不经过这段代码。
 - 修复。`api()` 改用 `AbortController` 加 `setTimeout` 实现同样的 25 秒超时，其余行为不变。
 - 证据（2026-12-30）。新增 `apps/server/tests/web-api-compat.test.ts`，覆盖无 `AbortSignal.timeout` 时请求正常发出、25 秒后仍会中止、请求失败仍返回状态码 0 的错误。修复前 3 项中 2 项失败，修复后 3 项通过；`tests/browser-auth.test.ts` 与 `tests/device-login.test.ts` 共 25 项通过；`tsc -p web/tsconfig.json` 无输出。`vite build` 通过，产物中 `AbortSignal.timeout` 出现 0 次。
-- 状态。开发：已完成。测试：通过，见上。验收：待部署后用 iOS 15.3 浏览器打开登录页复验。发布：随 `0.7.1-xagent.22` 周期入库，部署结果见 [版本记录](CHANGELOG.md#071-xagent22--2026-12-30)。
+- 状态。开发：已完成。测试：通过，见上。验收：服务端已于 2026-12-31 部署到 `ecs-HK`，线上脚本已更新；尚未用 iOS 15.3 浏览器打开登录页复验。发布：随 `0.7.1-xagent.22` 周期入库，部署结果见 [版本记录](CHANGELOG.md#071-xagent22--2026-12-30)。
 - 防回归。Web 前端没有声明浏览器兼容目标，也不做语法降级。新增浏览器接口前核对其可用的最低系统版本，或在不可用时回退；登录、设备等首屏路径优先使用长期稳定的接口。
