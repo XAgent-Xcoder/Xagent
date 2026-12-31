@@ -4,7 +4,7 @@
 
 ## 0.7.1-xagent.22 — 2026-12-30
 
-标签 `xagent-0.7.1-xagent.22`，提交 `84b790e`；标签日期 2026-12-31，GitHub Release Pre-release 于 2026-12-31T03:30:18Z 公开，发布流程运行 `52894157886` 通过。附件 `xagent-0.7.1-xagent.22.tgz`（1597415 字节）与 `SHA256SUMS.txt`，已下载并通过 `shasum -a 256 -c SHA256SUMS.txt`，包内 `packages/plugin/dist/index.js` 与标签提交逐字节一致。2026-12-31 用户从 Release 附件重装并确认手机上翻历史正常。
+标签 `xagent-0.7.1-xagent.22`，提交 `84b790e`；标签日期 2026-12-31，GitHub Release Pre-release 于 2026-12-31T03:30:18Z 公开，发布流程运行 `52894157886` 通过。流程按带 `-xagent.N` 版本的预发布规则先以 Pre-release 公开，owner 要求本版为正式发布，2026-12-31 执行 `gh release edit --prerelease=false` 改为正式发布，复查 `isDraft` 与 `isPrerelease` 均为 false，附件未变。附件 `xagent-0.7.1-xagent.22.tgz`（1597415 字节）与 `SHA256SUMS.txt`，已下载并通过 `shasum -a 256 -c SHA256SUMS.txt`，包内 `packages/plugin/dist/index.js` 与标签提交逐字节一致。2026-12-31 用户从 Release 附件重装并确认手机上翻历史正常。
 
 - Server 部署（2026-12-31）。`ecs-HK` 上 `xagent.service` 从 `f7b8eb7` 更新到 `84b790e`：拉取 main、`pnpm install --frozen-lockfile`、构建协议包与 Server 后重启，服务正常启动，`/healthz` 返回 200。外网核对首页已引用新脚本 `index-D1j2C0bv.js`，其中不再出现 `AbortSignal.timeout`。重启后前两秒有 6 条 `CONNECTION_FAILED`，此后无新增，4 台设备重新完成认证。部署前的 `dist` 与 `.env` 各留有一份备份。2026-12-31 用户用 iOS 15.3 浏览器复验登录页通过。
 
