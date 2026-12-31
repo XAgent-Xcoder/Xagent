@@ -356,11 +356,25 @@ export class HarnessRemoteBridge {
       if (this.resolveWorkspaceRoot !== undefined && WORKSPACE_FILE_READ_ENDPOINTS.has(params.endpoint)) {
         nativePayload = await this.assertNativeWorkspaceFileCall(params.endpoint, nativePayload, signal)
       }
-      const nativeResult = params.endpoint === 'commands/execute'
+      const nativeEndpoint = hostHistoryReadEndpoint(params.endpoint, this.harnessVersion)
+      let nativeResult = params.endpoint === 'commands/execute'
         ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion)
         : this.terminalCarrier !== undefined && (params.endpoint === 'terminal/write' || params.endpoint === 'terminal/resize')
           ? await this.terminalCarrier.call(params.endpoint, nativePayload, signal)
-          : await this.gateway.dispatch(hostModelCallEndpoint(params.endpoint, nativePayload, this.harnessVersion), nativePayload, signal)
+          : await this.gateway.dispatch(
+            params.endpoint === 'session/page' ? nativeEndpoint : hostModelCallEndpoint(params.endpoint, nativePayload, this.harnessVersion),
+            nativePayload,
+            signal,
+          )
+      if (params.endpoint === 'session/page' && nativeEndpoint === 'session/page' && resultReportsMissingEndpoint(nativeResult)) {
+        // A Host line this plugin does not know yet dropped `session/page`
+        // without the version floor catching it. The read is idempotent.
+        this.logger?.debug('harness remote call retry', {
+          endpoint: params.endpoint,
+          fallback: 'session/events',
+        })
+        nativeResult = await this.gateway.dispatch('session/events', nativePayload, signal)
+      }
       const result = params.endpoint === 'directoryPicker/list' && needsDirectoryFallback(nativeResult)
         ? await this.directoryList(params.payload, signal)
         : filterRemotePluginInventory(params.endpoint, nativeResult)
@@ -1287,6 +1301,24 @@ function requiresWorkspaceChangePath(version: string | undefined): boolean {
   // (0.3.x and 0.4.0-rc.1 included). This is a floor, not an exact line match.
   return Number(match[1]) === 0
     && ((Number(match[2]) === 1 && Number(match[3]) >= 7) || Number(match[2]) >= 2)
+}
+
+/**
+ * DSH 0.4 removed `session/page` from the Session controller; the remaining
+ * history read is `session/events`, with the same `SessionPageRequest`
+ * arguments and the same `{ cursor, records, hasMore }` page. Older Hosts
+ * still export the old name, so the rename is gated on the Harness version.
+ */
+function hostHistoryReadEndpoint(endpoint: string, harnessVersion: string | undefined): string {
+  const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(harnessVersion?.trim() ?? '')
+  if (match === null || Number(match[1]) !== 0 || Number(match[2]) < 4) return endpoint
+  return endpoint === 'session/page' ? 'session/events' : endpoint
+}
+
+/** Whether a Host answered that no Remote method exports the endpoint it was asked for. */
+function resultReportsMissingEndpoint(result: unknown): boolean {
+  if (!isRecord(result) || result.ok !== false || !isRecord(result.error)) return false
+  return result.error.code === 'gateway/invocation-unavailable'
 }
 
 async function dispatchCommandForHost(

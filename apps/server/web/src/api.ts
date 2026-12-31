@@ -7,6 +7,14 @@ export interface DeviceList { items: Device[]; serverUrl: string; transport: str
 export class RequestError extends Error {
   constructor(message: string, readonly status: number) { super(message) }
 }
+/** 25s request timeout. `AbortSignal.timeout` is iOS 16+/Safari 16+ only; on
+ *  iOS 15.x it throws before the request leaves, which the caller reports as
+ *  「连接失败，请重试。」. `AbortController` works on every supported browser. */
+function timeoutSignal(ms: number): AbortSignal {
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), ms)
+  return controller.signal
+}
 export async function api<T>(path: string, body?: unknown): Promise<T> {
   let response: Response
   try {
@@ -14,7 +22,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
       method: body === undefined ? 'GET' : 'POST',
       credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(25000),
+      signal: timeoutSignal(25000),
     })
   } catch { throw new RequestError('连接失败，请重试。', 0) }
   const data = await response.json()

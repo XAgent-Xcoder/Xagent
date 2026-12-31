@@ -127007,7 +127007,7 @@ import { spawn as spawn5 } from "node:child_process";
 import { Buffer as Buffer2 } from "node:buffer";
 
 // packages/plugin/src/version.ts
-var PLUGIN_VERSION = "0.7.1-xagent.21";
+var PLUGIN_VERSION = "0.7.1-xagent.22";
 
 // packages/plugin/src/acp/adapters/cursor-process.ts
 var ACP_REQUEST_TIMEOUT_MS = 6e4;
@@ -163033,7 +163033,19 @@ var HarnessRemoteBridge = class {
       if (this.resolveWorkspaceRoot !== void 0 && WORKSPACE_FILE_READ_ENDPOINTS.has(params.endpoint)) {
         nativePayload = await this.assertNativeWorkspaceFileCall(params.endpoint, nativePayload, signal);
       }
-      const nativeResult = params.endpoint === "commands/execute" ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion) : this.terminalCarrier !== void 0 && (params.endpoint === "terminal/write" || params.endpoint === "terminal/resize") ? await this.terminalCarrier.call(params.endpoint, nativePayload, signal) : await this.gateway.dispatch(hostModelCallEndpoint(params.endpoint, nativePayload, this.harnessVersion), nativePayload, signal);
+      const nativeEndpoint = hostHistoryReadEndpoint(params.endpoint, this.harnessVersion);
+      let nativeResult = params.endpoint === "commands/execute" ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion) : this.terminalCarrier !== void 0 && (params.endpoint === "terminal/write" || params.endpoint === "terminal/resize") ? await this.terminalCarrier.call(params.endpoint, nativePayload, signal) : await this.gateway.dispatch(
+        params.endpoint === "session/page" ? nativeEndpoint : hostModelCallEndpoint(params.endpoint, nativePayload, this.harnessVersion),
+        nativePayload,
+        signal
+      );
+      if (params.endpoint === "session/page" && nativeEndpoint === "session/page" && resultReportsMissingEndpoint(nativeResult)) {
+        this.logger?.debug("harness remote call retry", {
+          endpoint: params.endpoint,
+          fallback: "session/events"
+        });
+        nativeResult = await this.gateway.dispatch("session/events", nativePayload, signal);
+      }
       const result = params.endpoint === "directoryPicker/list" && needsDirectoryFallback(nativeResult) ? await this.directoryList(params.payload, signal) : filterRemotePluginInventory(params.endpoint, nativeResult);
       this.logger?.debug("harness remote call ok", {
         endpoint: params.endpoint,
@@ -163785,6 +163797,15 @@ function requiresWorkspaceChangePath(version3) {
   const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(version3?.trim() ?? "");
   if (match === null) return false;
   return Number(match[1]) === 0 && (Number(match[2]) === 1 && Number(match[3]) >= 7 || Number(match[2]) >= 2);
+}
+function hostHistoryReadEndpoint(endpoint, harnessVersion) {
+  const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(harnessVersion?.trim() ?? "");
+  if (match === null || Number(match[1]) !== 0 || Number(match[2]) < 4) return endpoint;
+  return endpoint === "session/page" ? "session/events" : endpoint;
+}
+function resultReportsMissingEndpoint(result) {
+  if (!isRecord23(result) || result.ok !== false || !isRecord23(result.error)) return false;
+  return result.error.code === "gateway/invocation-unavailable";
 }
 async function dispatchCommandForHost(gateway, payload, signal, harnessVersion) {
   const parsed = commandExecutePayloadSchema.parse(payload);

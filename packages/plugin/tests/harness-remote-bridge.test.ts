@@ -1734,6 +1734,50 @@ describe('HarnessRemoteBridge host-generation model endpoints', () => {
     }
   })
 
+  describe('DSH 0.4 removed session/page', () => {
+    const page = { ok: true as const, value: { cursor: 10, records: [], hasMore: false } }
+    const request = { address: { kind: 'session', sessionId: 's1' }, throughSeq: 10, beforeSeq: 5, maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } }
+    const failure = { ok: false as const, error: { code: 'gateway/invocation-unavailable', message: 'typert gateway: session/page: no active Remote method exports this endpoint', details: {} } }
+
+    it('renames session/page to session/events on a 0.4 Host and keeps the request unchanged', async () => {
+      const dispatch = vi.fn(async (method: string) => method === 'session/events' ? page : failure)
+      const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.4.0-rc.1')
+      const outcome = await bridge.call({ endpoint: 'session/page', payload: { args: { request } } })
+      expect(outcome).toEqual(page)
+      expect(dispatch.mock.calls.map(([method]) => method)).toEqual(['session/events'])
+      expect(dispatch).toHaveBeenLastCalledWith('session/events', { args: { request } }, expect.any(AbortSignal))
+    })
+
+    it('keeps session/page on a 0.3 Host because that name still exists there', async () => {
+      const dispatch = vi.fn(async (method: string) => method === 'session/page' ? page : failure)
+      const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.2')
+      await expect(bridge.call({ endpoint: 'session/page', payload: { args: { request } } })).resolves.toEqual(page)
+      expect(dispatch.mock.calls.map(([method]) => method)).toEqual(['session/page'])
+    })
+
+    it('retries with session/events when the Host reports session/page as unavailable', async () => {
+      // A Host line the version rule does not know yet: the first call fails,
+      // the retry must not double-apply the rename or send the old name again.
+      const dispatch = vi.fn(async (method: string) => method === 'session/page' ? failure : page)
+      const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '9.9.9')
+      await expect(bridge.call({ endpoint: 'session/page', payload: { args: { request } } })).resolves.toEqual(page)
+      expect(dispatch.mock.calls.map(([method]) => method)).toEqual(['session/page', 'session/events'])
+      dispatch.mockClear()
+      // Unknown Harness version: same two-step fallback.
+      const unknown = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, undefined)
+      await expect(unknown.call({ endpoint: 'session/page', payload: { args: { request } } })).resolves.toEqual(page)
+      expect(dispatch.mock.calls.map(([method]) => method)).toEqual(['session/page', 'session/events'])
+    })
+
+    it('does not retry a read that failed for another reason', async () => {
+      const denied = { ok: false as const, error: { code: 'remote-access/denied', message: '', details: {} } }
+      const dispatch = vi.fn(async () => denied)
+      const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.2')
+      await expect(bridge.call({ endpoint: 'session/page', payload: { args: { request } } })).resolves.toEqual(denied)
+      expect(dispatch).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it('maps the default-model initialization the same way', async () => {
     const dispatch = vi.fn(async () => catalog)
     const modern = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.3.0-rc.2')

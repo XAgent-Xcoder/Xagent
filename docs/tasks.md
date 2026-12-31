@@ -509,3 +509,25 @@
 - 状态。开发：已完成，版本 `0.7.1-xagent.21`。测试：通过，没有新增失败。验收：文案已由 owner 验收；发布包内的概述页尚未在真实 DSH 上安装查看。发布：已完成。`main` 由 `e99461f` 快进至 `c2f9313` 并推送，带注释标签 `xagent-0.7.1-xagent.21`（标签对象 `b46e87b`）指向 `c2f93139e0b07b22f4f76235a05991137f19101c`。发布流程运行 `52656554803` 于 2026-12-30T01:41:07Z 开始、01:42:09Z 结束，各步骤通过；[Release](https://github.com/XAgent-Xcoder/Xagent/releases/tag/xagent-0.7.1-xagent.21) 于 2026-12-30T01:42:05Z 以 Pre-release 公开，按仓库流程保留预发布标记。附件 `xagent-0.7.1-xagent.21.tgz`（1597220 字节，SHA-256 `8acc7d222c36e825f3923e28d8a515011b383ca0c76fd69d1d35c1e39ed2342f`）与 `SHA256SUMS.txt`（93 字节，SHA-256 `c0368f27fb40e0fef73e03b11d9104f1571ead61ef593565f6d0cc62178c93a9`）已下载，`shasum -a 256 -c SHA256SUMS.txt` 通过，两个下载链接无需登录返回 HTTP 200；包内 `locale/` 下三语文案、`package.json`、`index.js` 与两个发布 bundle 与标签提交逐字节一致。发布流程不依赖 CI 结论；同一提交的 CI 运行 `52656428660` 结论为失败，失败项是 `apps/server` 的 `tests/browser-auth.test.ts` 3 个用例，在此前的提交上同样失败，本次提交未改动 `apps/server`。上线验证：待从 Release 附件重装复验，`.21` 附件尚未在真实 DSH 上安装验证。
 - 未覆盖。未核实 DSH 读取概述页文案时具体使用哪个目录下的文件；我在已安装的 DSH `0.4.0-rc.1` 应用包中没有找到对应的查找逻辑。
 - 防回归。六份文案按语言成对维护，根目录与 `packages/plugin/locale` 下同一语言的文件内容应保持一致；修改其中一份时同步另一份。
+
+### BUG-033 · DSH 0.4 移除 session/page 后手机上翻历史报错
+
+- P1 · Xagent 插件 · 2026-12-30 · 分支 `fix-session-page-dsh04`，基线 `f9520b0` · 开发完成，待真机验收。关联 [BUG-031](#bug-031--dsh-040-rc1-拒载-xagent-插件)。
+- 现象。电脑升级到 DSH `0.4.0-rc.1` 后，手机在会话内上翻到本地缓存尽头，提示「加载历史失败」，日志为 `DshRemoteException(gateway/invocation-unavailable): typert gateway: session/page: no active Remote method exports this endpoint`。
+- 根因（2026-12-30 核对 `/Applications/DeepSeek Harness.app` 内置的 DSH）。`dsh-api-session-controller` `0.3.0-rc.2` 仍导出 `session/page`，标注已废弃，内部直接转给 `events`；`0.4.0-rc.1` 导出的会话接口清单中没有 `session/page`，历史读取只剩 `session/events`。插件 `HarnessRemoteBridge.call` 把 `session/page` 原样转给 DSH，网关找不到导出该接口的方法，返回 `gateway/invocation-unavailable`。接口结构与 `session/page` 相同：入参 `SessionPageRequest`，返回 `{ cursor, records, hasMore }`。
+- 影响范围。所有经插件远程通道调用 `session/page` 的客户端（iOS、Android、桌面 Client），DSH `0.4` 及以上的电脑均受影响。会话数据没有丢失。DSH `0.3.x` 及更早的主机不受影响。
+- 修复。`packages/plugin/src/harness-remote-bridge.ts` 的远程调用分两层兜底。其一，DSH `0.4.0` 及以上时把 `session/page` 改调 `session/events`，请求体不变。其二，DSH 回 `gateway/invocation-unavailable` 且尚未改过名时，用 `session/events` 重试一次，覆盖版本规则未识别的版本号。其余错误码不重试。白名单、请求与返回结构、托管会话路由均未改动。
+- 证据（2026-12-30）。新增用例覆盖 `0.4.0-rc.1` 改名、`0.3.0-rc.2` 保持原名、未识别版本号与未知版本号两步回退、其他错误不重试。修复前新增 4 项中 3 项失败，修复后 `tests/harness-remote-bridge.test.ts` 48 项通过；`tests/remote-typert-gateway.test.ts`、`tests/compact-history.test.ts`、`tests/managed-agent-backend.test.ts` 共 75 项通过；`tsc -p tsconfig.test.json` 无输出。
+- 状态。开发：已完成。测试：通过，见上。验收：用户已在真实 DSH `0.4.0-rc.1` 上安装含本修复的本地包，安装后手机上翻历史的实际结果尚未回填。发布：随 `0.7.1-xagent.22` 发布，Release 附件尚未在真实 DSH 上重装复验。
+- 防回归。新增 DSH 版本线时，除核对 `engines.dsh` 与各下限判断外，核对会话控制器的导出清单是否仍有 `session/page`、`session/events`；桥接的版本判断一律用下限，不用精确匹配。
+
+### BUG-034 · iOS 15 的浏览器打开 Web 登录页提示连接失败
+
+- P2 · Server Web 前端 · 2026-12-30 · 分支 `fix-session-page-dsh04`，基线 `f9520b0` · 开发完成，待部署验证。关联 [FEAT-012](#feat-012--网页-apple-登录)。
+- 现象。iOS 15.3 的浏览器打开 `agent.xcodex.vip`，点击登录进入登录页后立即显示「连接失败，请重试。」，无法登录。
+- 根因（2026-12-30）。`apps/server/web/src/api.ts` 的 `api()` 用 `AbortSignal.timeout(25000)` 设置超时。该接口自 iOS 16 / Safari 16 起提供，iOS 15.x 上为 `undefined`，调用即在请求发出前抛出 `TypeError`，被同一函数的 `catch` 转成状态码为 0 的 `RequestError('连接失败，请重试。')`。登录页加载时先调用 `/api/v1/auth/methods` 与 `/api/v1/auth/me`，两处都经过 `api()`，因此进入页面即报错。服务端本身正常：证书链、TLS 1.2 连接与 `/api/v1/auth/oauth/providers` 均已用兼容旧系统的方式探测通过。
+- 影响范围。所有经 `api()` 的 Web 请求，iOS 15.x 及更早的 Safari 与同期旧浏览器均无法使用 Web 端登录。iOS 16 及以上不受影响。App 原生登录不经过这段代码。
+- 修复。`api()` 改用 `AbortController` 加 `setTimeout` 实现同样的 25 秒超时，其余行为不变。
+- 证据（2026-12-30）。新增 `apps/server/tests/web-api-compat.test.ts`，覆盖无 `AbortSignal.timeout` 时请求正常发出、25 秒后仍会中止、请求失败仍返回状态码 0 的错误。修复前 3 项中 2 项失败，修复后 3 项通过；`tests/browser-auth.test.ts` 与 `tests/device-login.test.ts` 共 25 项通过；`tsc -p web/tsconfig.json` 无输出。`vite build` 通过，产物中 `AbortSignal.timeout` 出现 0 次。
+- 状态。开发：已完成。测试：通过，见上。验收：待部署后用 iOS 15.3 浏览器打开登录页复验。发布：随 `0.7.1-xagent.22` 周期入库，部署结果见 [版本记录](CHANGELOG.md#071-xagent22--2026-12-30)。
+- 防回归。Web 前端没有声明浏览器兼容目标，也不做语法降级。新增浏览器接口前核对其可用的最低系统版本，或在不可用时回退；登录、设备等首屏路径优先使用长期稳定的接口。
