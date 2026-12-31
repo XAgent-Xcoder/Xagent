@@ -132,3 +132,11 @@
 ## FEAT-012 · 网页 Apple 登录
 
 2026-12-23 关闭，已上线并经用户确认验证通过。网页登录新增「通过 Apple 登录」，DSH 与 iOS 设备授权均可使用，入口由 `DSH_SERVER_APPLE_LOGIN_ENABLED` 控制。Apple 登录按签发方和 Supabase 用户编号识别账号，不按邮箱迁移设备；登录回调支持并行登录互不覆盖和 Apple 跳回时重试一次。设备登录同时在网页确认当前账号后完成授权，可退出换账号。已登记到[版本记录](docs/CHANGELOG.md#071-xagent19--2026-12-23)。原详情：[FEAT-012](docs/tasks.md#feat-012--网页-apple-登录)。
+
+## BUG-033 · DSH 0.4 移除 session/page 后手机上翻历史报错
+
+2026-12-31 关闭，用户验收通过。根因是 DSH `0.4.0-rc.1` 从会话控制器移除了 `session/page`，历史读取只剩 `session/events`，而插件把 `session/page` 原样转给 DSH，网关返回 `gateway/invocation-unavailable`。两个接口的入参与返回结构相同。修复在 `HarnessRemoteBridge` 分两层兜底：DSH `0.4.0` 及以上时改调 `session/events`；Host 回 `gateway/invocation-unavailable` 且尚未改名时用 `session/events` 重试一次，其余错误码不重试。DSH `0.3.x` 及更早的主机保持原名。随 `0.7.1-xagent.22`（`84b790e`）发布，用户从 Release 附件重装后确认手机上翻历史正常。DSH `0.3.x` 及更早的主机未做真机回归。已登记到[版本记录](docs/CHANGELOG.md#071-xagent22--2026-12-30)。原详情：[BUG-033](docs/tasks.md#bug-033--dsh-04-移除-sessionpage-后手机上翻历史报错)。
+
+## BUG-034 · iOS 15 的浏览器打开 Web 登录页提示连接失败
+
+2026-12-31 关闭，用户验收通过。根因是网页请求封装用 `AbortSignal.timeout` 设置超时，该接口自 iOS 16 起提供，iOS 15.x 上调用即抛错，请求尚未发出就被转成「连接失败，请重试。」；服务端与证书均正常。修复改用 `AbortController` 加定时器实现同样的 25 秒超时。2026-12-31 部署到 `ecs-HK` 后，用户用 iOS 15.3 浏览器复验登录页通过。其他旧浏览器的实际表现未逐一验证。已登记到[版本记录](docs/CHANGELOG.md#071-xagent22--2026-12-30)。原详情：[BUG-034](docs/tasks.md#bug-034--ios-15-的浏览器打开-web-登录页提示连接失败)。

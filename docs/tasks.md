@@ -510,6 +510,23 @@
 - 未覆盖。未核实 DSH 读取概述页文案时具体使用哪个目录下的文件；我在已安装的 DSH `0.4.0-rc.1` 应用包中没有找到对应的查找逻辑。
 - 防回归。六份文案按语言成对维护，根目录与 `packages/plugin/locale` 下同一语言的文件内容应保持一致；修改其中一份时同步另一份。
 
+### BUG-032 · 网页登录把未发送验证码与密码错误误报为「登录服务暂时不可用」
+
+- P1 · Xagent Server · 2026-12-30 · 分支 `login-error-hk`，基线 `f9520b0`（线上 `ecs-HK` 源码为 `f7b8eb7`，`apps/server` 与基线无差异）· 已部署 `ecs-HK`，待用户用审核账号验收。关联[服务端自部署](../apps/server/README.zh.md)、[版本记录](CHANGELOG.md#未发布)。
+- 现象。审核账号在 `agent.xcodex.vip` 登录失败时，页面提示「登录服务暂时不可用，请稍后重试。」。
+- 根因（2026-12-30 线上 `xagent.service` 日志核对）。登录页默认使用邮箱验证码。当天 14:18、14:21、14:23 三次失败均为上游 `otp_disabled`（HTTP 422），`failure()` 把它归入 `AUTH_SERVICE_UNAVAILABLE`（503）；14:19 的一次为密码登录被上游以 `invalid_credentials`（HTTP 400）拒绝，归入 `AUTH_INVALID`。`otp_disabled` 表示上游未为该请求发送验证码，不是临时故障，重试无效；发送时使用 `create_user: false`，该应答也可能对应邮箱未注册，因此不断言整个验证码通道停用；`/api/v1/auth/methods` 仍返回 `emailCode: true`，页面因此照常提供该方式。
+- 第二处缺陷。portal 返回「该邮箱不是本地账户」且 Supabase 拒绝凭据时，原实现返回 `AUTH_NOT_REGISTERED`（404），会告知某个邮箱是否注册；而密码错误只返回不含注册引导的 `AUTH_INVALID`。
+- 改动。`apps/server/src/xcodex-auth.ts`：`otp_disabled`（422）改判 `AUTH_CODE_UNAVAILABLE`（401）；移除 `AUTH_NOT_REGISTERED` 分支，密码错误与未注册统一为 `AUTH_INVALID`（401）；验证码校验失败改判 `AUTH_CODE_INVALID`（401），避免「邮箱或密码不正确」出现在验证码输入错误时。`apps/server/web/src/api.ts`：`AUTH_INVALID` 改为「邮箱或密码不正确。还没有账号？请先注册。」，新增 `AUTH_CODE_INVALID`、`AUTH_CODE_UNAVAILABLE` 文案。限流、未验证、停用、身份冲突与真实上游故障的错误码和状态码未变。
+- 范围。未改动 `/api/v1/auth/methods`、账号数据、配置、部署方式与其他项目。`AUTH_NOT_REGISTERED` 不再由服务端返回，前端映射已移除。
+- 证据（2026-12-30，本地）。`apps/server` 下 `pnpm check`、`pnpm build` 通过；`pnpm test` 14 个文件 200 项通过。将 `xcodex-auth.ts` 换回基线后，新增及更新的 6 项用例失败，换回修复后通过。测试需监听本地端口，在沙箱外运行。
+- 分层结论。① 已确认：错误提示分类存在缺陷，已修复。② 已确认：审核账号的密码登录被认证源以 `invalid_credentials` 拒绝，`state.json` 中存在该账号只说明它曾登录成功，不说明它设置了密码或密码正确。③ 未确认：该账号能否通过密码登录。任务禁止登录该账号、读取密钥，因此没有验证其凭据；我没有尝试找回或重置密码。
+- 部署（2026-12-30）。线上 `main` 保持 `f7b8eb7`，生产检出的源码、`.env` 与 `data/` 未改动。修复以本地部署分支 `deploy/login-error-hk` 的提交 `1392f84`（父级 `f7b8eb7`，仅 `apps/server` 的 3 个文件，未推远端）经 `git bundle` 传入，在 `test01` 用户的独立目录检出并重新构建，`dist` 替换后重启 `xagent.service`。替换前的 `dist` 备份在 `apps/server/dist.bak-20261230-145932`（58 个文件），回滚时停止服务、删除 `dist`、把该目录改名为 `dist` 后重启。上传的 bundle 与暂存目录已删除。
+- 中断与恢复（2026-12-31）。部署 `0.7.1-xagent.22` 时，`ecs-HK` 被更新到 main 的 `84b790e`，而本修复当时只在本地分支上、未合入 main，因此被覆盖，线上恢复为误报提示。原部署只替换了 `dist`，线上检出的提交号保持 `f7b8eb7`，按提交号核对无法发现这一差异。
+- 状态。开发：已完成，已合入 main。测试：本地通过；合入后 `apps/server` 15 个文件 203 项通过。验收：未进行，登录页未在浏览器中实际查看。发布：未发布插件，Server 仅部署 `ecs-HK`。上线验证：接口与线上网页包已核对，见下。
+- 上线验证（2026-12-30）。`/healthz` 200，重启后无新增网关错误，设备连接恢复。用明确不存在的合成邮箱各请求一次：密码登录返回 `AUTH_INVALID`（401），请求验证码返回 `AUTH_CODE_UNAVAILABLE`（401），未触发注册或邮件；线上网页包 `index-Df-VMv3Q.js` 含三条新文案，已无 `AUTH_NOT_REGISTERED`。未尝试登录审核账号。
+- 未覆盖。主机上 `multi-user.test.ts`、`server.test.ts` 两个文件未能加载，原因是生产检出未构建 `@dsh-remote/crypto`、`@dsh-remote/webrtc`，这两个文件在本地通过。`/auth/methods` 仍返回 `emailCode: true`，登录页仍默认验证码方式。审核账号能否用密码或验证码登录取决于认证源，本次未确认。
+- 防回归。新增上游错误码时先判断它是登录方式不可用、凭据错误还是临时故障，再选择错误码；密码与验证码流程共用 `failure()`，改动任一分支时同时核对另一流程的用例。
+
 ### BUG-033 · DSH 0.4 移除 session/page 后手机上翻历史报错
 
 - P1 · Xagent 插件 · 2026-12-30 · 分支 `fix-session-page-dsh04`，基线 `f9520b0` · 开发完成，待真机验收。关联 [BUG-031](#bug-031--dsh-040-rc1-拒载-xagent-插件)。
@@ -518,7 +535,7 @@
 - 影响范围。所有经插件远程通道调用 `session/page` 的客户端（iOS、Android、桌面 Client），DSH `0.4` 及以上的电脑均受影响。会话数据没有丢失。DSH `0.3.x` 及更早的主机不受影响。
 - 修复。`packages/plugin/src/harness-remote-bridge.ts` 的远程调用分两层兜底。其一，DSH `0.4.0` 及以上时把 `session/page` 改调 `session/events`，请求体不变。其二，DSH 回 `gateway/invocation-unavailable` 且尚未改过名时，用 `session/events` 重试一次，覆盖版本规则未识别的版本号。其余错误码不重试。白名单、请求与返回结构、托管会话路由均未改动。
 - 证据（2026-12-30）。新增用例覆盖 `0.4.0-rc.1` 改名、`0.3.0-rc.2` 保持原名、未识别版本号与未知版本号两步回退、其他错误不重试。修复前新增 4 项中 3 项失败，修复后 `tests/harness-remote-bridge.test.ts` 48 项通过；`tests/remote-typert-gateway.test.ts`、`tests/compact-history.test.ts`、`tests/managed-agent-backend.test.ts` 共 75 项通过；`tsc -p tsconfig.test.json` 无输出。
-- 状态。开发：已完成。测试：通过，见上。验收：用户已在真实 DSH `0.4.0-rc.1` 上安装含本修复的本地包，安装后手机上翻历史的实际结果尚未回填。发布：已完成，见 [版本记录](CHANGELOG.md#071-xagent22--2026-12-30)，Release 附件尚未在真实 DSH 上重装复验。
+- 状态。开发：已完成。测试：通过，见上。验收：2026-12-31 用户确认通过，已从 Release 附件安装 `0.7.1-xagent.22` 并用手机上翻历史复验。发布：已完成，见 [版本记录](CHANGELOG.md#071-xagent22--2026-12-30)。
 - 防回归。新增 DSH 版本线时，除核对 `engines.dsh` 与各下限判断外，核对会话控制器的导出清单是否仍有 `session/page`、`session/events`；桥接的版本判断一律用下限，不用精确匹配。
 
 ### BUG-034 · iOS 15 的浏览器打开 Web 登录页提示连接失败
@@ -529,5 +546,5 @@
 - 影响范围。所有经 `api()` 的 Web 请求，iOS 15.x 及更早的 Safari 与同期旧浏览器均无法使用 Web 端登录。iOS 16 及以上不受影响。App 原生登录不经过这段代码。
 - 修复。`api()` 改用 `AbortController` 加 `setTimeout` 实现同样的 25 秒超时，其余行为不变。
 - 证据（2026-12-30）。新增 `apps/server/tests/web-api-compat.test.ts`，覆盖无 `AbortSignal.timeout` 时请求正常发出、25 秒后仍会中止、请求失败仍返回状态码 0 的错误。修复前 3 项中 2 项失败，修复后 3 项通过；`tests/browser-auth.test.ts` 与 `tests/device-login.test.ts` 共 25 项通过；`tsc -p web/tsconfig.json` 无输出。`vite build` 通过，产物中 `AbortSignal.timeout` 出现 0 次。
-- 状态。开发：已完成。测试：通过，见上。验收：服务端已于 2026-12-31 部署到 `ecs-HK`，线上脚本已更新；尚未用 iOS 15.3 浏览器打开登录页复验。发布：随 `0.7.1-xagent.22` 周期入库，部署结果见 [版本记录](CHANGELOG.md#071-xagent22--2026-12-30)。
+- 状态。开发：已完成。测试：通过，见上。验收：2026-12-31 用户确认通过，已用 iOS 15.3 浏览器打开网页登录页复验。发布：随 `0.7.1-xagent.22` 周期入库，部署结果见 [版本记录](CHANGELOG.md#071-xagent22--2026-12-30)。
 - 防回归。Web 前端没有声明浏览器兼容目标，也不做语法降级。新增浏览器接口前核对其可用的最低系统版本，或在不可用时回退；登录、设备等首屏路径优先使用长期稳定的接口。

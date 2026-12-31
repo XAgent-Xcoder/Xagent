@@ -4,9 +4,9 @@
 
 ## 0.7.1-xagent.22 — 2026-12-30
 
-标签 `xagent-0.7.1-xagent.22`，提交 `84b790e`；标签日期 2026-12-31，GitHub Release Pre-release 于 2026-12-31T03:30:18Z 公开，发布流程运行 `52894157886` 通过。附件 `xagent-0.7.1-xagent.22.tgz`（1597415 字节）与 `SHA256SUMS.txt`，已下载并通过 `shasum -a 256 -c SHA256SUMS.txt`，包内 `packages/plugin/dist/index.js` 与标签提交逐字节一致。本版附件尚未在真实 DSH 上从 Release 重装复验。
+标签 `xagent-0.7.1-xagent.22`，提交 `84b790e`；标签日期 2026-12-31，GitHub Release Pre-release 于 2026-12-31T03:30:18Z 公开，发布流程运行 `52894157886` 通过。附件 `xagent-0.7.1-xagent.22.tgz`（1597415 字节）与 `SHA256SUMS.txt`，已下载并通过 `shasum -a 256 -c SHA256SUMS.txt`，包内 `packages/plugin/dist/index.js` 与标签提交逐字节一致。2026-12-31 用户从 Release 附件重装并确认手机上翻历史正常。
 
-- Server 部署（2026-12-31）。`ecs-HK` 上 `xagent.service` 从 `f7b8eb7` 更新到 `84b790e`：拉取 main、`pnpm install --frozen-lockfile`、构建协议包与 Server 后重启，服务正常启动，`/healthz` 返回 200。外网核对首页已引用新脚本 `index-D1j2C0bv.js`，其中不再出现 `AbortSignal.timeout`。重启后前两秒有 6 条 `CONNECTION_FAILED`，此后无新增，4 台设备重新完成认证。部署前的 `dist` 与 `.env` 各留有一份备份。未在 iOS 15.3 真机上复验登录页。
+- Server 部署（2026-12-31）。`ecs-HK` 上 `xagent.service` 从 `f7b8eb7` 更新到 `84b790e`：拉取 main、`pnpm install --frozen-lockfile`、构建协议包与 Server 后重启，服务正常启动，`/healthz` 返回 200。外网核对首页已引用新脚本 `index-D1j2C0bv.js`，其中不再出现 `AbortSignal.timeout`。重启后前两秒有 6 条 `CONNECTION_FAILED`，此后无新增，4 台设备重新完成认证。部署前的 `dist` 与 `.env` 各留有一份备份。2026-12-31 用户用 iOS 15.3 浏览器复验登录页通过。
 
 - 插件：修复电脑升级到 DSH `0.4.0-rc.1` 后，手机在会话内上翻到本地缓存尽头时提示「加载历史失败」。DSH 0.4 移除了 `session/page`，插件现在在 DSH 0.4 及以上改调 `session/events`，并在 Host 回 `gateway/invocation-unavailable` 时重试一次；DSH 0.3.x 及更早的主机不受影响（BUG-033）。
 - Server（2026-12-31 已部署）：修复 iOS 15.x 浏览器打开网页登录页即提示「连接失败，请重试。」。请求超时改用 `AbortController` 实现，不再依赖 iOS 16 才提供的 `AbortSignal.timeout`（BUG-034）。
@@ -14,6 +14,8 @@
 
 ## 未发布
 
+- Server（仅入库，部署状态未核实；2026-12-24 `f7b8eb7`）：网页新增隐私政策页面，页脚提供入口。
+- Server（2026-12-30 以本地部署分支 `1392f84` 部署 `ecs-HK`，未合入 main；2026-12-31 部署 `0.7.1-xagent.22` 时被覆盖，现已合入 main）：网页登录不再把上游未发送邮箱验证码、密码错误或邮箱未注册提示为「登录服务暂时不可用」。未能发送验证码时提示确认邮箱已注册或改用其他登录方式，密码错误与邮箱未注册统一提示「邮箱或密码不正确。还没有账号？请先注册。」，验证码错误单独提示（BUG-032）。
 
 ## 0.7.1-xagent.21 — 2026-12-29
 
